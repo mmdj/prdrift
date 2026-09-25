@@ -1,7 +1,7 @@
-# Architecture — PRD ↔ Code Drift Detector
+# Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.4.0 · **Date:** 2026-09-24 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.4.0 (what and why) ·
+**Version:** 2.5.0 · **Date:** 2026-09-25 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.5.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -39,7 +39,7 @@ flowchart LR
     dev["Developer"] -->|opens PR, runs tests| gh["GitHub<br/>(PRs, Actions CI)"]
     lead["Eng lead / QA"] --> dash["Dashboard"]
     pm --> dash
-    docs -->|content, comments, revisions| dd["Drift Detector"]
+    docs -->|content, comments, revisions| dd["PRDrift"]
     trk -->|tasks, comments incl. Hebrew| dd
     gh -->|webhooks, diff| dd
     dd -->|PR comment, generated tests| gh
@@ -47,7 +47,7 @@ flowchart LR
     dd -->|AI-marked tracked changes / comments| docs
     dd -->|prompts| llm["LLM providers<br/>(Anthropic, Bedrock; Groq/Ollama in dev)"]
     dd -.->|traces| obs["Langfuse, Datadog"]
-    agent["Other AI agents / IDEs"] -->|MCP| dd
+    agent["Other AI agents / IDEs"] -->|MCP: check PR, read checklist| dd
     dash --- dd
 ```
 
@@ -86,7 +86,7 @@ flowchart TB
 | `scheduler` | Poll document revisions where push is unavailable; reminders for `NEEDS_DECISION` | APScheduler locally → EventBridge | week 14 → 21 |
 | `db` | System of record, vectors, cache, ledger, decisions | PostgreSQL 17 + pgvector | week 7 |
 | `object store` | Original files and snapshots per tenant | local folder → S3 | week 4 → 20 |
-| `mcp-server` | Expose `check_pr_drift` | MCP Python SDK | week 15 → 22 |
+| `mcp-server` | Expose `check_pr_drift` and `get_requirements_checklist` (ADR-0010) | MCP Python SDK | week 15 → 22 |
 | `demo` / interim dashboard | Demo, then statuses and reports before Next.js | Streamlit | week 12, 21 |
 | `web` | Dashboard: coverage, colour statuses, decision queue, approvals, reports | Next.js, React, TS, Auth.js | weeks 26–29 |
 
@@ -95,14 +95,14 @@ flowchart TB
 ## 4. Code structure (target)
 
 ```text
-drift-detector/
+prdrift/
 ├── pyproject.toml / uv.lock       # deps, ruff, mypy, pytest, import-linter
 ├── README.md · CLAUDE.md · .env.example
 ├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, adr/, scaling_notes.md
 ├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
 │                                   #   detect_conflicts, draft_question, draft_subtask,
 │                                   #   draft_prd_edit, manual_test_cases, generate_tests
-├── src/drift_detector/
+├── src/prdrift/
 │   ├── domain/                     # PURE
 │   │   ├── models.py               #   SourceDocument, Snapshot, Anchor, DocComment, Requirement,
 │   │   │                           #   RequirementSet, CodeChange, Evidence, RequirementStatus,
@@ -114,7 +114,8 @@ drift-detector/
 │   │   ├── status.py               #   status rules and allowed transitions (state machine)
 │   │   ├── decisions.py            #   decision → action mapping
 │   │   ├── skip.py · triage.py · gate.py · cost.py
-│   │   └── report.py               #   fix / finish / defer / discuss grouping
+│   │   ├── report.py               #   fix / finish / defer / discuss grouping
+│   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
 │   ├── application/
 │   │   ├── ports.py                #   LLMClient, SourceDocumentStore, Tracker, DiffSource,
 │   │   │                           #   CodeIndex, Repository, Publisher, JobQueue, BlobStore
@@ -133,7 +134,7 @@ drift-detector/
 │   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
 │   │   ├── storage/                #   postgres.py + migrations/, blob_local.py, blob_s3.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
-│   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py
+│   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py, checklist_markdown.py
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
 │   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
 │   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
@@ -228,7 +229,7 @@ flowchart TD
    interpreted and confirmed back before anything is written. The answer is stored as a `Decision`.
 3. Deterministic action per decision: `FIX_CODE` → developer subtask with the exact change and
    evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, scheduler reminds;
-   `CHANGE_PRD` → `docx_writer` tracked change authored "Drift Detector (AI)", or for Google Docs a
+   `CHANGE_PRD` → `docx_writer` tracked change authored "PRDrift (AI)", or for Google Docs a
    visible Docs API edit after dashboard approval, highlighted and labelled as an approved AI edit
    (ADR-0007; the APIs cannot create suggestions or anchored comments). The resulting document change re-enters flow A.
 4. Later checks read the decision log first — the same question is never asked twice.
@@ -261,6 +262,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `decisions` | PM decisions | INSERT only |
 | `actions` | executed actions (subtask id, document revision, phase change) | INSERT only |
 | `test_cases` | manual test cases per requirement | INSERT only |
+| `checklist_ticks` | manual "done" claims per requirement (who, when, note); verified or flagged by later runs (ADR-0010) | INSERT only |
 | `llm_calls` | ledger | INSERT only |
 | `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search | rebuilt per commit / snapshot |
 | `response_cache` | exact cache incl. tenant, snapshot hash, diff hash, versions | expiring |
@@ -324,14 +326,14 @@ and after the call so a retry never duplicates a subtask or comment.
 | 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
 | 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown |
 | 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/blob_local.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
-| 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.drift-detector.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache |
+| 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger |
 | 8–9 | M3 | `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
 | 10–11 | M3 | `evals/` (two levels, Hebrew, injection), `tests/`, CI, import-linter |
-| 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses); README v1; repo public |
+| 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
 | 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |
 | 14 | M5 | `agent/graph.py` with interrupts; `application/resolve_decision.py`; `domain/decisions.py`, `status.py`; conflicts; document version diff; `scheduler` (APScheduler) |
-| 15 | M5 | MCP (Asana MCP, `entrypoints/mcp_server.py`); `application/tests_manual.py`; `adapters/export/csv_*` |
+| 15 | M5 | MCP (Asana MCP, `entrypoints/mcp_server.py` with `check_pr_drift` + `get_requirements_checklist`); `application/tests_manual.py`; `adapters/export/csv_*` |
 | 16 | M6 | day 1: Google platform spike (ADR-0007); auth (JWT, OAuth); `adapters/documents/gdocs.py` (read + comments) |
 | 17 | M6 | `adapters/observability/*`; guardrails |
 | 18 | M6 | `domain/triage.py` + cascade |

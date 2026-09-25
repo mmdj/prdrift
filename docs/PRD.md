@@ -1,18 +1,19 @@
-# PRD — PRD ↔ Code Drift Detector
+# PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.4.0 -->
+<!-- doc-sync: canonical=EN version=2.5.0 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.4.0 |
+| **Version** | 2.5.0 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-09-24 |
+| **Last updated** | 2026-09-25 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
 > Naming: in this document **"PRD"** alone means *this* document. The client's requirement
-> documents that the product analyses are called **source PRDs**.
+> documents that the product analyses are called **source PRDs**. The product name **PRDrift**
+> reads as "PR drift" and contains "PRD" + "rift" (ADR-0009; formerly "Drift Detector").
 
 ---
 
@@ -22,10 +23,14 @@ A feature is described in a **source PRD** (a Word document or a Google Doc, usu
 comments) and discussed in a task tracker (Asana, Jira), often partly in Hebrew. Code for the
 feature arrives as one or more pull requests.
 
-Drift Detector turns the source PRD into a list of atomic, testable **requirements** with stable
+PRDrift turns the source PRD into a list of atomic, testable **requirements** with stable
 IDs (`REQ-001`) and quotes pointing back to the original, lets a human approve that list once per
 document version, and then checks every PR of the feature against it: what is implemented, what
 contradicts the requirement, what is missing, what the code does that nobody asked for.
+
+The approved list is also the feature's **living requirements checklist**: a readable, annotated
+view of a dense document that the product manager, the team and their AI coding agents work from,
+kept honest against the real code — a tick counts only when a PR check backs it with evidence.
 
 Where sources disagree — the PRD, the tracker comments and the code — it does not guess: it **asks
 the product manager**, with quotes and links, and records the decision. Each decision turns into
@@ -73,6 +78,7 @@ schedule wins; every design decision must still be defensible commercially.
 | G-6 | Predictable cost: requirements extracted once per document version; cost recorded per call and capped |
 | G-7 | Safe with untrusted input and client data: prompt-injection containment, no client code executed on our infrastructure, tenant isolation |
 | G-8 | Portfolio: every README claim backed by an eval report and a cost table |
+| G-9 | One living, readable requirements checklist per feature that people and AI coding agents work from, where every tick is backed by code evidence |
 
 ## 4. Non-goals
 
@@ -115,6 +121,7 @@ schedule wins; every design decision must still be defensible commercially.
 | US-7 | *(Later, F-31)* As P-3, I can request generated automated tests for my PR, run them in my environment without committing them, and get a pass/fail report per requirement | Files appear only in `tests/drift_generated/`; nothing is committed by the product; failed tests are marked "needs triage", not "bug" |
 | US-8 | As P-2, I see a feature's status colour-coded and export a report of what to fix / finish / defer / discuss | Report per feature and per PR; Markdown and CSV |
 | US-9 | As P-3, I can re-run a check with `/drift check` in the PR or from the dashboard | Same result is served from cache if nothing changed |
+| US-10 | As P-1, P-2 or P-3, instead of re-reading a dense source PRD I open one readable checklist of the feature's requirements, and my AI coding agent reads the same checklist before writing code | Each item: `REQ-ID`, plain-language line, verbatim quote with a link to the original, flags, phase, current status with evidence (PR, lines), open questions and decisions. A manual tick without code evidence shows as "claimed, unverified"; a tick contradicted by a later check is flagged. Regenerated after every check or decision; never hand-edited as the source of truth |
 
 ---
 
@@ -132,19 +139,20 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 | F-03 | Requirement extraction | M1 | Atomic, testable requirements: `REQ-ID`, text, verbatim source quote + anchor, category, `critical` flag, `ambiguous` flag with reason, phase (default 1) |
 | F-04 | Requirement-set approval | M2 → M4 | A human approves or edits the list per document version (`/drift approve` command or file at M2, Streamlit at M4, dashboard at M8). PR checks use only approved lists |
 | F-05 | Small-task fallback | M2 | Tasks without a source PRD: requirements extracted from task text, flagged "AI-extracted, not written by a human" |
-| F-06 | PR ↔ feature linking | M2 | PR → task via key or URL in title, branch or body; task → source PRD via link; or mapping in `.drift-detector.yml` |
+| F-06 | PR ↔ feature linking | M2 | PR → task via key or URL in title, branch or body; task → source PRD via link; or mapping in `.prdrift.yml` |
 | F-07 | Diff ingestion | M1 → M2 | Diff from the merge base of the target branch to the PR head (what GitHub shows as "Files changed"); target branch taken from the PR, not assumed `main`. Noise filter: lock files, generated code, whitespace (M3) |
 | F-08 | Per-requirement status | M1 → M3 | `DONE`, `CONTRADICTED`, `MISSING` (in scope of this PR per OQ-9, but absent), `NOT_IN_THIS_PR`, `DEFERRED(phase N)`, `NEEDS_DECISION`; plus `UNDOCUMENTED_BEHAVIOUR` findings. Coverage accumulates across the feature's PRs |
 | F-09 | Grounding and deterministic quality gate | M1 → M3 | Every claim quotes the source PRD and the diff verbatim; code verifies both quotes, paths and line ranges. Failed → escalate or `NEEDS_DECISION`, never published as fact |
 | F-10 | Retrieval over code and source PRD | M3 | Code chunked by functions, classes and methods **for any language** via tree-sitter (ADR-0008); sections of the snapshot; **multilingual** embeddings (Hebrew) in pgvector; hybrid BM25 + vector with RRF; reranker |
 | F-11 | Structural skip | M3 | Requirements whose files/symbols the diff does not touch → `NOT_IN_THIS_PR` with a reason; low confidence → analyse |
 | F-12 | Triggers | M2 → M8 | Automatic on PR opened / ready for review and on pushes (debounced; drafts skipped); `/drift check` comment command (M2); dashboard button (M8). Each can be switched off per repository |
-| F-13 | Repository config file | M2 | `.drift-detector.yml`: tracker, source PRD mapping, triggers, ignored paths, budgets, critical categories |
+| F-13 | Repository config file | M2 | `.prdrift.yml`: tracker, source PRD mapping, triggers, ignored paths, budgets, critical categories |
 | F-14 | PR comment | M2 → M7 | One comment per PR, updated in place; footer with cost and model. PAT on the sandbox repo (M2), GitHub App (M7) |
 | F-15 | Cost ledger and exact cache | M1 → M2 | Every LLM call recorded (provider, model, tokens, $, ms, versions); cache key includes tenant, snapshot hash, diff hash and all versions |
 | F-16 | Eval harness | M3 | Two levels: requirement extraction (recall/precision of planted requirements, quote validity) and PR drift detection; negative control; prompt-injection cases; Hebrew cases; report with $ and latency |
 | F-17 | Prompt-injection containment | M3 → M6 | Source PRD, comments and PR content are data; agent tools are read-only; writes only from deterministic code after human decisions; guardrails layer at M6 |
 | F-18 | Demo UI | M4 | Streamlit: upload a docx or paste Markdown + a diff → requirements (approve) → statuses, cost |
+| F-45 | Living requirements checklist | M2 → M8 | Generated from the approved requirement set, latest statuses, decisions and manual ticks (ADR-0010): per item `REQ-ID`, plain-language line, verbatim quote + link to the original, `critical` / `ambiguous` flags, phase, status with evidence, open questions. Markdown via CLI and linked from the PR comment (M2); Streamlit view (M4); read by AI coding agents through MCP `get_requirements_checklist` (M5, F-37); dashboard with manual ticks (M8). A manual tick is "claimed, unverified" until a PR check finds evidence; a contradicting check flags it. Regenerated, never hand-edited |
 
 ### 7.2 Phase 2 — Product-manager process
 
@@ -165,14 +173,14 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 
 | ID | Feature | Milestone | Description and acceptance criteria |
 |---|---|---|---|
-| F-29 | Source PRD write-back, marked AI | M7 | docx: tracked changes authored "Drift Detector (AI)", accepted or rejected by a human in Word. Google Docs (verified limits, ADR-0007): the API can create neither suggestions nor comments anchored to a passage. So: after the PM approves in the dashboard, a **visible direct edit** via the Docs API, highlighted and labelled "AI edit, approved by <PM>", revertible from version history; fallback: a document-level comment quoting the passage with a heading link. Never a silent edit |
+| F-29 | Source PRD write-back, marked AI | M7 | docx: tracked changes authored "PRDrift (AI)", accepted or rejected by a human in Word. Google Docs (verified limits, ADR-0007): the API can create neither suggestions nor comments anchored to a passage. So: after the PM approves in the dashboard, a **visible direct edit** via the Docs API, highlighted and labelled "AI edit, approved by <PM>", revertible from version history; fallback: a document-level comment quoting the passage with a heading link. Never a silent edit |
 | F-30 | Google Docs source | M6 | Read text and comment threads; detect changes via revision id / Drive change notifications; same snapshot pipeline as F-01. OAuth scope `drive.file` + Google Picker (the user picks the file; no restricted-scope verification). Testing-mode refresh tokens expire after 7 days — publish the OAuth app before demos |
 | F-32 | Model cascade | M6 | Cheap tier → gate → expert tier for failed / uncertain / critical items; two tiers; batched |
 | F-33 | Dashboard | M7 → M8 | Interim Streamlit dashboard (M7), Next.js with GitHub login (M8): feature coverage, colour-coded statuses (palette to be agreed), decision queue, approvals, test reports |
 | F-34 | Reports | M7 | Per feature and per PR: fix / finish / defer / discuss, with evidence links; Markdown and CSV |
 | F-35 | Jira integration | M7 | Second tracker adapter behind the same port |
 | F-36 | GitHub App and cloud deployment | M7 | Installable App; AWS deployment (ARCHITECTURE §3) |
-| F-37 | MCP | M5 → M7 | Tracker access via MCP where available; own MCP server exposing `check_pr_drift` (local M5, AWS M7) |
+| F-37 | MCP | M5 → M7 | Tracker access via MCP where available; own MCP server exposing `check_pr_drift` and `get_requirements_checklist` (F-45) (local M5, AWS M7) |
 | F-38 | Acceptance signals | M7 | Reactions, resolved threads, later commits touching cited lines → finding acceptance rate |
 
 ### 7.4 Later — product vision, not in the prototype
@@ -192,11 +200,12 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 ## 8. Main flows
 
 **A. Source PRD → approved requirements** (once per document version)
-1. A source PRD is linked (upload, Drive/Docs link, or mapping in `.drift-detector.yml`).
+1. A source PRD is linked (upload, Drive/Docs link, or mapping in `.prdrift.yml`).
 2. The original is fetched; if its hash / revision is unchanged, stop — everything is reused.
 3. Otherwise it is converted to a canonical Markdown snapshot with anchors and stored comments.
 4. Requirements are extracted; on a new version they are diffed against the previous version.
 5. The PM approves or edits the list; ambiguous passages become clarification requests.
+6. The approved list is published as the feature's living checklist (F-45).
 
 **B. PR check** (every trigger)
 1. PR → task → source PRD; approved requirement list loaded.
@@ -205,7 +214,8 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 4. Model returns statuses with quotes on both sides; the gate verifies them; uncertain items
    escalate once.
 5. Tracker comments and past decisions are checked for conflicts.
-6. Run stored; one PR comment updated; conflicts become clarification requests.
+6. Run stored; one PR comment updated; conflicts become clarification requests; the living
+   checklist is regenerated.
 
 **C. Decision loop**
 1. The PM answers a clarification request (tracker comment or dashboard).
@@ -321,7 +331,7 @@ buffer — the gate never moves.
 | R-8 | Prompt injection via PRD, comments or PR | F-17; eval cases |
 | R-9 | API bills | $30/month cap, per-PR cap, extraction once per version, small models in development |
 | R-10 | IP clause of the former employer | Nothing from Ilyon; personal git identity |
-| R-11 | Competitors cover parts of the core | Verify at week 12; position on PM loop + evidence for regulated buyers |
+| R-11 | Competitors cover parts of the core. Verified 2026-09-25 (`04_learning/reports/`): CodeRabbit, Atlassian Rovo Dev, Bito, Qodo, Baz already check a PR against its ticket (Bito also flags out-of-scope changes); PRDone, Spectrace, ReqProof, Ketryx work on the requirement side | Position on what none of them documents: docx / Google Docs sources with comment threads, the PM decision loop with write-back, published eval numbers, audit evidence (F-40). Re-verify at week 12 |
 | R-12 | Over-engineering beyond the owner's skill | AP-3; every line explainable by the owner |
 | R-13 | Eval data is unrealistic: no public set of Python code + docx PRD + tracker comments + PRs; LLM-generated cases measure the model against its own dialect | PEPs ↔ CPython as the realistic source; 5 hand-labelled anchor cases; synthetic data only for docx comments and tracker threads; report real and synthetic numbers separately |
 | R-14 | AWS free plan (accounts created after 15.07.2025): $200 credits, 6 months, then the account closes automatically; NAT Gateway and always-on RDS drain credits | Create the account at week 20, not earlier; budget alarm on day one; no NAT Gateway; stop resources when idle; plan the demo's life after 6 months |
@@ -371,6 +381,7 @@ buffer — the gate never moves.
 | Acceptance criteria | Conditions a task must satisfy; here, requirements extracted from a small task |
 | Diff / merge base | Line changes of a PR / the commit where the PR branch left its target branch |
 | Drift | Mismatch between what the requirements say and what the code does |
+| Living requirements checklist | Readable, annotated view of a feature's approved requirements with current status, evidence and decisions; generated, never hand-edited (F-45) |
 | Grounding | Every claim cites a quote that exists in its source; code verifies the quote |
 | Clarification request | A question to the PM with quotes and links from every conflicting source |
 | Decision log | Stored PM answers, reused in later checks |
@@ -410,3 +421,4 @@ buffer — the gate never moves.
 | 2.2.0 | 2026-09-24 | Pre-mortem: R-6 updated with verified Google limits; new R-13 (eval data realism), R-14 (AWS free plan), R-15 (question fatigue); eval data = PEPs ↔ CPython + 5 hand-labelled cases; F-21 anti-fatigue and structured answers; F-29/F-30 Google Docs write-back and scopes per ADR-0007; OQ-9 (which requirements belong to a PR); Google spike on day 1 of week 16; AWS account at week 20; Docker/WSL2 check before week 7 |
 | 2.3.0 | 2026-09-24 | ADR-0008: code analysis for any language via tree-sitter instead of Python-only `ast` (F-10, M3 tools, §12 data: KEPs ↔ Go PRs as a full second source, §14). Automated tests stay Python-only |
 | 2.4.0 | 2026-09-24 | Owner decision: generated automated tests (F-31) removed from the prototype and moved to "Later" (design kept in ADR-0005); summary, G-5, NG-3, NG-9, US-7, flow D, metrics, M6 (week 19 becomes Docker Compose + overflow buffer), §12, R-7, §14 and glossary updated. Manual test cases (F-25) stay |
+| 2.5.0 | 2026-09-25 | Product renamed **PRDrift** (ADR-0009): title, summary, `.prdrift.yml`, write-back author "PRDrift (AI)"; commands `/drift …` kept. New feature F-45 living requirements checklist (ADR-0010) with G-9, US-10, flows A/B, F-37 MCP `get_requirements_checklist`, glossary. R-11 updated with the 2026-09-25 competitor check |

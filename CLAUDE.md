@@ -1,4 +1,6 @@
-# Drift Detector — rules for AI assistants
+# PRDrift — rules for AI assistants
+
+Formerly "Drift Detector" (renamed 2026-09-25, ADR-0009).
 
 Read before writing code or docs in this repository.
 
