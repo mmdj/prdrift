@@ -1,0 +1,362 @@
+# Architecture — PRD ↔ Code Drift Detector
+
+**Version:** 2.4.0 · **Date:** 2026-09-24 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.4.0 (what and why) ·
+[`adr/`](adr/) (individual decisions)
+
+This document describes the **target architecture at the end of the project (week 30, April 2027)**
+and the path to it. Every piece of code written from week 3 on lands in its final place in this
+structure. Deviations need an ADR (see §12). "Source PRD" = the client's requirement document.
+
+---
+
+## 1. Architectural principles
+
+| # | Principle | What it means here | Source |
+|---|---|---|---|
+| AP-1 | **Workflow first, agent where it earns its place** | Flows are deterministic pipelines. The LLM judges inside fixed steps; an agentic ReAct loop is used only for `investigate` on uncertain items | Industry practice for LLM systems |
+| AP-2 | **Functional core, imperative shell** | `domain/` is pure Python: no network, DB, files or SDKs | Unit tests in milliseconds |
+| AP-3 | **Ports only where a second implementation exists** | A `typing.Protocol` only with ≥ 2 real implementations or a test fake; otherwise a plain function | ADR-0002, ADR-0003 §3.1 |
+| AP-4 | **Record facts early, defer policies** | Ledger row per LLM call from week 4; no policy fields without a product behind them | ADR-0003 §1 |
+| AP-5 | **All external text is untrusted input** | Source PRD, tracker comments, PR diff and description never decide which tool is called | ADR-0003 §7.9 |
+| AP-6 | **Tenant isolation by construction** | `tenant_id` in every table, cache key and query | ADR-0003 §7.2 |
+| AP-7 | **Idempotency at every entry** | Same webhook delivery, same document revision, same PR head → processed and billed once | ADR-0003 §5 |
+| AP-8 | **Grounded output only** | Every status and question quotes the source PRD and/or diff verbatim; code verifies the quotes | ADR-0003 §3.2 |
+| AP-9 | **Evals are the regression gate** | Prompt, model, retrieval or policy changes are judged by the eval report | PRD §12 |
+| AP-10 | **Twelve-factor configuration** | Config and secrets from the environment; nothing secret in the repo | 12factor.net |
+| AP-11 | **Humans decide disputed truth** | The system detects and asks; the PM decides; the decision is stored and executed. Writes to documents and trackers are drafts, comments or AI-marked tracked changes | ADR-0004 |
+| AP-12 | **Canonical snapshot, one-way sync** | Every source PRD is converted to a Markdown snapshot with anchors; all analysis reads the snapshot; re-read the original only on a detected change; writes go to the original, never to the snapshot | ADR-0004 |
+| AP-13 | **Client code runs only in the client's environment** | We never run client code. Applies to any future generated tests (Later, PRD F-31): the developer's machine or the client's CI runs them | ADR-0005 |
+
+---
+
+## 2. System context (C4 level 1)
+
+```mermaid
+flowchart LR
+    pm["Product manager"] -->|writes, comments| docs["Source PRD<br/>(docx, Google Docs)"]
+    pm -->|answers questions, approves| trk["Tracker<br/>(Asana, Jira)"]
+    dev["Developer"] -->|opens PR, runs tests| gh["GitHub<br/>(PRs, Actions CI)"]
+    lead["Eng lead / QA"] --> dash["Dashboard"]
+    pm --> dash
+    docs -->|content, comments, revisions| dd["Drift Detector"]
+    trk -->|tasks, comments incl. Hebrew| dd
+    gh -->|webhooks, diff| dd
+    dd -->|PR comment, generated tests| gh
+    dd -->|questions, subtasks, test cases| trk
+    dd -->|AI-marked tracked changes / comments| docs
+    dd -->|prompts| llm["LLM providers<br/>(Anthropic, Bedrock; Groq/Ollama in dev)"]
+    dd -.->|traces| obs["Langfuse, Datadog"]
+    agent["Other AI agents / IDEs"] -->|MCP| dd
+    dash --- dd
+```
+
+---
+
+## 3. Containers (C4 level 2) — deployed state
+
+```mermaid
+flowchart TB
+    gh["GitHub"] -->|webhook| apigw["API Gateway"]
+    drive["Google Drive<br/>change notifications"] --> apigw
+    apigw --> ingress["ingress (Lambda)<br/>verify, dedupe, enqueue"]
+    ingress --> ddb[("DynamoDB<br/>deliveries, TTL")]
+    ingress --> sqs[["SQS jobs + DLQ"]]
+    sched["scheduler (EventBridge)<br/>poll document revisions,<br/>reminders for blocked items"] --> sqs
+    sqs --> worker["worker (ECS Fargate / App Runner)<br/>document, PR, decision, test flows<br/>+ LangGraph"]
+    worker --> pg[("RDS PostgreSQL + pgvector")]
+    worker --> s3[("S3<br/>original files, snapshots")]
+    worker --> llm["Bedrock / Anthropic"]
+    worker --> gh
+    worker --> trk["Asana / Jira<br/>(API or MCP)"]
+    worker --> gdocs["Google Docs / Drive API"]
+    api["api (FastAPI)"] --> pg
+    web["web (Next.js + Auth.js)"] -->|JWT| api
+    mcp["mcp-server"] --> api
+    worker -.-> lf["Langfuse"]
+    worker -.-> dd["Datadog / CloudWatch"]
+```
+
+| Container | Responsibility | Tech | First appears |
+|---|---|---|---|
+| `cli` | Local analysis, document ingestion, evals, local test generation and report | Python (Typer) | week 3–4 |
+| `api` | REST for dashboard and MCP; webhook endpoint until week 21; PM answers from dashboard | FastAPI, Pydantic | week 5 |
+| `worker` | Runs the four flows (§6) | Python; in-process tasks → SQS consumer; LangGraph from week 14 | week 6 → 21 |
+| `ingress` | Verify signature, dedupe, enqueue, answer < 2 s | Lambda + API Gateway (SAM) | week 21 |
+| `scheduler` | Poll document revisions where push is unavailable; reminders for `NEEDS_DECISION` | APScheduler locally → EventBridge | week 14 → 21 |
+| `db` | System of record, vectors, cache, ledger, decisions | PostgreSQL 17 + pgvector | week 7 |
+| `object store` | Original files and snapshots per tenant | local folder → S3 | week 4 → 20 |
+| `mcp-server` | Expose `check_pr_drift` | MCP Python SDK | week 15 → 22 |
+| `demo` / interim dashboard | Demo, then statuses and reports before Next.js | Streamlit | week 12, 21 |
+| `web` | Dashboard: coverage, colour statuses, decision queue, approvals, reports | Next.js, React, TS, Auth.js | weeks 26–29 |
+
+---
+
+## 4. Code structure (target)
+
+```text
+drift-detector/
+├── pyproject.toml / uv.lock       # deps, ruff, mypy, pytest, import-linter
+├── README.md · CLAUDE.md · .env.example
+├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, adr/, scaling_notes.md
+├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
+│                                   #   detect_conflicts, draft_question, draft_subtask,
+│                                   #   draft_prd_edit, manual_test_cases, generate_tests
+├── src/drift_detector/
+│   ├── domain/                     # PURE
+│   │   ├── models.py               #   SourceDocument, Snapshot, Anchor, DocComment, Requirement,
+│   │   │                           #   RequirementSet, CodeChange, Evidence, RequirementStatus,
+│   │   │                           #   Finding, Conflict, ClarificationRequest, Decision, TestCase,
+│   │   │                           #   TestRunResult, Tier
+│   │   ├── diff.py                 #   unified diff parsing, noise filter
+│   │   ├── snapshot.py             #   anchor map, content hash, section splitting
+│   │   ├── requirements.py         #   validation, ID assignment, cross-version matching result → diff
+│   │   ├── status.py               #   status rules and allowed transitions (state machine)
+│   │   ├── decisions.py            #   decision → action mapping
+│   │   ├── skip.py · triage.py · gate.py · cost.py
+│   │   └── report.py               #   fix / finish / defer / discuss grouping
+│   ├── application/
+│   │   ├── ports.py                #   LLMClient, SourceDocumentStore, Tracker, DiffSource,
+│   │   │                           #   CodeIndex, Repository, Publisher, JobQueue, BlobStore
+│   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
+│   │   ├── check_pr.py             #   flow B
+│   │   ├── resolve_decision.py     #   flow C
+│   │   ├── tests_manual.py          #   flow D (automated tests: Later, ADR-0005)
+│   │   ├── ingest_webhook.py       #   shared by FastAPI route and Lambda
+│   │   └── accounting.py           #   ledger wrapper for every LLM call
+│   ├── adapters/
+│   │   ├── llm/                    #   ollama, openai_compat (Ollama/Groq/OpenAI), anthropic, bedrock
+│   │   ├── documents/              #   markdown.py, docx_reader.py (→ snapshot + comments),
+│   │   │                           #   docx_writer.py (tracked changes), gdocs.py (read, comment)
+│   │   ├── trackers/               #   asana.py, jira.py, github_issues.py (+ MCP variants)
+│   │   ├── vcs/                    #   local_git.py, github.py (diff, comments, check runs)
+│   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
+│   │   ├── storage/                #   postgres.py + migrations/, blob_local.py, blob_s3.py
+│   │   ├── queue/                  #   inprocess.py, sqs.py
+│   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py
+│   │   └── observability/          #   langfuse.py, otel.py, logging.py
+│   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
+│   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
+│   └── config.py                   # pydantic-settings
+├── evals/                          # generator.py, cases/, run_evals.py, reports/
+├── tests/                          # unit/, contract/, integration/
+├── demo/streamlit_app.py           # weeks 12–21, removed when web/ ships
+├── web/                            # Next.js (weeks 26–29)
+├── infra/                          # SAM template, Dockerfiles, compose.yaml
+├── experiments/                    # learning spikes, not imported by src/
+└── .github/workflows/              # ci.yml, evals.yml (manual), deploy.yml
+```
+
+**Dependency rule** (import-linter, CI from week 11): `entrypoints → application → domain`;
+`adapters → application (ports) + domain`; `agent → application + domain`; `domain` imports nothing
+else from the project; nothing imports `entrypoints` or `experiments`.
+
+**Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SourceDocumentStore` —
+Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
+GitHub; `JobQueue` — in-process, SQS; `BlobStore` — local, S3; `Repository` — Postgres + in-memory
+fake for tests. `triage`, `gate`, `skip` stay plain functions, as do the decision-model insertion points
+`is_relevant` (code chunk ↔ requirement) and `is_decision_comment` (ADR-0006). A `DecisionModel`
+port appears at week 18 only if Jev, Laya or another decision model ships next to own rules.
+
+---
+
+## 5. Domain model
+
+| Model | Key fields | Notes |
+|---|---|---|
+| `SourceDocument` | tenant, kind (`docx`, `gdoc`, `markdown`), location, feature | PDF not accepted (PRD NG-4) |
+| `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]` | Immutable; new revision → new snapshot |
+| `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
+| `Requirement` | `req_id` (stable across versions), text, `quote`, `anchor`, category, `critical`, `ambiguous` + reason, `phase` | |
+| `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
+| `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; feature coverage = latest status per requirement |
+| `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
+| `Conflict` | requirement, sources in disagreement (PRD anchor, comment, decision, code), summary | Produced by flow B or A |
+| `ClarificationRequest` | conflict or ambiguity, question, options, links, addressee, status (`open`, `answered`, `expired`) | Posted to tracker + dashboard |
+| `Decision` | request, chosen option (`FIX_CODE`, `CHANGE_PRD`, `WAIT`, `DEFER(phase)`), author, time, note | Append-only log |
+| `TestCase` | `req_id`, title, steps, data, expected result, kind (`manual`, `auto`) | |
+
+---
+
+## 6. Flows
+
+### A. Document ingestion (`application/ingest_document.py`)
+
+```mermaid
+flowchart TD
+    A1[Trigger: link added, Drive notification,<br/>scheduler poll, or manual] --> A2{Revision / hash changed?}
+    A2 -- no --> A0[Stop: reuse snapshot and requirements<br/>zero LLM tokens]
+    A2 -- yes --> A3[Fetch original → BlobStore]
+    A3 --> A4[Convert to Markdown snapshot<br/>+ anchors + comments]
+    A4 --> A5[Extract requirements<br/>structured output, quotes verified by gate]
+    A5 --> A6{Previous version exists?}
+    A6 -- yes --> A7[Match requirements by meaning → keep IDs<br/>added / changed / removed]
+    A7 --> A8[Mark affected PRs for re-check]
+    A6 -- no --> A9
+    A8 --> A9[Ambiguities → clarification requests]
+    A9 --> A10[Await approval of the requirement set]
+```
+
+### B. PR check (`application/check_pr.py`; LangGraph from week 14)
+
+```mermaid
+flowchart TD
+    B1[PR event / `/drift check` / dashboard] --> B2[PR → task → approved RequirementSet]
+    B2 --> B3[Diff from merge base, noise filter]
+    B3 --> B4{Exact cache hit?}
+    B4 -- yes --> B11
+    B4 -- no --> B5[Structural skip → NOT_IN_THIS_PR]
+    B5 --> B6[Retrieve code chunks + snapshot sections<br/>multilingual hybrid search]
+    B6 --> B7[Triage → batch per tier → LLM statuses with quotes]
+    B7 --> B8{Gate: both quotes, paths, lines}
+    B8 -- fail / uncertain / critical --> B9[Escalate once: expert tier or investigate ReAct]
+    B9 --> B8b{Gate} -- fail --> B10n[NEEDS_DECISION]
+    B8 -- pass --> B10
+    B8b -- pass --> B10[Undocumented behaviour; conflicts vs tracker comments and decision log]
+    B10n --> B10
+    B10 --> B11[Persist run, statuses, findings, ledger]
+    B11 --> B12[Publish: one PR comment; conflicts → flow C]
+```
+
+### C. Decision loop (`application/resolve_decision.py`; LangGraph `interrupt`)
+
+1. A conflict or ambiguity creates a `ClarificationRequest`: every quote, a link per source,
+   numbered options. Posted as a tracker comment mentioning the PM and shown in the dashboard queue.
+   The graph pauses (human in the loop). Anti-fatigue (PRD F-21, R-15): ≤ 3 questions per PR, the
+   rest batched; one daily digest per PM; expiry with default `WAIT`.
+2. The PM answers with an option number, a reaction or a dashboard button; a free-text reply is
+   interpreted and confirmed back before anything is written. The answer is stored as a `Decision`.
+3. Deterministic action per decision: `FIX_CODE` → developer subtask with the exact change and
+   evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, scheduler reminds;
+   `CHANGE_PRD` → `docx_writer` tracked change authored "Drift Detector (AI)", or for Google Docs a
+   visible Docs API edit after dashboard approval, highlighted and labelled as an approved AI edit
+   (ADR-0007; the APIs cannot create suggestions or anchored comments). The resulting document change re-enters flow A.
+4. Later checks read the decision log first — the same question is never asked twice.
+
+### D. Tests (`application/tests_*.py`)
+
+- **Manual:** per requirement → `TestCase` → CSV (TestRail, Qase) and/or tracker subtasks.
+- **Automated tests: outside the prototype** (PRD F-31, Later). The design — generated on request,
+  never committed, run only in the developer's or client's environment, JUnit XML report per
+  `REQ-ID` — is kept in ADR-0005 for when the feature is picked up.
+
+---
+
+## 7. Data model (PostgreSQL)
+
+All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
+
+| Table | Purpose | Mutability |
+|---|---|---|
+| `tenants`, `repositories`, `features` | clients, repos, feature ↔ document ↔ tracker project | mutable |
+| `source_documents` | kind, location, feature | mutable |
+| `snapshots` | hash, source revision, Markdown, anchors (JSONB), blob key | INSERT only |
+| `doc_comments`, `tracker_comments` | text, author, language, anchor/link, embedding | INSERT only |
+| `requirement_sets`, `requirements` | per snapshot; stable `req_id`; approval | new version = new rows |
+| `requirement_matches` | old ↔ new requirement across versions, confirmed by PM | INSERT only |
+| `jobs` | operational queue state | mutable |
+| `analysis_runs` | audit: PR, head sha, snapshot, versions, cost, latency | INSERT only |
+| `requirement_statuses`, `findings` | per run | INSERT only |
+| `conflicts`, `clarification_requests` | open questions and their evidence | status mutable |
+| `decisions` | PM decisions | INSERT only |
+| `actions` | executed actions (subtask id, document revision, phase change) | INSERT only |
+| `test_cases` | manual test cases per requirement | INSERT only |
+| `llm_calls` | ledger | INSERT only |
+| `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search | rebuilt per commit / snapshot |
+| `response_cache` | exact cache incl. tenant, snapshot hash, diff hash, versions | expiring |
+| `feedback_signals` | acceptance signals | INSERT only |
+| `webhook_deliveries` | dedupe (DynamoDB with TTL from week 21) | expiring |
+
+Migrations: Alembic from week 7 (ORM choice: PRD OQ-5).
+
+---
+
+## 8. Cross-cutting concerns
+
+**Security** — webhook HMAC; OAuth with least-privilege scopes for Asana, Google (`drive.file` +
+Picker, ADR-0007), Jira (week 16+); OAuth refresh tokens stored encrypted;
+GitHub App installation tokens in production, fine-grained PAT only on the sandbox repo before
+week 23; JWT for the API; secrets from env / Secrets Manager; repositories never cloned; client
+code never executed on our infrastructure (AP-13); OWASP API Top 10 review at week 16.
+
+**Prompt-injection containment** (AP-5) — documents, comments and diffs are wrapped as data; the
+`investigate` node has read-only tools; every write (tracker, document, PR) is performed by
+deterministic code after a stored human decision or as an AI-marked draft/comment; injection eval
+cases from week 11; guardrails layer at week 17.
+
+**Languages** — multilingual embeddings; language stored per comment; prompts instruct to quote in
+the original language and explain in the reader's language; Hebrew eval cases.
+
+**Observability** — JSON logs with `run_id`, `tenant_id`; Langfuse per LLM step (metadata by
+default, bodies behind a flag); OpenTelemetry → Datadog trial (week 17) / CloudWatch.
+
+**Cost** — ledger per call; extraction once per snapshot (AP-12); budgets per PR and tenant; short
+output formats; prompt caching; cascade at week 18; $30/month provider cap. Optional System One decision models
+(Jev, Laya) as pre-filters before the LLM — relevance, comment noise, triage — never for the gate or
+security (ADR-0006).
+
+**Reliability** — retries with backoff and timeouts on every external call; SQS DLQ; idempotent
+jobs; a failed run publishes nothing; writes to external systems are recorded in `actions` before
+and after the call so a retry never duplicates a subtask or comment.
+
+---
+
+## 9. Quality and engineering practices
+
+| Practice | Tool | From week |
+|---|---|---|
+| Package and env management | `uv` + `pyproject.toml` | 3 |
+| Lint + format | `ruff` | 3 |
+| Types | `mypy` (strict on `domain/`) | 8 |
+| Tests | `pytest`: unit → contract (recorded fixtures, no live LLM) → integration (Postgres in Docker) | 3 (first unit tests), 11 (suite) |
+| Architecture rule | `import-linter` | 11 |
+| Pre-commit | `pre-commit` (ruff, docs sync check) | 11 |
+| CI / CD | GitHub Actions: lint, types, tests per push; evals on manual trigger; deploy | 11 / 22 |
+| Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
+| Decisions | ADR per architectural decision | 2 |
+
+---
+
+## 10. Evolution path — where each week's work lands
+
+| Weeks | Milestone | Lands in |
+|---|---|---|
+| 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
+| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown |
+| 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/blob_local.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
+| 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.drift-detector.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache |
+| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger |
+| 8–9 | M3 | `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
+| 10–11 | M3 | `evals/` (two levels, Hebrew, injection), `tests/`, CI, import-linter |
+| 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses); README v1; repo public |
+| 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |
+| 14 | M5 | `agent/graph.py` with interrupts; `application/resolve_decision.py`; `domain/decisions.py`, `status.py`; conflicts; document version diff; `scheduler` (APScheduler) |
+| 15 | M5 | MCP (Asana MCP, `entrypoints/mcp_server.py`); `application/tests_manual.py`; `adapters/export/csv_*` |
+| 16 | M6 | day 1: Google platform spike (ADR-0007); auth (JWT, OAuth); `adapters/documents/gdocs.py` (read + comments) |
+| 17 | M6 | `adapters/observability/*`; guardrails |
+| 18 | M6 | `domain/triage.py` + cascade |
+| 19 | M6 | `infra/compose.yaml`; buffer for phase 2–3 overflow |
+| 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/blob_s3.py`; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
+| 21 | M7 | `entrypoints/lambda_ingress.py`, `adapters/queue/sqs.py`, EventBridge scheduler; interim dashboard in Streamlit; `domain/report.py` + `adapters/export/report_markdown.py` |
+| 22 | M7 | `adapters/llm/bedrock.py`; MCP server on AWS; CD |
+| 23 | M7 | GitHub App; `adapters/trackers/jira.py` |
+| 24–30 | M8 | `web/`; `demo/` removed |
+
+---
+
+## 11. What we deliberately do not build
+
+Repository-wide analysis; cloning repositories; executing client code on our infrastructure; PDF
+sources; silent edits of client documents or trackers; a generic LLM gateway (ADR-0003 §3.4);
+semantic cache (ADR-0003 §4); three model tiers; Kubernetes; fine-tuning. Prototype excludes
+Confluence/Notion, auditor export, mutation testing at scale (PRD NG-9).
+
+---
+
+## 12. Change process
+
+1. A change to a principle (§1), container (§3), structure (§4), dependency rule, domain or data
+   model guarantees needs an ADR in `docs/adr/` (Context, Decision, Consequences, Status).
+2. The ADR updates this file and, if features, milestones or tools change, `PRD.md` → `PRD.ru.md`
+   → `04_learning/PLAN_30_weeks.md` in the same change (PRD §17).
+3. Code that contradicts this document without an ADR is a review blocker.

@@ -1,0 +1,46 @@
+# ADR-0007 — Platform limits: Google Docs write-back and scopes, AWS account timing
+
+**Date:** 2026-09-24 · **Status:** accepted · **Amends:** ADR-0004 decision 5 · **PRD:** 2.2.0
+
+## Context
+
+A pre-mortem on 2026-09-24 checked platform facts that the PRD 2.0 design depended on.
+
+- **Google Drive API docs:** "Google Workspace editor apps (such as Docs, Sheets, and Slides) don't
+  render comments created with the Drive API anchored to content; they treat these comments as
+  unanchored comments." The Docs API has no comment endpoints and cannot create suggestions.
+  ADR-0004 decision 5 ("Google Docs via comments with proposed text on the passage") is therefore
+  not implementable as written.
+- **Google OAuth:** the full `drive` scope is a restricted scope (app verification required for
+  external users); in "Testing" publishing status, refresh tokens expire after 7 days, which breaks
+  a long-running demo.
+- **AWS Free Tier since 15.07.2025:** new accounts get up to $200 in credits and a 6-month free
+  plan; when either runs out the account closes automatically (90 days to upgrade before data is
+  deleted). NAT Gateway and always-on RDS consume credits quickly.
+
+## Decision
+
+1. **Google Docs write-back** = a visible direct edit via the Docs API, executed only after the PM
+   approves the exact change in the dashboard; the edited range is highlighted and labelled
+   "AI edit, approved by <PM>"; revert is possible from version history. Fallback: a document-level
+   comment quoting the passage with a heading link. docx tracked changes remain the full write-back
+   path.
+2. **Google access** uses the `drive.file` scope with Google Picker (the user selects each file), not
+   the restricted `drive` scope. The OAuth app is published (not left in Testing) before any demo.
+3. A **Google platform spike on day 1 of week 16** verifies these facts in code before the rest of
+   the Google work starts.
+4. The **AWS account is created at week 20**, not earlier, so the 6-month free plan covers weeks
+   20–30 and the start of the job search; a budget alarm is set on day one; no NAT Gateway; resources
+   are stopped when idle; before month 6 the owner decides between upgrading and tearing down.
+
+## Consequences
+
+- Google Docs write-back is less elegant than Word tracked changes but honest and approved.
+- Using `drive.file` means the product sees only files explicitly picked — also a privacy selling
+  point.
+- The demo's hosting after the free plan is an explicit decision, not a surprise account closure.
+
+## Sources
+
+developers.google.com/workspace/drive/api/guides/manage-comments; aws.amazon.com "AWS Free Tier now
+offers $200 in credits and 6-month free plan" (July 2025).

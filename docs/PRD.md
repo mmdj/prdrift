@@ -1,0 +1,412 @@
+# PRD — PRD ↔ Code Drift Detector
+
+<!-- doc-sync: canonical=EN version=2.4.0 -->
+
+| Field | Value |
+|---|---|
+| **Version** | 2.4.0 |
+| **Status** | Draft — pending owner review |
+| **Owner (PM)** | Michael Dolzhansky |
+| **Last updated** | 2026-09-24 |
+| **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
+| **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
+
+> Naming: in this document **"PRD"** alone means *this* document. The client's requirement
+> documents that the product analyses are called **source PRDs**.
+
+---
+
+## 1. Summary
+
+A feature is described in a **source PRD** (a Word document or a Google Doc, usually with review
+comments) and discussed in a task tracker (Asana, Jira), often partly in Hebrew. Code for the
+feature arrives as one or more pull requests.
+
+Drift Detector turns the source PRD into a list of atomic, testable **requirements** with stable
+IDs (`REQ-001`) and quotes pointing back to the original, lets a human approve that list once per
+document version, and then checks every PR of the feature against it: what is implemented, what
+contradicts the requirement, what is missing, what the code does that nobody asked for.
+
+Where sources disagree — the PRD, the tracker comments and the code — it does not guess: it **asks
+the product manager**, with quotes and links, and records the decision. Each decision turns into
+an action: a subtask for the developer, a marked AI edit to the source PRD, a deferral to a later
+phase, or waiting for clarification. In parallel it produces **manual test cases** linked to
+requirement IDs for the QA team. Generated automated tests are outside the prototype (F-31, Later).
+
+Scope stays at **one source PRD versus one PR at a time**; coverage accumulates across the PRs of
+a feature. Quality and cost are measured on an eval set and published.
+
+---
+
+## 2. Problem and context
+
+- **Specification drift.** Requirements, discussions and code diverge silently: a limit is
+  dropped, a decision made in a comment never reaches the document, a feature appears that nobody
+  asked for. Reviewers check code quality; few check the code against the document line by line.
+- **Requirements live in messy places.** In practice they are Word files and Google Docs with
+  comment threads, plus task comments in several languages — rarely a clean list of acceptance
+  criteria.
+- **AI-generated code amplifies drift.** Assistants follow the prompt, not the document.
+- **Regulation makes traceability mandatory.** EU AI Act (relevant obligations in force since
+  2 August 2026), IEC 62304 (medical software), ISO 26262 / DO-178C (automotive, avionics) require
+  evidence that each requirement was implemented and verified. Existing tools (Jama, Polarion,
+  Codebeamer) link documents to commits and trust the human who ticked the box — they never read
+  the code.
+- **The gap:** evidence-backed checking of requirement ↔ discussion ↔ code at PR time, with the
+  product manager kept in the loop.
+
+**Dual purpose (stated honestly).** First a portfolio project for an Applied AI Engineer job
+search, second a B2B SaaS hypothesis (`PLAN_30_weeks.md` §7). Where they conflict, the job-search
+schedule wins; every design decision must still be defensible commercially.
+
+---
+
+## 3. Goals
+
+| ID | Goal |
+|---|---|
+| G-1 | Turn a source PRD into an approved list of atomic, grounded requirements with stable IDs |
+| G-2 | Detect per-PR drift against that list with **measured** recall and false-positive rate |
+| G-3 | Never decide disputed truth silently: surface conflicts to the product manager with evidence and record the decision |
+| G-4 | Turn decisions into actions in the team's tools (subtask, marked PRD edit, deferral) |
+| G-5 | Give QA manual test cases linked to requirement IDs (automated tests: Later, F-31) |
+| G-6 | Predictable cost: requirements extracted once per document version; cost recorded per call and capped |
+| G-7 | Safe with untrusted input and client data: prompt-injection containment, no client code executed on our infrastructure, tenant isolation |
+| G-8 | Portfolio: every README claim backed by an eval report and a cost table |
+
+## 4. Non-goals
+
+| ID | Non-goal | Why |
+|---|---|---|
+| NG-1 | Repository-wide requirement ↔ code analysis | Greptile / Augment territory; one source PRD vs one PR is the unit |
+| NG-2 | Cloning client repositories | Only the PR diff and specific files via API |
+| NG-3 | Executing client code on our infrastructure | Security (a PR can carry malicious code → remote code execution with our secrets and other tenants' data), per-repo environments, and buyer security reviews. Generated tests, when built (Later, F-31), run only in the client's environment (ADR-0005) |
+| NG-4 | PDF as a source PRD | Loses document structure; excluded by owner decision 2026-09-24 |
+| NG-5 | Silent edits to source documents or tracker items | Every write is marked as AI-made and needs human approval or is a draft |
+| NG-6 | Blocking merges | Advisory tool |
+| NG-7 | A generic LLM router / gateway; fine-tuning or hosting own models | ADR-0003 §3.5; separate ML track |
+| NG-8 | Open Chinese models by default or in public demos | Buyer and auditor objections (`product_notes.md`) |
+| NG-9 | In the prototype: Confluence/Notion sources, auditor traceability export, generated automated tests, mutation testing at scale | Owner decision 2026-09-24 — product vision, not prototype (§11 "Later") |
+
+---
+
+## 5. Users and personas
+
+| Persona | Context | Job to be done | What they see |
+|---|---|---|---|
+| **P-1 Product manager** (decision owner) | Writes the source PRD; answers questions in comments; decides what is true | "Show me where code, document and discussion disagree, with quotes, and let me decide in one click" | Clarification requests in the tracker and dashboard; proposed PRD edits |
+| **P-2 Engineering lead** (primary buyer; regulated software, medtech densest in Israel) | Owns delivery and audit evidence | "What is done, what to fix, what to finish, what is deferred — per feature" | Dashboard, reports, coverage |
+| **P-3 Developer / PR author** | Wants fast, quiet feedback | "Show me what I missed and nothing else; give me a clear subtask if something must change" | PR comment, subtasks, optional generated tests |
+| **P-4 QA lead / tester** | Writes and runs test cases | "Give me test cases per requirement, importable into our tool" | Manual test cases (tracker, CSV), autotest reports |
+| **P-5 Hiring manager** (portfolio reader) | Evaluates the candidate | "Does it work, how do you know, what does it cost?" | README, eval and cost tables, demo |
+
+---
+
+## 6. User stories
+
+| ID | Story | Acceptance criteria |
+|---|---|---|
+| US-1 | As P-1, when I link a source PRD to a feature, I get a numbered list of requirements, each with a quote and a link to its place in my document, and I approve or edit it once | Every requirement quotes the source verbatim; ambiguous passages are flagged; nothing is checked against an unapproved list |
+| US-2 | As P-3, when my PR is checked, I see per requirement: done, contradicted, missing, not in this PR, deferred, needs decision; plus behaviour I added that is not in the PRD | One PR comment, updated in place; each item cites PRD quote and diff lines |
+| US-3 | As P-1, when the PRD, a tracker comment and the code disagree, I get a question with all quotes and links and a set of answers | Posted as a tracker comment mentioning me and listed in the dashboard queue; my answer is stored and reused |
+| US-4 | As P-1, I choose per issue: fix the code, change the PRD, wait, or move to phase N | "Fix" opens a developer subtask with the exact change; "change PRD" writes an AI-marked edit to the original; "phase N" labels the requirement; "wait" blocks the item |
+| US-5 | As P-1, when I change my document, the product notices and shows which requirements were added, changed or removed, and which PRs need re-checking | No full re-extraction without a document change; diff is per requirement, not per line |
+| US-6 | As P-4, I get manual test cases per requirement and export them to TestRail/Qase or the tracker | Steps, data, expected result, `REQ-ID` on every case |
+| US-7 | *(Later, F-31)* As P-3, I can request generated automated tests for my PR, run them in my environment without committing them, and get a pass/fail report per requirement | Files appear only in `tests/drift_generated/`; nothing is committed by the product; failed tests are marked "needs triage", not "bug" |
+| US-8 | As P-2, I see a feature's status colour-coded and export a report of what to fix / finish / defer / discuss | Report per feature and per PR; Markdown and CSV |
+| US-9 | As P-3, I can re-run a check with `/drift check` in the PR or from the dashboard | Same result is served from cache if nothing changed |
+
+---
+
+## 7. Features and scope
+
+Phase = product phase (§11): **1** core, **2** product-manager process, **3** product, **L** later
+(not in the prototype). Milestones M0–M8 are defined in §11.
+
+### 7.1 Phase 1 — Core
+
+| ID | Feature | Milestone | Description and acceptance criteria |
+|---|---|---|---|
+| F-01 | Source PRD ingestion (docx, Markdown) | M1 | A `.docx` is converted automatically into a **canonical Markdown snapshot** with anchors (heading/paragraph ids) back to the original and its review comments stored alongside. Markdown input is accepted as-is (tests, evals). Humans never edit the snapshot |
+| F-02 | Change detection and one-way sync | M1 → M2 | Each snapshot has a content hash (plus source revision id when available). Re-conversion and re-extraction happen only when the original changes; otherwise all work uses the stored snapshot and requirement list. Sync is one-way: original → snapshot |
+| F-03 | Requirement extraction | M1 | Atomic, testable requirements: `REQ-ID`, text, verbatim source quote + anchor, category, `critical` flag, `ambiguous` flag with reason, phase (default 1) |
+| F-04 | Requirement-set approval | M2 → M4 | A human approves or edits the list per document version (`/drift approve` command or file at M2, Streamlit at M4, dashboard at M8). PR checks use only approved lists |
+| F-05 | Small-task fallback | M2 | Tasks without a source PRD: requirements extracted from task text, flagged "AI-extracted, not written by a human" |
+| F-06 | PR ↔ feature linking | M2 | PR → task via key or URL in title, branch or body; task → source PRD via link; or mapping in `.drift-detector.yml` |
+| F-07 | Diff ingestion | M1 → M2 | Diff from the merge base of the target branch to the PR head (what GitHub shows as "Files changed"); target branch taken from the PR, not assumed `main`. Noise filter: lock files, generated code, whitespace (M3) |
+| F-08 | Per-requirement status | M1 → M3 | `DONE`, `CONTRADICTED`, `MISSING` (in scope of this PR per OQ-9, but absent), `NOT_IN_THIS_PR`, `DEFERRED(phase N)`, `NEEDS_DECISION`; plus `UNDOCUMENTED_BEHAVIOUR` findings. Coverage accumulates across the feature's PRs |
+| F-09 | Grounding and deterministic quality gate | M1 → M3 | Every claim quotes the source PRD and the diff verbatim; code verifies both quotes, paths and line ranges. Failed → escalate or `NEEDS_DECISION`, never published as fact |
+| F-10 | Retrieval over code and source PRD | M3 | Code chunked by functions, classes and methods **for any language** via tree-sitter (ADR-0008); sections of the snapshot; **multilingual** embeddings (Hebrew) in pgvector; hybrid BM25 + vector with RRF; reranker |
+| F-11 | Structural skip | M3 | Requirements whose files/symbols the diff does not touch → `NOT_IN_THIS_PR` with a reason; low confidence → analyse |
+| F-12 | Triggers | M2 → M8 | Automatic on PR opened / ready for review and on pushes (debounced; drafts skipped); `/drift check` comment command (M2); dashboard button (M8). Each can be switched off per repository |
+| F-13 | Repository config file | M2 | `.drift-detector.yml`: tracker, source PRD mapping, triggers, ignored paths, budgets, critical categories |
+| F-14 | PR comment | M2 → M7 | One comment per PR, updated in place; footer with cost and model. PAT on the sandbox repo (M2), GitHub App (M7) |
+| F-15 | Cost ledger and exact cache | M1 → M2 | Every LLM call recorded (provider, model, tokens, $, ms, versions); cache key includes tenant, snapshot hash, diff hash and all versions |
+| F-16 | Eval harness | M3 | Two levels: requirement extraction (recall/precision of planted requirements, quote validity) and PR drift detection; negative control; prompt-injection cases; Hebrew cases; report with $ and latency |
+| F-17 | Prompt-injection containment | M3 → M6 | Source PRD, comments and PR content are data; agent tools are read-only; writes only from deterministic code after human decisions; guardrails layer at M6 |
+| F-18 | Demo UI | M4 | Streamlit: upload a docx or paste Markdown + a diff → requirements (approve) → statuses, cost |
+
+### 7.2 Phase 2 — Product-manager process
+
+| ID | Feature | Milestone | Description and acceptance criteria |
+|---|---|---|---|
+| F-19 | Asana integration (first tracker) | M5 | Read task, subtasks and **comments, including Hebrew**; write comments and subtasks. Behind the tracker port |
+| F-20 | Source-conflict detection | M5 | Detect disagreements between source PRD, tracker comments, earlier decisions and code (e.g. "limit 50" in PRD vs "agreed 100" in a comment) |
+| F-21 | Clarification requests | M5 | Question to the PM with every conflicting quote, a link to each place (document anchor, comment, code lines) and numbered answer options; posted as a tracker comment mentioning the PM and listed in the dashboard queue. Anti-fatigue: at most 3 questions per PR (the rest batched), one daily digest per PM, questions expire after a set time with a default outcome (`WAIT`). Answers are an option number, a reaction or a dashboard button; free-text answers are interpreted and **confirmed back** before any write |
+| F-22 | Decision log | M5 | PM answers stored with author, time and evidence; applied automatically in later checks; never asked twice |
+| F-23 | Decision actions | M5 → M7 | Fix code → developer subtask with the exact change and evidence (M5); move to phase N → requirement relabelled (M5); wait → item blocked with reminder (M5); change the PRD → F-29 (M7) |
+| F-24 | Source PRD version diff | M5 | On a new document version: requirements added / changed / removed, matched by meaning to keep IDs stable; affected PRs marked for re-check |
+| F-25 | Manual test cases | M5 | Per requirement: steps, test data, expected result, `REQ-ID`; export as CSV importable by TestRail and Qase, and as tracker subtasks |
+| F-26 | Human-in-the-loop workflow | M5 | LangGraph graph that pauses on `NEEDS_DECISION` and resumes on the PM's answer; agentic `investigate` step (ReAct, read-only tools, `recursion_limit` 10–15) for uncertain items |
+| F-27 | Security, identity and budgets | M6 | OAuth for Asana and Google; JWT API auth; tenant isolation; webhook signature and idempotency (from M2); per-PR and per-tenant budgets |
+| F-28 | Observability | M6 | Langfuse traces per LLM step; OpenTelemetry → Datadog (trial) / CloudWatch |
+
+### 7.3 Phase 3 — Product
+
+| ID | Feature | Milestone | Description and acceptance criteria |
+|---|---|---|---|
+| F-29 | Source PRD write-back, marked AI | M7 | docx: tracked changes authored "Drift Detector (AI)", accepted or rejected by a human in Word. Google Docs (verified limits, ADR-0007): the API can create neither suggestions nor comments anchored to a passage. So: after the PM approves in the dashboard, a **visible direct edit** via the Docs API, highlighted and labelled "AI edit, approved by <PM>", revertible from version history; fallback: a document-level comment quoting the passage with a heading link. Never a silent edit |
+| F-30 | Google Docs source | M6 | Read text and comment threads; detect changes via revision id / Drive change notifications; same snapshot pipeline as F-01. OAuth scope `drive.file` + Google Picker (the user picks the file; no restricted-scope verification). Testing-mode refresh tokens expire after 7 days — publish the OAuth app before demos |
+| F-32 | Model cascade | M6 | Cheap tier → gate → expert tier for failed / uncertain / critical items; two tiers; batched |
+| F-33 | Dashboard | M7 → M8 | Interim Streamlit dashboard (M7), Next.js with GitHub login (M8): feature coverage, colour-coded statuses (palette to be agreed), decision queue, approvals, test reports |
+| F-34 | Reports | M7 | Per feature and per PR: fix / finish / defer / discuss, with evidence links; Markdown and CSV |
+| F-35 | Jira integration | M7 | Second tracker adapter behind the same port |
+| F-36 | GitHub App and cloud deployment | M7 | Installable App; AWS deployment (ARCHITECTURE §3) |
+| F-37 | MCP | M5 → M7 | Tracker access via MCP where available; own MCP server exposing `check_pr_drift` (local M5, AWS M7) |
+| F-38 | Acceptance signals | M7 | Reactions, resolved threads, later commits touching cited lines → finding acceptance rate |
+
+### 7.4 Later — product vision, not in the prototype
+
+| ID | Feature |
+|---|---|
+| F-39 | Confluence and Notion as sources |
+| F-40 | Auditor traceability export: requirement ↔ PR ↔ commit ↔ test ↔ decision ↔ approver |
+| F-41 | Mutation testing of generated tests at scale |
+| F-42 | BYOK and provider allowlist UI (schema fields exist from M2) |
+| F-43 | Automated tests for non-Python repositories |
+| F-44 | Zero-egress mode: decision models (e.g. Laya, open weights) run inside the client's perimeter (ADR-0006) |
+| F-31 | Automated tests on request: generated pytest files in `tests/drift_generated/`, never committed, run only on the developer's machine or in the client's CI, pass/fail report per `REQ-ID` from JUnit XML; a failure means "needs triage" (design kept in ADR-0005). Removed from the prototype by owner decision 2026-09-24 |
+
+---
+
+## 8. Main flows
+
+**A. Source PRD → approved requirements** (once per document version)
+1. A source PRD is linked (upload, Drive/Docs link, or mapping in `.drift-detector.yml`).
+2. The original is fetched; if its hash / revision is unchanged, stop — everything is reused.
+3. Otherwise it is converted to a canonical Markdown snapshot with anchors and stored comments.
+4. Requirements are extracted; on a new version they are diffed against the previous version.
+5. The PM approves or edits the list; ambiguous passages become clarification requests.
+
+**B. PR check** (every trigger)
+1. PR → task → source PRD; approved requirement list loaded.
+2. Diff from the merge base loaded, noise filtered, cache checked.
+3. Untouched requirements → `NOT_IN_THIS_PR`; relevant code and PRD sections retrieved.
+4. Model returns statuses with quotes on both sides; the gate verifies them; uncertain items
+   escalate once.
+5. Tracker comments and past decisions are checked for conflicts.
+6. Run stored; one PR comment updated; conflicts become clarification requests.
+
+**C. Decision loop**
+1. The PM answers a clarification request (tracker comment or dashboard).
+2. The decision is logged and executed: developer subtask, phase label, blocked item, or AI-marked
+   edit to the source PRD.
+3. A PRD edit changes the document → flow A detects it → affected PRs are re-checked.
+
+**D. Tests** (parallel, on request)
+1. Manual test cases per requirement → CSV / tracker.
+2. Generated automated tests — Later (F-31, ADR-0005).
+
+Component view: [`ARCHITECTURE.md`](ARCHITECTURE.md) §3 and §6.
+
+---
+
+## 9. Non-functional requirements
+
+| ID | Category | Requirement | Measured from |
+|---|---|---|---|
+| NFR-1 | Ingress latency | Webhook acknowledged in < 2 s p99 (GitHub times out at 10 s) | M2 |
+| NFR-2 | End-to-end latency | PR comment ≤ 5 min p95 after the PR event | M6 |
+| NFR-3 | Cost | Requirements extracted once per document version; median cost per PR check ≤ $0.05 after the cascade; hard cap per PR | Baseline M1, target M6 |
+| NFR-4 | Grounding | 100 % of published statuses and questions carry verified quotes from the source PRD and/or diff | M3 |
+| NFR-5 | Human control | 0 writes to source documents or trackers without a human decision, except comments and drafts marked as AI | M5 |
+| NFR-6 | Security | No secrets in the repository; webhook signature verified; least-privilege OAuth scopes; OWASP API Top 10 reviewed; no client code executed on our infrastructure | M2, review M6 |
+| NFR-7 | Privacy | Raw diffs not persisted unless `retain_diff`; snapshots stored per tenant; tracing sends metadata only by default | M2 |
+| NFR-8 | Isolation | Every row, cache key and query scoped by `tenant_id`; cross-tenant integration test | M2 |
+| NFR-9 | Reliability | Retries with backoff, timeouts, dead-letter queue; a failed run publishes nothing | M6–M7 |
+| NFR-10 | Reproducibility | Versioned prompt files; model, prompt, policy and snapshot versions stored per run; temperature 0 for statuses | M1 |
+| NFR-11 | Languages | Source PRDs and comments in English and Hebrew (right-to-left text, mixed-language documents) | M3 |
+| NFR-12 | Maintainability | Layered architecture enforced by import-linter; lint, types, tests in CI | M3 |
+| NFR-13 | Operating budget | LLM ≤ $30/month (provider hard cap); AWS within free tier where possible | M1 |
+
+---
+
+## 10. Success metrics
+
+Targets are initial hypotheses, recalibrated once after the first eval numbers (M3) and recorded
+in §18.
+
+| Metric | Who cares | Target | Source |
+|---|---|---|---|
+| Requirement extraction recall / precision (planted requirements) | PM, interviewer | ≥ 0.9 / ≥ 0.85 | Eval report |
+| Drift recall, all categories / critical categories | Buyer | ≥ 0.75 / ≥ 0.85 by M6 | Eval report |
+| False positives per PR on negative control | Developer (churn) | ≤ 0.2 | Eval report |
+| Conflict detection recall on planted PRD-vs-comment contradictions | PM | ≥ 0.8 | Eval report (M5) |
+| Prompt-injection cases resisted | Security | 100 % | Eval report |
+| Cost: per document version extraction; per PR check (median, p95) | Pricing | NFR-3 | Ledger |
+| Tokens saved by snapshot reuse (checks without re-reading the original) | Owner, interviewer | reported | Ledger |
+| Finding acceptance rate | Product | tracked from M7 | `feedback_signals` |
+| Interviews per 30 AI applications | Owner | ≥ 2 by week 16 | `progress_log.md` |
+
+---
+
+## 11. Delivery roadmap — phases, milestones, tools
+
+Weeks follow `04_learning/PLAN_30_weeks.md` (Sunday–Saturday). Phase 1 must be complete before the
+week-11 gate; nothing from phases 2–3 is added to weeks 10–11 (ADR-0003 hard constraint). Phases 2
+and 3 start immediately after the gate. If a week overflows, phase-3 items slide to the week-30
+buffer — the gate never moves.
+
+| ID | Phase | Weeks (dates) | Increment | Features | Tools introduced | Exit |
+|---|---|---|---|---|---|---|
+| M0 | 1 | 2 (20–26.09.2026) | Spike: criteria + diff → local model → verdicts on 3 cases | — | Python, Ollama, git | `drift_v0.py` score; first commit |
+| M1 | 1 | 3–4 (27.09–10.10) | Requirement extraction from Markdown (wk 3); docx → snapshot + hash; git diff; 4 providers; ledger; CLI (wk 4) | F-01, F-02, F-03, F-07, F-08, F-09 (schema), F-15 | uv, pyproject, ruff, Pydantic, python-docx / mammoth, OpenAI SDK, Groq, Anthropic API | `v0.1.0`; cost baseline |
+| M2 | 1 | 5–7 (11–31.10) | Service: webhook, triggers + `/drift check`, config file, linking, approval command, PR comment; DB with document versions and requirements | F-04, F-05, F-06, F-12, F-13, F-14, F-02 (DB) | FastAPI, BackgroundTasks, smee.io, PostgreSQL + pgvector (Docker), Alembic | `v0.2.0`; sandbox PR commented |
+| M3 | 1 | 8–11 (01–28.11) | Multilingual retrieval over code and PRD; noise filter; skip; two-level evals with Hebrew and injection cases; CI | F-09, F-10, F-11, F-16, F-17 | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest, pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
+| M4 | 1 | 12 (29.11–05.12) | Public portfolio v1 | F-18 | Streamlit | `v0.4.0`; public repo, README with numbers, demo |
+| M5 | 2 | 13–15 (06–26.12) | Asana + comments (wk 13); human-in-the-loop graph, conflicts, clarification requests, decision log, decision actions, PRD version diff (wk 14); MCP, manual test cases + CSV (wk 15) | F-19 – F-26, F-37 (local) | LangChain tools, PydanticAI (comparison), LangGraph (interrupts), Asana API / MCP, MCP SDK | `v0.5.0`; PM loop works end to end on Asana |
+| M6 | 2 → 3 | 16–19 (27.12.2026–23.01.2027) | **Google platform spike on day 1 of wk 16** (scopes, Picker, token lifetime, write-back), then OAuth + Google Docs source (wk 16); observability + guardrails (wk 17); cascade (wk 18); Docker Compose + buffer for phase 2–3 overflow (wk 19) | F-27, F-28, F-30, F-32, F-17 | OAuth2 (Asana, Google), Google Docs / Drive API, JWT, Langfuse, Datadog, OpenTelemetry, Jev / Laya (survey, ADR-0006), tenacity, prompt caching, Batch API, Docker Compose | `v0.6.0`; phase 2 complete; README "Cost" |
+| M7 | 3 | 20–23 (24.01–20.02) | AWS account created now, not earlier (ADR-0007) + PRD write-back (wk 20); AWS serverless + interim dashboard and reports (wk 21); Bedrock, MCP on AWS, CD (wk 22); GitHub App + Jira (wk 23) | F-29, F-33 (Streamlit), F-34, F-35, F-36, F-37, F-38, F-23 (PRD edit) | AWS IAM, ECS/App Runner, RDS, SQS, Lambda + API Gateway (SAM), DynamoDB, Secrets Manager, Bedrock, GitHub Actions CD, python-docx (tracked changes XML), Jira API / MCP | `v0.7.0`; public URL; installable App |
+| M8 | 3 | 24–30 (21.02–10.04) | Next.js dashboard: colour statuses, coverage, decision queue, approvals, reports | F-33, F-12 (button) | HTML/CSS, JavaScript, TypeScript, React, Next.js, Auth.js | `v1.0.0`; demo video |
+| — | L | 31+ | After the offer | F-31, F-39 – F-44 | — | — |
+
+---
+
+## 12. Evaluation plan
+
+- **Generated cases** (ADR-0003 §5): an LLM writes a source PRD from known-good code, rewritten in
+  a human style; the generator records every requirement it planted → ground truth for extraction.
+  Programmatic mutations of code and PRD give ground truth for drift. Target **24 drift cases at
+  M3** (extension to 40 in the week-30 buffer).
+- **Mutation categories:** requirement tightened, code implements half; edge case added, not
+  handled; default or limit changed; Non-Goal added that the code violates; requirement removed
+  while code still does it; **rephrasing without meaning change → nothing to find**.
+- **Negative control**, **prompt-injection cases** (3–4) and **Hebrew cases** (source PRD passages
+  and tracker comments in Hebrew) are mandatory.
+- **Conflict cases (M5):** tracker comments that contradict the PRD; the product must ask, not guess.
+- **Two different models:** the model that writes the PRD is never the model under test.
+- **Data:** the main realistic source is **Python PEPs ↔ CPython pull requests** (a PEP is a real
+  requirement document with a Specification section; PRs cite the PEP number). **5 real cases
+  labelled by hand** are the anchor set that keeps synthetic numbers honest. Synthetic parts:
+  generated docx files with review comments and a seeded Asana sandbox with Hebrew comments.
+  Kubernetes KEPs ↔ Go pull requests are the second realistic source and prove the multi-language
+  claim. **Nothing from
+  Ilyon** — not code, tickets, wording, processes or system names.
+- **Report:** per level and category — recall, precision, FP per PR, $ and latency; committed to
+  `evals/reports/`. Final numbers only on paid, pinned models.
+
+---
+
+## 13. Risks and mitigations
+
+| ID | Risk | Mitigation |
+|---|---|---|
+| R-1 | Scope: phases 2–3 compete with learning and job search | Gate at week 11 untouchable; phase-3 overflow goes to the week-30 buffer; P-level cuts before schedule slips |
+| R-2 | Wrong requirement extraction poisons every PR check | Human approval of each requirement set; extraction measured separately in evals |
+| R-3 | Stable IDs break when the PRD is rewritten | Match requirements across versions by meaning, show the match to the PM for confirmation |
+| R-4 | LLM non-determinism | Temperature 0, pinned versions, repeated runs with spread |
+| R-5 | Hebrew / mixed RTL text degrades retrieval | Multilingual embeddings; Hebrew eval cases |
+| R-6 | Google platform limits (verified 2026-09-24): no suggestions and no anchored comments via API; full Drive scope is restricted; testing-mode tokens expire in 7 days | ADR-0007: `drive.file` + Picker; approved visible edits; spike on day 1 of week 16; docx tracked changes remain the full write-back path |
+| R-7 | *(Later, F-31)* Generated tests are wrong or cannot import the project | Failures reported as "needs triage"; tests follow existing `conftest.py` conventions; Python only |
+| R-8 | Prompt injection via PRD, comments or PR | F-17; eval cases |
+| R-9 | API bills | $30/month cap, per-PR cap, extraction once per version, small models in development |
+| R-10 | IP clause of the former employer | Nothing from Ilyon; personal git identity |
+| R-11 | Competitors cover parts of the core | Verify at week 12; position on PM loop + evidence for regulated buyers |
+| R-12 | Over-engineering beyond the owner's skill | AP-3; every line explainable by the owner |
+| R-13 | Eval data is unrealistic: no public set of Python code + docx PRD + tracker comments + PRs; LLM-generated cases measure the model against its own dialect | PEPs ↔ CPython as the realistic source; 5 hand-labelled anchor cases; synthetic data only for docx comments and tracker threads; report real and synthetic numbers separately |
+| R-14 | AWS free plan (accounts created after 15.07.2025): $200 credits, 6 months, then the account closes automatically; NAT Gateway and always-on RDS drain credits | Create the account at week 20, not earlier; budget alarm on day one; no NAT Gateway; stop resources when idle; plan the demo's life after 6 months |
+| R-15 | Question fatigue and PM non-response: the PM mutes the bot or items stay blocked forever; a misread free-text answer triggers the wrong action | F-21 limits (≤ 3 questions per PR, daily digest, expiry with default), structured answers, confirmation before any write |
+
+---
+
+## 14. Assumptions, constraints, dependencies
+
+- Owner studies full time (35–40 h/week); Python is learned in parallel (weeks 2–10); project code
+  is written with AI assistance and must be explainable line by line.
+- Hardware: i7-14700K, 32 GB RAM, no GPU; Docker needs WSL2 and CPU virtualisation enabled —
+  checked before week 7. Budget: LLM ₪550–900 total, AWS ₪0–200 within the $200 / 6-month free
+  plan (account created at week 20).
+- Claude Pro does not include API access; the Anthropic API is paid separately.
+- Code analysis is language-agnostic via tree-sitter (ADR-0008). Eval sets cover Python (PEPs ↔
+  CPython) and Go (KEPs); a C# set is optional. Generated automated tests are outside the
+  prototype (F-31, F-43).
+- External dependencies: GitHub, Asana, Jira, Google Docs/Drive APIs, model providers, AWS,
+  Langfuse, Datadog trial.
+
+---
+
+## 15. Open questions
+
+| ID | Question | Decide by | Default until decided |
+|---|---|---|---|
+| OQ-1 | Dashboard colour palette and layout | week 21 | Status table in §7.1 F-08 |
+| OQ-2 | Where the PM answers by default: tracker comment or dashboard | week 14 | Both; tracker first |
+| OQ-3 | BYOK vs managed keys | week 23 | Keep both possible |
+| OQ-4 | Buyer and price validation | weeks 12–16 discovery | Regulated-buyer hypothesis |
+| OQ-5 | SQLAlchemy 2.0 ORM vs psycopg with SQL | week 7 | SQLAlchemy 2.0 + Alembic |
+| OQ-6 | Dashboard hosting: Amplify vs Vercel | week 28 | Vercel |
+| OQ-7 | System One decision models (Jev, Laya) vs own rules / embedding classifier for relevance filter, comment filter and triage | week 18 (survey week 17) | Own rules (ADR-0003, ADR-0006) |
+| OQ-8 | docx → Markdown converter: mammoth vs pandoc vs own python-docx walker | week 4 | mammoth |
+| OQ-9 | How does the product know which requirements belong to this PR (so `MISSING` is not noise)? | week 6 | Every PR: contradictions and undocumented behaviour only; untouched → `NOT_IN_THIS_PR`. `MISSING` only for requirements explicitly linked to the PR's task (tracker subtask ↔ `REQ-ID`) and in a separate **feature-completion check** the PM runs before release |
+
+---
+
+## 16. Glossary
+
+| Term | Meaning |
+|---|---|
+| Source PRD | The client's requirement document (docx, Google Doc) that the product analyses |
+| Canonical snapshot | Markdown copy of the source PRD made by the product, with anchors back to the original; never edited by hand |
+| Requirement (`REQ-ID`) | One atomic, testable statement extracted from the source PRD |
+| Acceptance criteria | Conditions a task must satisfy; here, requirements extracted from a small task |
+| Diff / merge base | Line changes of a PR / the commit where the PR branch left its target branch |
+| Drift | Mismatch between what the requirements say and what the code does |
+| Grounding | Every claim cites a quote that exists in its source; code verifies the quote |
+| Clarification request | A question to the PM with quotes and links from every conflicting source |
+| Decision log | Stored PM answers, reused in later checks |
+| Human in the loop | The workflow pauses until a person decides |
+| Quality gate | Deterministic checks an LLM answer must pass |
+| Cascade / tier | Cheap model first, expensive only when needed |
+| Eval set / negative control | Cases with known answers / cases where nothing is wrong |
+| RAG / RRF | Retrieve relevant text before asking the model / merge keyword and vector rankings |
+| MCP | Model Context Protocol: a standard way to expose tools to AI agents |
+| ReAct | Agent loop: reason → call a tool → observe → repeat |
+| ADR | Architecture Decision Record |
+| Tenant | One client organisation, isolated from others |
+
+---
+
+## 17. Change management and document sync
+
+1. **English is canonical.** Any accepted change to scope, features, milestones, tools, metrics or
+   architecture is first written here.
+2. In the **same change**: bump the version (patch = wording, minor = feature/milestone/tool,
+   major = direction), add a row to §18, update `PRD.ru.md` to the same version, update
+   `04_learning/PLAN_30_weeks.md` if the schedule moves, and add an ADR + update `ARCHITECTURE.md`
+   if architectural.
+3. `python scripts/check_docs_sync.py` must pass (version, ID set, section count). From week 11 it
+   runs as a pre-commit hook and in CI.
+4. Decisions made in chat or in study files are not accepted until they are reflected here.
+
+---
+
+## 18. Change log
+
+| Version | Date | Change |
+|---|---|---|
+| 1.0.0 | 2026-09-24 | First version: MASTER §3, `product_notes.md`, ADR-0003, PLAN v4 |
+| 2.0.0 | 2026-09-24 | Direction change (ADR-0004, ADR-0005): the source PRD (docx, Google Docs, with comments) becomes the main input; canonical Markdown snapshot with one-way sync and change detection; requirement extraction + human approval; product-manager loop (conflicts, clarification requests with quotes and links, decision log, actions: developer subtask, AI-marked PRD edit, deferral to phase N, wait); Asana first, Jira second; Hebrew; manual test cases + CSV; automated tests on request, uncommitted, run in the client's environment; dashboard statuses and reports; triggers, `/drift check`, `.drift-detector.yml`, merge-base diff. PDF excluded. Confluence/Notion, auditor export, mutation testing at scale moved to "Later". Product phases 1–3 mapped to milestones; features renumbered |
+| 2.1.0 | 2026-09-24 | ADR-0006: Jev and Laya re-checked; OQ-7 reworded (insertion points: relevance filter, comment filter, triage; week-17 survey 1 day); Jev / Laya added to M6 survey tools; F-44 zero-egress mode added to "Later" |
+| 2.2.0 | 2026-09-24 | Pre-mortem: R-6 updated with verified Google limits; new R-13 (eval data realism), R-14 (AWS free plan), R-15 (question fatigue); eval data = PEPs ↔ CPython + 5 hand-labelled cases; F-21 anti-fatigue and structured answers; F-29/F-30 Google Docs write-back and scopes per ADR-0007; OQ-9 (which requirements belong to a PR); Google spike on day 1 of week 16; AWS account at week 20; Docker/WSL2 check before week 7 |
+| 2.3.0 | 2026-09-24 | ADR-0008: code analysis for any language via tree-sitter instead of Python-only `ast` (F-10, M3 tools, §12 data: KEPs ↔ Go PRs as a full second source, §14). Automated tests stay Python-only |
+| 2.4.0 | 2026-09-24 | Owner decision: generated automated tests (F-31) removed from the prototype and moved to "Later" (design kept in ADR-0005); summary, G-5, NG-3, NG-9, US-7, flow D, metrics, M6 (week 19 becomes Docker Compose + overflow buffer), §12, R-7, §14 and glossary updated. Manual test cases (F-25) stay |
