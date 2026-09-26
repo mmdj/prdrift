@@ -98,7 +98,7 @@ half a day on a survey and compare at least: Jev; own deterministic rules; own e
 (pgvector is already in the stack from week 7, so this is nearly free); a small local model via Ollama
 used purely as a classifier; a cheap hosted small model; and whatever is new by then — including
 native routing features shipped by the model providers themselves, which is the most likely place for
-this capability to end up. Record the survey in `notes/` with dates and prices, so the README line is
+this capability to end up. Record the survey in `docs/` with dates and prices, so the README line is
 backed by an actual comparison and does not go stale.
 
 **Keep the door open now — one function, not an interface.** The triage call lives in a single
@@ -126,7 +126,7 @@ escalation runs on a small fraction, so it taxes the full volume to save on a sl
 cheap = 1 unit, expensive = 20, escalation rate 25 %. Cascade = 1 + 0.25 × 20 = 6 against a baseline
 of 20. Add an LLM gate costing 3 and it becomes 9 — half the gain eaten by the control instrument.
 
-**Latency.** From `notes/week02.md`: granite 3b on CPU produces ~10 tok/s. An LLM gate adds seconds
+**Latency.** From the owner's week-2 measurements: granite 3b on CPU produces ~10 tok/s. An LLM gate adds seconds
 per request; a deterministic one adds microseconds.
 
 **Reproducibility.** A model grading a model is "checked its own work". Run it twice, get different
