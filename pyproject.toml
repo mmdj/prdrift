@@ -1,0 +1,29 @@
+[project]
+name = "prdrift"
+version = "0.1.0"
+description = "Checks a pull request against its PRD requirements"
+readme = "README.md"
+authors = [
+    { name = "Michael Dolzhansky", email = "mdolzhansky@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "ollama>=0.6.2",
+    "pydantic>=2.13.5",
+]
+
+[project.scripts]
+prdrift = "prdrift:main"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.9",
+]
+
+[tool.ruff]
+line-length = 100
