@@ -1,10 +1,10 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.5.2 -->
+<!-- doc-sync: canonical=EN version=2.5.3 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.5.2 |
+| **Version** | 2.5.3 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
 | **Last updated** | 2026-09-29 |
@@ -136,7 +136,7 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 |---|---|---|---|
 | F-01 | Source PRD ingestion (docx, Markdown) | M1 | A `.docx` is converted automatically into a **canonical Markdown snapshot** with anchors (heading/paragraph ids) back to the original and its review comments stored alongside. Markdown input is accepted as-is (tests, evals). Humans never edit the snapshot |
 | F-02 | Change detection and one-way sync | M1 → M2 | Each snapshot has a content hash (plus source revision id when available). Re-conversion and re-extraction happen only when the original changes; otherwise all work uses the stored snapshot and requirement list. Sync is one-way: original → snapshot |
-| F-03 | Requirement extraction | M1 | Atomic, testable requirements: `REQ-ID`, text, verbatim source quote + anchor, category, `critical` flag, `ambiguous` flag with reason, phase (default 1) |
+| F-03 | Requirement extraction | M1 | Atomic, testable requirements: `REQ-ID`, text, verbatim source quote + anchor, category, `critical` flag, `ambiguous` flag with reason, phase (default 1). **Categories v1:** `functional` (behaviour, logic), `limit` (numbers, bounds, default values), `security` (access, auth), `data` (fields, formats, storage), `ui` (texts, screens; often invisible in a backend diff), `other` (safety valve, so nothing is forced into a wrong category). `limit` and `security` match the critical categories of ADR-0003; clients choose theirs in `.prdrift.yml` (F-13). `performance` is left out on purpose (rarely verifiable from a diff → `other`); a Non-Goal is a kind of requirement, not a category. Review with evals at weeks 10–11: if `other` > ~15–20 % of requirements or category agreement (model vs hand labels) is low, revise the list |
 | F-04 | Requirement-set approval | M2 → M4 | A human approves or edits the list per document version (`/drift approve` command or file at M2, Streamlit at M4, dashboard at M8). PR checks use only approved lists |
 | F-05 | Small-task fallback | M2 | Tasks without a source PRD: requirements extracted from task text, flagged "AI-extracted, not written by a human" |
 | F-06 | PR ↔ feature linking | M2 | PR → task via key or URL in title, branch or body; task → source PRD via link; or mapping in `.prdrift.yml` |
@@ -426,3 +426,4 @@ buffer — the gate never moves.
 | 2.5.0 | 2026-09-25 | Product renamed **PRDrift** (ADR-0009): title, summary, `.prdrift.yml`, write-back author "PRDrift (AI)"; commands `/drift …` kept. New feature F-45 living requirements checklist (ADR-0010) with G-9, US-10, flows A/B, F-37 MCP `get_requirements_checklist`, glossary. R-11 updated with the 2026-09-25 competitor check |
 | 2.5.1 | 2026-09-29 | OQ-10 added: second Git host (Bitbucket, GitLab) and CI mode for self-hosted Git — Later; prototype stays GitHub-only |
 | 2.5.2 | 2026-09-29 | OQ-11 added: how long client code text may be stored for retrieval (`code_chunks` vs ADR-0003 §4) — decide at week 8 |
+| 2.5.3 | 2026-09-29 | F-03: requirement categories v1 listed with rationale and a review rule at the week 10–11 evals |

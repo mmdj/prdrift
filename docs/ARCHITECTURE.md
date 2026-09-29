@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
 **Version:** 2.5.0 · **Date:** 2026-09-25 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.5.2 (what and why) ·
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.5.3 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -168,7 +168,7 @@ port appears at week 18 only if Jev, Laya or another decision model ships next t
 | `SourceDocument` | tenant, kind (`docx`, `gdoc`, `markdown`), location, feature | PDF not accepted (PRD NG-4) |
 | `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]` | Immutable; new revision → new snapshot |
 | `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
-| `Requirement` | `req_id` (stable across versions), text, `quote`, `anchor`, category, `critical`, `ambiguous` + reason, `phase` | |
+| `Requirement` | `req_id` (stable across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | |
 | `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
 | `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; feature coverage = latest status per requirement |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
