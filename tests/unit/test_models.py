@@ -1,0 +1,48 @@
+import pytest
+from pydantic import ValidationError
+
+from prdrift.domain.models import ExtractionResult, Requirement
+
+
+def test_valid_requirement_is_created():
+    req = Requirement(
+        req_id="REQ-001",
+        text="The cart holds at most 10 items.",
+        quote="A cart can contain up to 10 items.",
+        category="limit",
+    )
+    assert req.req_id == "REQ-001"
+    assert req.category == "limit"
+
+
+def test_defaults():
+    req = Requirement(req_id="REQ-002", text="x", quote="x", category="ui")
+    assert req.critical is False
+    assert req.ambiguous is False
+    assert req.phase == 1
+
+
+def test_wrong_id_is_rejected():
+    with pytest.raises(ValidationError):  # "this block MUST raise ValidationError"
+        Requirement(req_id="R1", text="x", quote="x", category="limit")
+
+
+def test_wrong_category_is_rejected():
+    with pytest.raises(ValidationError):
+        Requirement(req_id="REQ-003", text="x", quote="x", category="performance")
+
+
+def test_extraction_result_parses_json():
+    raw = """
+    {
+      "requirements": [
+        {"req_id": "REQ-001", "text": "Discount is 10%.", "quote": "10% off",
+         "category": "functional"},
+        {"req_id": "REQ-002", "text": "Only admins can export.", "quote": "admins only",
+         "category": "security", "critical": true}
+      ]
+    }
+    """
+    result = ExtractionResult.model_validate_json(raw)
+    assert len(result.requirements) == 2
+    assert result.requirements[1].critical is True
