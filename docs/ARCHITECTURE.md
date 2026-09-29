@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
 **Version:** 2.5.0 · **Date:** 2026-09-25 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.5.0 (what and why) ·
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.5.2 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -264,7 +264,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `test_cases` | manual test cases per requirement | INSERT only |
 | `checklist_ticks` | manual "done" claims per requirement (who, when, note); verified or flagged by later runs (ADR-0010) | INSERT only |
 | `llm_calls` | ledger | INSERT only |
-| `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search | rebuilt per commit / snapshot |
+| `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search; how long code text is kept: PRD OQ-11 | rebuilt per commit / snapshot |
 | `response_cache` | exact cache incl. tenant, snapshot hash, diff hash, versions | expiring |
 | `feedback_signals` | acceptance signals | INSERT only |
 | `webhook_deliveries` | dedupe (DynamoDB with TTL from week 21) | expiring |

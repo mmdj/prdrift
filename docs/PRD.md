@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.5.0 -->
+<!-- doc-sync: canonical=EN version=2.5.2 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.5.0 |
+| **Version** | 2.5.2 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-09-25 |
+| **Last updated** | 2026-09-29 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -368,6 +368,8 @@ buffer — the gate never moves.
 | OQ-7 | System One decision models (Jev, Laya) vs own rules / embedding classifier for relevance filter, comment filter and triage | week 18 (survey week 17) | Own rules (ADR-0003, ADR-0006) |
 | OQ-8 | docx → Markdown converter: mammoth vs pandoc vs own python-docx walker | week 4 | mammoth |
 | OQ-9 | How does the product know which requirements belong to this PR (so `MISSING` is not noise)? | week 6 | Every PR: contradictions and undocumented behaviour only; untouched → `NOT_IN_THIS_PR`. `MISSING` only for requirements explicitly linked to the PR's task (tracker subtask ↔ `REQ-ID`) and in a separate **feature-completion check** the PM runs before release |
+| OQ-10 | Second Git host (Bitbucket, GitLab) and a CI mode for self-hosted Git behind a firewall (a step in the client's CI sends the diff to our API and receives the report) | Later (after M8); revisit in the OQ-4 discovery (weeks 12–16) if buyers ask | GitHub only. A new host = new `DiffSource` + `Publisher` adapters and a webhook verifier; `domain/` and `application/` unchanged (AP-3). Note: on Bitbucket + Jira, Atlassian Rovo Dev already checks acceptance criteria by default |
+| OQ-11 | Code text in our database: the `code_chunks` table (ARCHITECTURE §7) keeps full text of client code for hybrid search, which conflicts with ADR-0003 §4 (raw input is not persisted). Options: chunks only for the duration of one run; chunks with a TTL; vectors only, no text (loses keyword search) | week 8 (start of M3 retrieval) | Nothing built yet; until decided, code chunks live only in memory for one run |
 
 ---
 
@@ -422,3 +424,5 @@ buffer — the gate never moves.
 | 2.3.0 | 2026-09-24 | ADR-0008: code analysis for any language via tree-sitter instead of Python-only `ast` (F-10, M3 tools, §12 data: KEPs ↔ Go PRs as a full second source, §14). Automated tests stay Python-only |
 | 2.4.0 | 2026-09-24 | Owner decision: generated automated tests (F-31) removed from the prototype and moved to "Later" (design kept in ADR-0005); summary, G-5, NG-3, NG-9, US-7, flow D, metrics, M6 (week 19 becomes Docker Compose + overflow buffer), §12, R-7, §14 and glossary updated. Manual test cases (F-25) stay |
 | 2.5.0 | 2026-09-25 | Product renamed **PRDrift** (ADR-0009): title, summary, `.prdrift.yml`, write-back author "PRDrift (AI)"; commands `/drift …` kept. New feature F-45 living requirements checklist (ADR-0010) with G-9, US-10, flows A/B, F-37 MCP `get_requirements_checklist`, glossary. R-11 updated with the 2026-09-25 competitor check |
+| 2.5.1 | 2026-09-29 | OQ-10 added: second Git host (Bitbucket, GitLab) and CI mode for self-hosted Git — Later; prototype stays GitHub-only |
+| 2.5.2 | 2026-09-29 | OQ-11 added: how long client code text may be stored for retrieval (`code_chunks` vs ADR-0003 §4) — decide at week 8 |
