@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
 **Version:** 2.5.0 · **Date:** 2026-09-25 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.5.3 (what and why) ·
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -107,7 +107,7 @@ prdrift/
 │   │   ├── models.py               #   SourceDocument, Snapshot, Anchor, DocComment, Requirement,
 │   │   │                           #   RequirementSet, CodeChange, Evidence, RequirementStatus,
 │   │   │                           #   Finding, Conflict, ClarificationRequest, Decision, TestCase,
-│   │   │                           #   TestRunResult, Tier
+│   │   │                           #   TestRunResult, Tier, FigureTranscript
 │   │   ├── diff.py                 #   unified diff parsing, noise filter
 │   │   ├── snapshot.py             #   anchor map, content hash, section splitting
 │   │   ├── requirements.py         #   validation, ID assignment, cross-version matching result → diff
@@ -128,7 +128,8 @@ prdrift/
 │   ├── adapters/
 │   │   ├── llm/                    #   ollama, openai_compat (Ollama/Groq/OpenAI), anthropic, bedrock
 │   │   ├── documents/              #   markdown.py, docx_reader.py (→ snapshot + comments),
-│   │   │                           #   docx_writer.py (tracked changes), gdocs.py (read, comment)
+│   │   │                           #   docx_writer.py (tracked changes), gdocs.py (read, comment),
+│   │   │                           #   diagrams.py (Mermaid / PlantUML / draw.io → figure transcript; vision via LLMClient, ADR-0011)
 │   │   ├── trackers/               #   asana.py, jira.py, github_issues.py (+ MCP variants)
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, comments, check runs)
 │   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
@@ -166,8 +167,9 @@ port appears at week 18 only if Jev, Laya or another decision model ships next t
 | Model | Key fields | Notes |
 |---|---|---|
 | `SourceDocument` | tenant, kind (`docx`, `gdoc`, `markdown`), location, feature | PDF not accepted (PRD NG-4) |
-| `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]` | Immutable; new revision → new snapshot |
+| `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]`, `figures[]` | Immutable; new revision → new snapshot |
 | `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
+| `FigureTranscript` | figure id, anchor, caption, `image_hash`, method (`text`, `xml`, `vision`), Mermaid text, `facts[]`, model + prompt version (vision only), `ai_transcribed` | PRD F-46, ADR-0011; reused by `image_hash` |
 | `Requirement` | `req_id` (stable across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | |
 | `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
 | `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; feature coverage = latest status per requirement |
@@ -188,7 +190,7 @@ flowchart TD
     A1[Trigger: link added, Drive notification,<br/>scheduler poll, or manual] --> A2{Revision / hash changed?}
     A2 -- no --> A0[Stop: reuse snapshot and requirements<br/>zero LLM tokens]
     A2 -- yes --> A3[Fetch original → BlobStore]
-    A3 --> A4[Convert to Markdown snapshot<br/>+ anchors + comments]
+    A3 --> A4[Convert to Markdown snapshot<br/>+ anchors + comments + figure transcripts]
     A4 --> A5[Extract requirements<br/>structured output, quotes verified by gate]
     A5 --> A6{Previous version exists?}
     A6 -- yes --> A7[Match requirements by meaning → keep IDs<br/>added / changed / removed]
@@ -263,6 +265,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `actions` | executed actions (subtask id, document revision, phase change) | INSERT only |
 | `test_cases` | manual test cases per requirement | INSERT only |
 | `checklist_ticks` | manual "done" claims per requirement (who, when, note); verified or flagged by later runs (ADR-0010) | INSERT only |
+| `figure_transcripts` | per `image_hash` (or text-block hash): method, Mermaid, facts, model, prompt version (ADR-0011) | INSERT only; reused while the hash is unchanged |
 | `llm_calls` | ledger | INSERT only |
 | `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search; how long code text is kept: PRD OQ-11 | rebuilt per commit / snapshot |
 | `response_cache` | exact cache incl. tenant, snapshot hash, diff hash, versions | expiring |
@@ -328,7 +331,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/blob_local.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
 | 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger |
-| 8–9 | M3 | `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
+| 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
 | 10–11 | M3 | `evals/` (two levels, Hebrew, injection), `tests/`, CI, import-linter |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
 | 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |
@@ -337,7 +340,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | 16 | M6 | day 1: Google platform spike (ADR-0007); auth (JWT, OAuth); `adapters/documents/gdocs.py` (read + comments) |
 | 17 | M6 | `adapters/observability/*`; guardrails |
 | 18 | M6 | `domain/triage.py` + cascade |
-| 19 | M6 | `infra/compose.yaml`; buffer for phase 2–3 overflow |
+| 19 | M6 | `infra/compose.yaml`; `diagrams.py`: draw.io / SVG XML + vision transcription (F-46); buffer for phase 2–3 overflow |
 | 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/blob_s3.py`; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
 | 21 | M7 | `entrypoints/lambda_ingress.py`, `adapters/queue/sqs.py`, EventBridge scheduler; interim dashboard in Streamlit; `domain/report.py` + `adapters/export/report_markdown.py` |
 | 22 | M7 | `adapters/llm/bedrock.py`; MCP server on AWS; CD |

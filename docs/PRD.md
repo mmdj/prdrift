@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.5.3 -->
+<!-- doc-sync: canonical=EN version=2.6.0 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.5.3 |
+| **Version** | 2.6.0 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-09-29 |
+| **Last updated** | 2026-09-30 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -153,6 +153,7 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 | F-17 | Prompt-injection containment | M3 → M6 | Source PRD, comments and PR content are data; agent tools are read-only; writes only from deterministic code after human decisions; guardrails layer at M6 |
 | F-18 | Demo UI | M4 | Streamlit: upload a docx or paste Markdown + a diff → requirements (approve) → statuses, cost |
 | F-45 | Living requirements checklist | M2 → M8 | Generated from the approved requirement set, latest statuses, decisions and manual ticks (ADR-0010): per item `REQ-ID`, plain-language line, verbatim quote + link to the original, `critical` / `ambiguous` flags, phase, status with evidence, open questions. Markdown via CLI and linked from the PR comment (M2); Streamlit view (M4); read by AI coding agents through MCP `get_requirements_checklist` (M5, F-37); dashboard with manual ticks (M8). A manual tick is "claimed, unverified" until a PR check finds evidence; a contradicting check flags it. Regenerated, never hand-edited |
+| F-46 | Diagrams in the source PRD (UML: activity, state, sequence, class) | M3 → M6 | Each diagram becomes a **figure transcript** stored alongside the snapshot, like review comments: figure id + anchor, method, Mermaid text, a flat list of facts (nodes, labelled edges, notes attached to nodes), model and prompt version when AI-made. Methods by reliability: text diagrams (Mermaid / PlantUML code blocks) parsed deterministically (M3); embedded draw.io / SVG read from their XML (M6); raster images transcribed by a vision model (M6), flagged "AI-transcribed" and cached by image hash, so an unchanged picture is never re-read. Extraction treats a transcript like a section: a requirement quotes a transcript fact and carries the figure anchor; AI-transcribed figures are approved together with the requirement set (F-04). Chunking (F-10): a figure is one unsplittable chunk with its heading and caption; a large figure is split by subgraph or swimlane, every chunk keeping the figure id. Eval cases with planted diagrams (M6). ADR-0011 |
 
 ### 7.2 Phase 2 — Product-manager process
 
@@ -282,10 +283,10 @@ buffer — the gate never moves.
 | M0 | 1 | 2 (20–26.09.2026) | Spike: criteria + diff → local model → verdicts on 3 cases | — | Python, Ollama, git | `drift_v0.py` score; first commit |
 | M1 | 1 | 3–4 (27.09–10.10) | Requirement extraction from Markdown (wk 3); docx → snapshot + hash; git diff; 4 providers; ledger; CLI (wk 4) | F-01, F-02, F-03, F-07, F-08, F-09 (schema), F-15 | uv, pyproject, ruff, Pydantic, python-docx / mammoth, OpenAI SDK, Groq, Anthropic API | `v0.1.0`; cost baseline |
 | M2 | 1 | 5–7 (11–31.10) | Service: webhook, triggers + `/drift check`, config file, linking, approval command, PR comment; DB with document versions and requirements | F-04, F-05, F-06, F-12, F-13, F-14, F-02 (DB) | FastAPI, BackgroundTasks, smee.io, PostgreSQL + pgvector (Docker), Alembic | `v0.2.0`; sandbox PR commented |
-| M3 | 1 | 8–11 (01–28.11) | Multilingual retrieval over code and PRD; noise filter; skip; two-level evals with Hebrew and injection cases; CI | F-09, F-10, F-11, F-16, F-17 | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest, pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
+| M3 | 1 | 8–11 (01–28.11) | Multilingual retrieval over code and PRD; text diagrams (Mermaid / PlantUML); noise filter; skip; two-level evals with Hebrew and injection cases; CI | F-09, F-10, F-11, F-16, F-17, F-46 (text) | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest, pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
 | M4 | 1 | 12 (29.11–05.12) | Public portfolio v1 | F-18 | Streamlit | `v0.4.0`; public repo, README with numbers, demo |
 | M5 | 2 | 13–15 (06–26.12) | Asana + comments (wk 13); human-in-the-loop graph, conflicts, clarification requests, decision log, decision actions, PRD version diff (wk 14); MCP, manual test cases + CSV (wk 15) | F-19 – F-26, F-37 (local) | LangChain tools, PydanticAI (comparison), LangGraph (interrupts), Asana API / MCP, MCP SDK | `v0.5.0`; PM loop works end to end on Asana |
-| M6 | 2 → 3 | 16–19 (27.12.2026–23.01.2027) | **Google platform spike on day 1 of wk 16** (scopes, Picker, token lifetime, write-back), then OAuth + Google Docs source (wk 16); observability + guardrails (wk 17); cascade (wk 18); Docker Compose + buffer for phase 2–3 overflow (wk 19) | F-27, F-28, F-30, F-32, F-17 | OAuth2 (Asana, Google), Google Docs / Drive API, JWT, Langfuse, Datadog, OpenTelemetry, Jev / Laya (survey, ADR-0006), tenacity, prompt caching, Batch API, Docker Compose | `v0.6.0`; phase 2 complete; README "Cost" |
+| M6 | 2 → 3 | 16–19 (27.12.2026–23.01.2027) | **Google platform spike on day 1 of wk 16** (scopes, Picker, token lifetime, write-back), then OAuth + Google Docs source (wk 16); observability + guardrails (wk 17); cascade (wk 18); Docker Compose + diagram transcription: draw.io / SVG and vision (F-46) + buffer for phase 2–3 overflow (wk 19) | F-27, F-28, F-30, F-32, F-17, F-46 | vision LLM, OAuth2 (Asana, Google), Google Docs / Drive API, JWT, Langfuse, Datadog, OpenTelemetry, Jev / Laya (survey, ADR-0006), tenacity, prompt caching, Batch API, Docker Compose | `v0.6.0`; phase 2 complete; README "Cost" |
 | M7 | 3 | 20–23 (24.01–20.02) | AWS account created now, not earlier (ADR-0007) + PRD write-back (wk 20); AWS serverless + interim dashboard and reports (wk 21); Bedrock, MCP on AWS, CD (wk 22); GitHub App + Jira (wk 23) | F-29, F-33 (Streamlit), F-34, F-35, F-36, F-37, F-38, F-23 (PRD edit) | AWS IAM, ECS/App Runner, RDS, SQS, Lambda + API Gateway (SAM), DynamoDB, Secrets Manager, Bedrock, GitHub Actions CD, python-docx (tracked changes XML), Jira API / MCP | `v0.7.0`; public URL; installable App |
 | M8 | 3 | 24–30 (21.02–10.04) | Next.js dashboard: colour statuses, coverage, decision queue, approvals, reports | F-33, F-12 (button) | HTML/CSS, JavaScript, TypeScript, React, Next.js, Auth.js | `v1.0.0`; demo video |
 | — | L | 31+ | After the offer | F-31, F-39 – F-44 | — | — |
@@ -336,6 +337,7 @@ buffer — the gate never moves.
 | R-13 | Eval data is unrealistic: no public set of Python code + docx PRD + tracker comments + PRs; LLM-generated cases measure the model against its own dialect | PEPs ↔ CPython as the realistic source; 5 hand-labelled anchor cases; synthetic data only for docx comments and tracker threads; report real and synthetic numbers separately |
 | R-14 | AWS free plan (accounts created after 15.07.2025): $200 credits, 6 months, then the account closes automatically; NAT Gateway and always-on RDS drain credits | Create the account at week 20, not earlier; budget alarm on day one; no NAT Gateway; stop resources when idle; plan the demo's life after 6 months |
 | R-15 | Question fatigue and PM non-response: the PM mutes the bot or items stay blocked forever; a misread free-text answer triggers the wrong action | F-21 limits (≤ 3 questions per PR, daily digest, expiry with default), structured answers, confirmation before any write |
+| R-16 | Vision transcription invents or drops arrows and labels; a wrong transcript becomes a wrong requirement | Deterministic parsing whenever the source has text or XML (F-46); raster transcripts flagged "AI-transcribed" and approved by a human with the requirement set; eval cases with planted diagrams |
 
 ---
 
@@ -396,6 +398,7 @@ buffer — the gate never moves.
 | ReAct | Agent loop: reason → call a tool → observe → repeat |
 | ADR | Architecture Decision Record |
 | Tenant | One client organisation, isolated from others |
+| Figure transcript | Text form of a diagram from the source PRD (Mermaid + list of facts), stored alongside the snapshot; AI-made ones are flagged and approved by a human (F-46) |
 
 ---
 
@@ -427,3 +430,4 @@ buffer — the gate never moves.
 | 2.5.1 | 2026-09-29 | OQ-10 added: second Git host (Bitbucket, GitLab) and CI mode for self-hosted Git — Later; prototype stays GitHub-only |
 | 2.5.2 | 2026-09-29 | OQ-11 added: how long client code text may be stored for retrieval (`code_chunks` vs ADR-0003 §4) — decide at week 8 |
 | 2.5.3 | 2026-09-29 | F-03: requirement categories v1 listed with rationale and a review rule at the week 10–11 evals |
+| 2.6.0 | 2026-09-30 | New F-46: diagrams (UML) in the source PRD become figure transcripts (Mermaid + facts) stored alongside the snapshot; text diagrams at M3, draw.io / SVG and vision transcription at M6 (week-19 buffer); chunking rule for figures; R-16; glossary. ADR-0011 |
