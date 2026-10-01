@@ -5,6 +5,7 @@ from pathlib import Path
 
 from prdrift import config
 from prdrift.adapters.llm.ollama_client import chat_json
+from prdrift.domain.gate import ungrounded
 from prdrift.domain.models import ExtractionResult, Requirement
 
 # Repo root: this file is src/prdrift/application/, so go up 3 folders more.
@@ -49,3 +50,9 @@ if __name__ == "__main__":
             flags.append("ambiguous")
         flags_text = ",".join(flags) if flags else "-"
         print(f"{req.req_id} | {req.category} | {flags_text} | {req.text}")
+    # Gate: every quote must exist verbatim in the source document.
+    bad_ids = ungrounded(requirements, markdown)
+    if bad_ids:
+        print("UNGROUNDED: " + ", ".join(bad_ids))
+    else:
+        print("All quotes grounded")
