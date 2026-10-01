@@ -5,21 +5,21 @@ from prdrift.domain.models import ExtractionResult, Requirement
 
 
 def test_valid_requirement_is_created():
-    req = Requirement(
+    requirement = Requirement(
         req_id="REQ-001",
         text="The cart holds at most 10 items.",
         quote="A cart can contain up to 10 items.",
         category="limit",
     )
-    assert req.req_id == "REQ-001"
-    assert req.category == "limit"
+    assert requirement.req_id == "REQ-001"
+    assert requirement.category == "limit"
 
 
 def test_defaults():
-    req = Requirement(req_id="REQ-002", text="x", quote="x", category="ui")
-    assert req.critical is False
-    assert req.ambiguous is False
-    assert req.phase == 1
+    requirement = Requirement(req_id="REQ-002", text="x", quote="x", category="ui")
+    assert requirement.critical is False
+    assert requirement.ambiguous is False
+    assert requirement.phase == 1
 
 
 def test_wrong_id_is_rejected():
@@ -33,7 +33,7 @@ def test_wrong_category_is_rejected():
 
 
 def test_extraction_result_parses_json():
-    raw = """
+    raw_json = """
     {
       "requirements": [
         {"req_id": "REQ-001", "text": "Discount is 10%.", "quote": "10% off",
@@ -43,6 +43,6 @@ def test_extraction_result_parses_json():
       ]
     }
     """
-    result = ExtractionResult.model_validate_json(raw)
+    result = ExtractionResult.model_validate_json(raw_json)
     assert len(result.requirements) == 2
     assert result.requirements[1].critical is True

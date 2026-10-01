@@ -29,7 +29,9 @@ def main() -> int:
     if en_version is None or en_version != ru_version:
         errors.append(f"version: EN={en_version} RU={ru_version}")
     if en_ids != ru_ids:
-        errors.append(f"IDs only in EN: {sorted(en_ids - ru_ids)}; only in RU: {sorted(ru_ids - en_ids)}")
+        errors.append(
+            f"IDs only in EN: {sorted(en_ids - ru_ids)}; only in RU: {sorted(ru_ids - en_ids)}"
+        )
     if en_sections != ru_sections:
         errors.append(f"sections: EN={en_sections} RU={ru_sections}")
     for error in errors:

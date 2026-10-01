@@ -29,19 +29,20 @@ DIFF = """\
 PROMPTS = [
     # 1. Vague one-liner
     lambda c, d: f"Does this code match the requirements? {c} {d}",
-
     # 2. Role + task + delimiters
-    lambda c, d: f"""You are a senior code reviewer.
+    lambda c, d: (
+        f"""You are a senior code reviewer.
 Check whether the code change in <diff> implements every acceptance criterion in <criteria>.
 
 <criteria>
 {c}</criteria>
 
 <diff>
-{d}</diff>""",
-
+{d}</diff>"""
+    ),
     # 3. Same as 2 + strict answer format + one example
-    lambda c, d: f"""You are a senior code reviewer.
+    lambda c, d: (
+        f"""You are a senior code reviewer.
 Check whether the code change in <diff> implements every acceptance criterion in <criteria>.
 
 <criteria>
@@ -55,7 +56,8 @@ number | DONE/MISSING/UNSURE | reason
 
 Example answer:
 1 | DONE | the function checks the user role before saving
-""",
+"""
+    ),
 ]
 
 for i, template in enumerate(PROMPTS, start=1):

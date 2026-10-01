@@ -15,7 +15,7 @@ class Requirement(BaseModel):
     req_id: str = Field(pattern=r"^REQ-\d{3}$")
     # One atomic, testable statement in plain English.
     text: str
-    # Verbatim text from the source PRD (checked later by the gate).
+    # Verbatim text from the source PRD (checked by domain/grounding.py).
     quote: str
     category: Category
     # True if missing this requirement is a serious problem.

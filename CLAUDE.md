@@ -25,8 +25,19 @@ Read before writing code or docs in this repository.
 6. **Nothing from Ilyon** in code, eval data, prompts or history. Commits use the personal
    identity configured in this repo.
 7. **Secrets** only in `.env` (git-ignored); keep `.env.example` complete.
-8. The owner is learning Python: code must be explainable line by line; no clever one-liners, short
-   English comments, type hints.
+8. **Code conventions (ADR-0012).** The repo is the owner's portfolio for hiring reviewers, and the
+   owner is learning Python: code must read well to a lead and be explainable line by line.
+   - Names say what a thing is or does: modules by responsibility, functions start with a verb,
+     booleans read as questions (`is_`, `has_`), full nouns for variables (`requirement`, not `req`);
+     no abbreviations except `id`, `llm`, `json`, `prd`.
+   - Plain English (B1) in names, docstrings and comments; comments explain why.
+   - Idiomatic, not clever: comprehensions, `any()`/`all()`, `enumerate`, `join`, f-strings,
+     `pathlib` when the line reads as one sentence; no nested comprehensions or tricks.
+   - Type hints and a one-line docstring on every public function.
+   - `logging` for diagnostics (`config.configure_logging()`), `print` only for real program output.
+   - Fail fast on bad config or CLI input; entry points are `main()` under `if __name__ == "__main__":`.
+   - `uv run ruff check .` and `uv run ruff format --check .` clean before every commit.
+   - When code explained to the owner uses a new idiom, explain it once in the reply.
 
 ## Conventions
 

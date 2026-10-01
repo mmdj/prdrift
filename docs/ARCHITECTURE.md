@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.5.0 · **Date:** 2026-09-25 · **Status:** accepted (target architecture)
+**Version:** 2.5.1 · **Date:** 2026-10-01 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -113,7 +113,7 @@ prdrift/
 │   │   ├── requirements.py         #   validation, ID assignment, cross-version matching result → diff
 │   │   ├── status.py               #   status rules and allowed transitions (state machine)
 │   │   ├── decisions.py            #   decision → action mapping
-│   │   ├── skip.py · triage.py · gate.py · cost.py
+│   │   ├── skip.py · triage.py · grounding.py · cost.py  # grounding: verbatim quote check used by the gate (B8)
 │   │   ├── report.py               #   fix / finish / defer / discuss grouping
 │   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
 │   ├── application/
@@ -156,7 +156,7 @@ else from the project; nothing imports `entrypoints` or `experiments`.
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
 GitHub; `JobQueue` — in-process, SQS; `BlobStore` — local, S3; `Repository` — Postgres + in-memory
-fake for tests. `triage`, `gate`, `skip` stay plain functions, as do the decision-model insertion points
+fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
 `is_relevant` (code chunk ↔ requirement) and `is_decision_comment` (ADR-0006). A `DecisionModel`
 port appears at week 18 only if Jev, Laya or another decision model ships next to own rules.
 
@@ -319,6 +319,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | CI / CD | GitHub Actions: lint, types, tests per push; evals on manual trigger; deploy | 11 / 22 |
 | Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
 | Decisions | ADR per architectural decision | 2 |
+| Code conventions | ADR-0012: descriptive names, plain English, idiomatic Python, `logging` not `print` | 3 |
 
 ---
 
@@ -327,7 +328,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | Weeks | Milestone | Lands in |
 |---|---|---|
 | 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
-| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown |
+| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown; `domain/grounding.py` (quote check) |
 | 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/blob_local.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
 | 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger |
