@@ -1,6 +1,7 @@
 # ADR-0006 — System One decision models (Jev, Laya): where they may help, how they are evaluated
 
-**Date:** 2026-09-24 · **Status:** accepted · **Amends:** ADR-0003 §3.1 · **PRD:** 2.1.0
+**Date:** 2026-09-24 · **Status:** accepted · **Amends:** ADR-0003 §3.1 · **PRD:** 2.1.0 ·
+**Amended:** 2026-10-01 (third candidate: Ollama System One, PRD 2.6.1)
 
 ## Context
 
@@ -63,8 +64,45 @@ client's perimeter, which matters to the regulated buyer.
 - If neither candidate passes, the README states "measured, not adopted" with numbers — still a
   strong interview answer (ADR-0003 §3.1).
 
+## Amendment 2026-10-01 — third candidate: Ollama System One
+
+**Context.** Ollama 0.35 added a local System One endpoint modelled on the Jev API. Facts checked
+on 2026-10-01 in the Ollama docs (`docs.ollama.com/api/systemone`):
+
+- `POST /v1/systemone`, Ollama ≥ 0.35.0; request = `model`, `state` (text or JSON), `questions`
+  (1–64 named questions); response = `answers` + `usage` (1 output token per question).
+- Question types: choice (`choice`, `probabilities`, `confidence`), yes/no, score (ordinal, up to 25
+  levels).
+- Limits: request body ≤ 64 KiB, no input truncation, no streaming / tools / images; local GGUF
+  models only (cloud and MLX/Safetensors rejected).
+- Models: the docs name only `nimble` (Nimble 9B, Bespoke Labs). The release announcement also lists
+  Tev1 4B and 0.8B (Together AI) — not yet confirmed in the docs.
+- Not published: language support (Hebrew), context length per model, independent benchmarks.
+
+**Why it matters.** It removes the main trade-off of the original table: Jev-shaped decisions with
+zero egress and no hosting bill, on a runtime already in the dev stack (Ollama, ADR-0002). It is the
+first candidate that fits both the cost story and the zero-egress vision (F-44) without a GPU or
+fine-tuning — if quality and CPU latency hold.
+
+**Decision (adds to the list above).**
+
+1. Decision §1 is unchanged: no adoption before week 18; the feature is days old.
+2. Decision §4: Ollama System One (Nimble 9B; Tev1 4B / 0.8B once available) joins the week-17
+   survey candidates.
+3. Decision §5 gains two week-18 criteria for this candidate:
+   - latency measured on the owner's CPU (i7-14700K, no GPU) for each size — 9B on CPU may be too
+     slow for the relevance filter (highest volume), while 0.8B may be too weak;
+   - quality on our Hebrew eval cases (comment filter), since language support is not published.
+4. Decision §6 is unchanged; note that Jev and Ollama System One share a request shape, so if both
+   ship the `DecisionModel` port is cheap — still introduced only when two implementations exist.
+5. Optional early probe (≤ 30 min, `scratch/`, not product code): `cases/case1–3.diff` × "does this
+   diff cover requirement X?" as yes/no; record latency and answers in `week03/notes.md`.
+
 ## Sources (checked 2026-09-24)
 
 TypeSafe blog "Introducing System One Models & Jev"; MarkTechPost 2026-09-19; Requesty "TypeSafe
 Jev explained"; laya.convaiinnovations.com; Flowtivity "Laya: The Open-Source Jev Alternative,
 Benchmarked Honestly"; DEV Community "Jev vs Laya".
+
+Amendment (checked 2026-10-01): Ollama docs "System One API" (`docs.ollama.com/api/systemone`);
+Ollama blog "Ollama now supports Jev-style decision models" (release announcement, Ollama 0.35).

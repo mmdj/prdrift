@@ -158,7 +158,7 @@ Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSour
 GitHub; `JobQueue` — in-process, SQS; `BlobStore` — local, S3; `Repository` — Postgres + in-memory
 fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
 `is_relevant` (code chunk ↔ requirement) and `is_decision_comment` (ADR-0006). A `DecisionModel`
-port appears at week 18 only if Jev, Laya or another decision model ships next to own rules.
+port appears at week 18 only if Jev, Laya, Ollama System One or another decision model ships next to own rules.
 
 ---
 
@@ -297,7 +297,7 @@ default, bodies behind a flag); OpenTelemetry → Datadog trial (week 17) / Clou
 
 **Cost** — ledger per call; extraction once per snapshot (AP-12); budgets per PR and tenant; short
 output formats; prompt caching; cascade at week 18; $30/month provider cap. Optional System One decision models
-(Jev, Laya) as pre-filters before the LLM — relevance, comment noise, triage — never for the gate or
+(Jev, Laya, Ollama System One) as pre-filters before the LLM — relevance, comment noise, triage — never for the gate or
 security (ADR-0006).
 
 **Reliability** — retries with backoff and timeouts on every external call; SQS DLQ; idempotent
