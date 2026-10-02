@@ -13,6 +13,8 @@ Read before writing code or docs in this repository.
 
 ## Hard rules
 
+0. **Never commit or push without the owner's explicit permission** (see the root `CLAUDE.md`):
+   propose a one-line message without a Claude co-author line and ask who commits.
 1. **Follow ARCHITECTURE.md.** New code goes to the location given in §4/§10 for the current
    milestone. Respect the dependency rule: `domain` has no I/O and no SDK imports.
 2. **No abstraction without a second implementation** (AP-3). Prefer a plain function.
