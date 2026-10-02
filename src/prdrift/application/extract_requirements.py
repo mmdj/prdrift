@@ -8,20 +8,12 @@ from pathlib import Path
 
 from prdrift import config
 from prdrift.adapters.llm.ollama_client import ask_model_for_json
+from prdrift.application.prompt_loader import load_prompt
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import ExtractionResult, Requirement
 
-# Repo root: this file is src/prdrift/application/, so go up 3 more folders.
-REPO_ROOT = Path(__file__).parents[3]
-PROMPTS_DIR = REPO_ROOT / "prompts"
 # Prompt version used by default; change it only after an eval comparison.
 PROMPT_VERSION = "v1"
-
-
-def load_prompt(name: str, version: str) -> str:
-    """Read the prompt template prompts/<name>/<version>.md."""
-    prompt_path = PROMPTS_DIR / name / f"{version}.md"
-    return prompt_path.read_text(encoding="utf-8")
 
 
 def extract_requirements(

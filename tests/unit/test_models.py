@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from prdrift.domain.models import ExtractionResult, Requirement
+from prdrift.domain.models import CheckResult, ExtractionResult, Requirement
 
 
 def test_valid_requirement_is_created():
@@ -46,3 +46,32 @@ def test_extraction_result_parses_json():
     result = ExtractionResult.model_validate_json(raw_json)
     assert len(result.requirements) == 2
     assert result.requirements[1].critical is True
+
+
+def test_check_result_parses_json():
+    raw_json = """
+    {
+      "statuses": [
+        {"req_id": "REQ-001", "status": "DONE", "reason": "Discount applied from 100.",
+         "diff_quote": "if total >= 100:"},
+        {"req_id": "REQ-002", "status": "MISSING", "reason": "No cap at 50.", "diff_quote": null}
+      ],
+      "undocumented_behaviour": []
+    }
+    """
+    check_result = CheckResult.model_validate_json(raw_json)
+    assert len(check_result.statuses) == 2
+    assert check_result.statuses[1].status == "MISSING"
+    assert check_result.statuses[1].diff_quote is None
+    assert check_result.undocumented_behaviour == []
+
+
+def test_unknown_status_is_rejected():
+    raw_json = """
+    {
+      "statuses": [{"req_id": "REQ-001", "status": "PARTIAL", "reason": "x", "diff_quote": null}],
+      "undocumented_behaviour": []
+    }
+    """
+    with pytest.raises(ValidationError):
+        CheckResult.model_validate_json(raw_json)
