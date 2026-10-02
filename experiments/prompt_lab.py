@@ -25,31 +25,31 @@ DIFF = """\
 +    return total
 """
 
-# Each template is a lambda, so the f-string is filled only when we call it
+# Each item is a function (lambda): the f-string is filled only when we call it
 PROMPTS = [
     # 1. Vague one-liner
-    lambda c, d: f"Does this code match the requirements? {c} {d}",
+    lambda criteria, diff: f"Does this code match the requirements? {criteria} {diff}",
     # 2. Role + task + delimiters
-    lambda c, d: (
+    lambda criteria, diff: (
         f"""You are a senior code reviewer.
 Check whether the code change in <diff> implements every acceptance criterion in <criteria>.
 
 <criteria>
-{c}</criteria>
+{criteria}</criteria>
 
 <diff>
-{d}</diff>"""
+{diff}</diff>"""
     ),
     # 3. Same as 2 + strict answer format + one example
-    lambda c, d: (
+    lambda criteria, diff: (
         f"""You are a senior code reviewer.
 Check whether the code change in <diff> implements every acceptance criterion in <criteria>.
 
 <criteria>
-{c}</criteria>
+{criteria}</criteria>
 
 <diff>
-{d}</diff>
+{diff}</diff>
 
 Answer with one line per criterion, nothing else, in this format:
 number | DONE/MISSING/UNSURE | reason
@@ -60,14 +60,14 @@ Example answer:
     ),
 ]
 
-for i, template in enumerate(PROMPTS, start=1):
-    prompt = template(CRITERIA, DIFF)
+for number, build_prompt in enumerate(PROMPTS, start=1):
+    prompt = build_prompt(CRITERIA, DIFF)
     response = chat(
         model="granite4.2:3b",
         messages=[{"role": "user", "content": prompt}],
         options={"temperature": 0},
     )
-    print(f"===== Prompt {i} =====")
+    print(f"===== Prompt {number} =====")
     print(response.message.content)
     print("eval_count:", response.eval_count)
     print()
