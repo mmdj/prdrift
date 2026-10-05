@@ -2,7 +2,10 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+# Kinds of original documents a snapshot can be made from.
+SourceKind = Literal["docx", "markdown"]
 
 # Allowed requirement categories; any other string fails validation.
 Category = Literal["functional", "limit", "ui", "data", "security", "other"]
@@ -58,3 +61,49 @@ class CheckResult(BaseModel):
     statuses: list[RequirementStatus]
     # Behaviour in the diff that no requirement describes; an empty list means none.
     undocumented_behaviour: list[str]
+
+
+class Anchor(BaseModel):
+    """The address of one snapshot block in the original document."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # Stable ID like "p-0005": "p-" plus the paragraph index with four digits.
+    anchor_id: str
+    # Position of the paragraph among all paragraphs of the document body (table cells included),
+    # counted from 0. A table row points to the first paragraph of its first cell.
+    paragraph_index: int
+    # Headings above this block, from the top level down; a heading includes itself.
+    heading_path: tuple[str, ...]
+    # Line number of the block in the snapshot Markdown, counted from 1.
+    snapshot_line: int
+
+
+class DocComment(BaseModel):
+    """One reviewer comment from the original document."""
+
+    model_config = ConfigDict(frozen=True)
+
+    comment_id: str
+    author: str
+    text: str
+    # Anchor of the paragraph where the comment starts; None if that paragraph is not in the snapshot.
+    anchor_id: str | None = None
+
+
+class Snapshot(BaseModel):
+    """Canonical Markdown copy of a source document (AP-12). Never edited, only rebuilt."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source_kind: SourceKind
+    # File name of the original, for people reading reports.
+    source_name: str
+    # sha256 of the original file bytes: "must the file be converted again?"
+    source_hash: str
+    # sha256 of the Markdown text: "must requirements be extracted again?"
+    content_hash: str
+    markdown: str
+    # Tuples, not lists: frozen=True only blocks assigning a field, a list could still be changed.
+    anchors: tuple[Anchor, ...]
+    comments: tuple[DocComment, ...]
