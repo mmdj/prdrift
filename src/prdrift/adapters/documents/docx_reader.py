@@ -25,17 +25,41 @@ TEXT_TAG = qn("w:t")
 BREAK_TAGS = (qn("w:tab"), qn("w:br"), qn("w:cr"))
 COMMENT_START_TAG = qn("w:commentRangeStart")
 PARAGRAPH_TAG = qn("w:p")
+# A picture, chart or shape placed in the text.
+DRAWING_TAG = qn("w:drawing")
+# Bullet signs that converted documents sometimes keep inside the text of a list item.
+# A plain "-" is not here: it can be part of the meaning, as in "-5%".
+BULLET_SIGNS = "•◦▪▫●○■□‣⁃·"
+
+
+def describe_figure(drawing_element: BaseOxmlElement) -> str:
+    """Return a placeholder line for a picture, e.g. "[Figure: Рис. 1 (image3.jpg) — not transcribed]".
+
+    Pictures are not read yet (ADR-0011 turns them into text later); the placeholder tells the
+    reader and the model that a figure was here.
+    """
+    # <wp:docPr> holds the picture's file name and its alt text (descr), often the caption.
+    properties = next(drawing_element.iter(qn("wp:docPr")), None)
+    alt_text = properties.get("descr", "") if properties is not None else ""
+    file_name = properties.get("name", "") if properties is not None else ""
+    if alt_text and file_name:
+        label = f"{alt_text} ({file_name})"
+    else:
+        label = alt_text or file_name or "no caption"
+    return f"[Figure: {label} — not transcribed]"
 
 
 def get_visible_text(paragraph_element: BaseOxmlElement) -> str:
-    """Return the text Word shows in a paragraph, tracked insertions included.
+    """Return the text Word shows in a paragraph, tracked insertions and figure placeholders included.
 
     Text deleted with tracked changes is stored as <w:delText>, not <w:t>, so it is skipped.
     """
     pieces = []
-    for element in paragraph_element.iter(TEXT_TAG, *BREAK_TAGS):
+    for element in paragraph_element.iter(TEXT_TAG, DRAWING_TAG, *BREAK_TAGS):
         if element.tag == TEXT_TAG:
             pieces.append(element.text or "")
+        elif element.tag == DRAWING_TAG:
+            pieces.append(" " + describe_figure(element) + " ")
         else:
             pieces.append(" ")
     return collapse_whitespace("".join(pieces))
@@ -72,6 +96,16 @@ def is_list_item(paragraph: Paragraph) -> bool:
     return list_id is not None and list_id.val != 0
 
 
+def get_list_level(paragraph: Paragraph) -> int:
+    """Return the nesting level of a list item: 0 for the top level, 1 for one step in, etc."""
+    paragraph_properties = paragraph._p.pPr
+    if paragraph_properties is None or paragraph_properties.numPr is None:
+        return 0
+    # <w:ilvl w:val="1"/> next to the list id; Word leaves it out for the top level.
+    level = paragraph_properties.numPr.ilvl
+    return level.val if level is not None else 0
+
+
 def read_table_row(row: _Row) -> tuple[list[str], list[str], int]:
     """Return the cell texts, the comment ids and the paragraph count of one table row."""
     cell_texts = []
@@ -97,7 +131,9 @@ def read_docx_snapshot(path: Path) -> Snapshot:
     blocks: list[str] = []
     anchors: list[Anchor] = []
     anchor_id_by_comment_id: dict[str, str] = {}
-    heading_path: list[str] = []
+    # Open headings as (level, text), from the top down. Levels are stored, not list positions,
+    # because a document may start at Heading 2 or skip a level.
+    open_headings: list[tuple[int, str]] = []
     # Counts every paragraph of the body, table cells included, written to the snapshot or not.
     paragraph_index = 0
 
@@ -108,7 +144,7 @@ def read_docx_snapshot(path: Path) -> Snapshot:
             Anchor(
                 anchor_id=anchor_id,
                 paragraph_index=first_paragraph_index,
-                heading_path=tuple(heading_path),
+                heading_path=tuple(heading_text for _, heading_text in open_headings),
                 # Blocks are separated by one blank line, so block number k starts at line 2k - 1.
                 snapshot_line=2 * len(blocks) + 1,
             )
@@ -128,11 +164,20 @@ def read_docx_snapshot(path: Path) -> Snapshot:
                 continue
             heading_level = get_heading_level(item)
             if heading_level is not None:
-                # A new heading closes every heading at its level and below.
-                heading_path = heading_path[: heading_level - 1] + [text]
+                # A new heading closes every open heading at its level and below.
+                open_headings = [
+                    (level, heading_text)
+                    for level, heading_text in open_headings
+                    if level < heading_level
+                ]
+                open_headings.append((heading_level, text))
                 add_block("#" * heading_level + " " + text, current_index, comment_ids)
             elif is_list_item(item):
-                add_block("- " + text, current_index, comment_ids)
+                # "•Item" → "Item"; a paragraph made only of a bullet sign keeps its text.
+                item_text = text.lstrip(BULLET_SIGNS).lstrip() or text
+                # Two spaces per level make a nested Markdown list.
+                indent = "  " * get_list_level(item)
+                add_block(indent + "- " + item_text, current_index, comment_ids)
             else:
                 add_block(text, current_index, comment_ids)
         else:
@@ -178,6 +223,9 @@ def main() -> None:
     if not path.is_file():
         sys.exit(f"File not found: {path}")
 
+    # Windows writes redirected output (> file.md) in the ANSI code page, which has no Cyrillic or
+    # Hebrew letters; UTF-8 works for every language.
+    sys.stdout.reconfigure(encoding="utf-8")
     snapshot = read_docx_snapshot(path)
     print(snapshot.markdown)
     print("Anchors:")

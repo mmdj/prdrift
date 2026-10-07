@@ -1,3 +1,5 @@
+import base64
+import io
 from pathlib import Path
 
 import docx
@@ -181,4 +183,93 @@ def test_normal_paragraph_with_numbering_is_a_list_item(tmp_path):
         "- Orders under 100 get no discount.",
         "",
         "Not a list item.",
+    ]
+
+
+def test_heading_path_when_document_starts_at_heading_2(tmp_path):
+    document = docx.Document()
+    document.add_heading("PRD Reviewer", level=2)
+    document.add_heading("1. Overview", level=3)
+    document.add_heading("1.1 Purpose", level=4)
+    document.add_heading("1.2 Background", level=4)
+    document.add_heading("2. Audience", level=3)
+    path = tmp_path / "levels.docx"
+    document.save(str(path))
+    heading_paths = [anchor.heading_path for anchor in read_docx_snapshot(path).anchors]
+    assert heading_paths[3] == ("PRD Reviewer", "1. Overview", "1.2 Background")
+    assert heading_paths[4] == ("PRD Reviewer", "2. Audience")
+
+
+def test_heading_path_when_a_level_is_skipped(tmp_path):
+    document = docx.Document()
+    document.add_heading("Discounts", level=1)
+    document.add_heading("Limits", level=3)  # Heading 2 skipped
+    document.add_heading("Receipt", level=2)
+    path = tmp_path / "skipped.docx"
+    document.save(str(path))
+    heading_paths = [anchor.heading_path for anchor in read_docx_snapshot(path).anchors]
+    assert heading_paths[1] == ("Discounts", "Limits")
+    assert heading_paths[2] == ("Discounts", "Receipt")
+
+
+def test_bullet_sign_inside_list_item_text_is_removed(tmp_path):
+    document = docx.Document()
+    document.add_paragraph("•PRDs are central to product development.", style="List Bullet")
+    document.add_paragraph("-5% for staff orders.", style="List Bullet")
+    path = tmp_path / "bullets.docx"
+    document.save(str(path))
+    assert read_docx_snapshot(path).markdown.splitlines() == [
+        "- PRDs are central to product development.",
+        "",
+        "- -5% for staff orders.",
+    ]
+
+
+def add_numbering_with_level(paragraph, list_id: int, level: int) -> None:
+    """Give a paragraph list numbering at a nesting level (<w:ilvl w:val=level/>)."""
+    add_numbering(paragraph, list_id)
+    paragraph._p.pPr.numPr.ilvl.set(qn("w:val"), str(level))
+
+
+def test_nested_list_items_are_indented(tmp_path):
+    document = docx.Document()
+    for text, level in [
+        ("Price Level Alerts", 0),
+        ("Acceptance Criteria:", 1),
+        ("Alert fires within 30 seconds of condition being met", 2),
+    ]:
+        add_numbering_with_level(document.add_paragraph(text), list_id=1, level=level)
+    path = tmp_path / "nested.docx"
+    document.save(str(path))
+    assert read_docx_snapshot(path).markdown.splitlines() == [
+        "- Price Level Alerts",
+        "",
+        "  - Acceptance Criteria:",
+        "",
+        "    - Alert fires within 30 seconds of condition being met",
+    ]
+
+
+# The smallest valid PNG: one transparent pixel.
+ONE_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
+def test_picture_becomes_a_placeholder_with_its_alt_text(tmp_path):
+    document = docx.Document()
+    document.add_paragraph("The system talks to these services:")
+    document.add_picture(io.BytesIO(ONE_PIXEL_PNG))
+    picture_properties = next(document.paragraphs[-1]._p.iter(qn("wp:docPr")))
+    picture_properties.set("name", "image3.png")
+    picture_properties.set("descr", "Рис. 1")
+    document.add_paragraph("Рис. 1")
+    path = tmp_path / "figure.docx"
+    document.save(str(path))
+    assert read_docx_snapshot(path).markdown.splitlines() == [
+        "The system talks to these services:",
+        "",
+        "[Figure: Рис. 1 (image3.png) — not transcribed]",
+        "",
+        "Рис. 1",
     ]
