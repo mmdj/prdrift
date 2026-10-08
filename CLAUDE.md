@@ -8,6 +8,7 @@ Read before writing code or docs in this repository.
 
 - `docs/PRD.md` — what and why (canonical, English). `docs/PRD.ru.md` — synced Russian copy.
 - `docs/ARCHITECTURE.md` — target architecture and where each piece of code lives.
+- `docs/FLOW.md` — the flow as built today (Mermaid, file by file).
 - `docs/adr/` — accepted decisions. ADR-0003 (cost layer) overrides older proposals in `docs/adr/sources/`.
 - Schedule: `../PLAN_30_weeks.md`; current week: `../../progress_log.md`.
 
@@ -40,6 +41,9 @@ Read before writing code or docs in this repository.
    - Fail fast on bad config or CLI input; entry points are `main()` under `if __name__ == "__main__":`.
    - `uv run ruff check .` and `uv run ruff format --check .` clean before every commit.
    - When code explained to the owner uses a new idiom, explain it once in the reply.
+9. **Keep `docs/FLOW.md` current.** A file in `src/`, `prompts/`, `experiments/` or `scripts/` added,
+   removed, renamed or rewired (new caller, new entry point, new storage) → update its diagrams and
+   the "State" line in the same change.
 
 ## Conventions
 
