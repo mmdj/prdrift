@@ -1,3 +1,11 @@
+"""PR drift spike v0 (week 2): the model answers in text lines "1 | DONE | reason", parsed by hand.
+
+Kept to show why drift_v1.py moved to structured output: splitting free text on "|" is fragile, a
+JSON schema validated by Pydantic is not.
+
+Run from the repo root: uv run python experiments/drift_v0.py
+"""
+
 import sys
 import time
 from pathlib import Path
