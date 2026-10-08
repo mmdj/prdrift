@@ -26,6 +26,16 @@ def test_quote_with_other_whitespace_is_found():
     assert is_quote_in_source("The discount is never  more than 50.", PRD_EXCERPT)
 
 
+def test_quote_with_other_letter_case_is_found():
+    # The model lowered the first letter of a sentence it quoted.
+    assert is_quote_in_source("the discount is never more than 50.", PRD_EXCERPT)
+
+
+def test_changed_word_ending_is_not_found():
+    # "Order" instead of "Orders": the model rewrote the text, not just the case.
+    assert not is_quote_in_source("Order with a total of 100 or more", PRD_EXCERPT)
+
+
 def test_paraphrase_is_not_found():
     assert not is_quote_in_source("Orders above 100 get 10% off.", PRD_EXCERPT)
 

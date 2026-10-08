@@ -3,6 +3,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 # Kinds of original documents a snapshot can be made from.
 SourceKind = Literal["docx", "markdown"]
@@ -36,6 +37,9 @@ class Requirement(BaseModel):
     ambiguity_reason: str | None = None
     # Delivery phase; 1 = first release.
     phase: int = 1
+    # Snapshot anchor of the quote. Filled by our code, never by the model: SkipJsonSchema hides
+    # the field from the JSON schema sent to the model, but it is still saved and loaded as usual.
+    anchor_id: SkipJsonSchema[str | None] = None
 
 
 class ExtractionResult(BaseModel):

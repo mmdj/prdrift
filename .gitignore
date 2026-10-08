@@ -2,3 +2,5 @@
 __pycache__/
 .env
 scratch/
+# Generated snapshots and requirements (adapters/storage/blob_local.py)
+data/

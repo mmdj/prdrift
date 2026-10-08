@@ -15,13 +15,15 @@ def collapse_whitespace(text: str) -> str:
 def is_quote_in_source(quote: str, source_text: str) -> bool:
     """Return True if the quote appears in the source text.
 
-    Whitespace differences are ignored; letter case is not.
+    Whitespace and letter case differences are ignored; any other change of a letter is not.
     """
-    clean_quote = collapse_whitespace(quote)
+    # Models often lower the first letter of a quote ("The discount" → "the discount"); that is not
+    # an invented quote. casefold() is lower() that also works for every language.
+    clean_quote = collapse_whitespace(quote).casefold()
     # An empty string is "in" any text, so an empty quote must fail explicitly.
     if not clean_quote:
         return False
-    return clean_quote in collapse_whitespace(source_text)
+    return clean_quote in collapse_whitespace(source_text).casefold()
 
 
 def find_ungrounded_ids(requirements: list[Requirement], source_text: str) -> list[str]:

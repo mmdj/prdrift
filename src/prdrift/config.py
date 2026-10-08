@@ -27,3 +27,6 @@ def configure_logging() -> None:
     """Send log lines to stderr; verbose only for our own 'prdrift' package, not for libraries."""
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("prdrift").setLevel(LOG_LEVEL)
+    # A module started with "python -m" is named "__main__", not "prdrift....", so its logger
+    # needs the same level, or its INFO lines are lost.
+    logging.getLogger("__main__").setLevel(LOG_LEVEL)

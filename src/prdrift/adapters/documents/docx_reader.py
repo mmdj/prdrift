@@ -33,7 +33,7 @@ BULLET_SIGNS = "•◦▪▫●○■□‣⁃·"
 
 
 def describe_figure(drawing_element: BaseOxmlElement) -> str:
-    """Return a placeholder line for a picture, e.g. "[Figure: Рис. 1 (image3.jpg) — not transcribed]".
+    """Return a placeholder line for a picture, e.g. "[Figure: Fig. 1 (image3.jpg) — not transcribed]".
 
     Pictures are not read yet (ADR-0011 turns them into text later); the placeholder tells the
     reader and the model that a figure was here.
