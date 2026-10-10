@@ -1,0 +1,17 @@
+diff --git a/pricing.py b/pricing.py
+index 8bf2c8b..b1fc5a5 100644
+--- a/pricing.py
++++ b/pricing.py
+@@ -1,4 +1,9 @@
+ """Order pricing for the shop."""
+ 
++
+ def order_total(prices):
+-    return sum(prices)
+\ No newline at end of file
++    total = sum(prices)
++    if total >= 100:
++        discount = min(total * 0.15, 50)
++        total -= discount
++    return total
+\ No newline at end of file

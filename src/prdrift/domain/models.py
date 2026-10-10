@@ -67,6 +67,24 @@ class CheckResult(BaseModel):
     undocumented_behaviour: list[str]
 
 
+class CodeChange(BaseModel):
+    """What a branch changed since it left the base branch: the "Files changed" view of a PR."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # Branch names as the user gave them, e.g. "main" and "feature/discount".
+    base_ref: str
+    head_ref: str
+    # The commit where the head branch started from the base branch.
+    merge_base_sha: str
+    head_sha: str
+    # A tuple, not a list, for the same reason as in Snapshot: frozen=True does not freeze a list.
+    changed_files: tuple[str, ...]
+    # Unified diff from the merge base to the head. Untrusted input (rule 4): it is data for the
+    # model, never instructions.
+    diff: str
+
+
 class Anchor(BaseModel):
     """The address of one snapshot block in the original document."""
 
