@@ -1,9 +1,10 @@
 """Local blob storage: snapshots and extracted requirements as JSON files under data/.
 
 Layout:
-    data/snapshots/<content_hash>/snapshot.json                         the Snapshot model
-    data/snapshots/<content_hash>/snapshot.md                           the same Markdown, for people
-    data/snapshots/<content_hash>/requirements/<prompt>__<model>.json   one extraction result
+    data/snapshots/<content_hash>/snapshot.json      the Snapshot model
+    data/snapshots/<content_hash>/snapshot.md        the same Markdown, for people
+    data/snapshots/<content_hash>/requirements/<prompt>__<provider>__<model>.json
+                                                     one extraction result
 
 Plain functions, no storage interface: there is only one implementation until S3 at week 20 (AP-3).
 """
@@ -30,10 +31,10 @@ def make_safe_file_name(name: str) -> str:
 
 
 def get_requirements_path(
-    content_hash: str, prompt_version: str, model: str, data_dir: Path = DATA_DIR
+    content_hash: str, prompt_version: str, provider: str, model: str, data_dir: Path = DATA_DIR
 ) -> Path:
-    """Return the requirements file for one (snapshot, prompt version, model) cache key."""
-    file_name = f"{prompt_version}__{make_safe_file_name(model)}.json"
+    """Return the requirements file for one (snapshot, prompt version, provider, model) cache key."""
+    file_name = f"{prompt_version}__{provider}__{make_safe_file_name(model)}.json"
     return get_snapshot_dir(content_hash, data_dir) / "requirements" / file_name
 
 
@@ -61,12 +62,15 @@ def find_snapshot_by_source_hash(source_hash: str, data_dir: Path = DATA_DIR) ->
 def save_requirements(
     content_hash: str,
     prompt_version: str,
+    provider: str,
     model: str,
     requirements: list[Requirement],
     data_dir: Path = DATA_DIR,
 ) -> None:
-    """Write the requirements extracted from one snapshot with one prompt version and model."""
-    requirements_path = get_requirements_path(content_hash, prompt_version, model, data_dir)
+    """Write the requirements extracted from one snapshot with one prompt version, provider and model."""
+    requirements_path = get_requirements_path(
+        content_hash, prompt_version, provider, model, data_dir
+    )
     requirements_path.parent.mkdir(parents=True, exist_ok=True)
     items = [requirement.model_dump() for requirement in requirements]
     # ensure_ascii=False keeps Cyrillic and Hebrew readable in the file instead of \u codes.
@@ -74,10 +78,12 @@ def save_requirements(
 
 
 def load_requirements(
-    content_hash: str, prompt_version: str, model: str, data_dir: Path = DATA_DIR
+    content_hash: str, prompt_version: str, provider: str, model: str, data_dir: Path = DATA_DIR
 ) -> list[Requirement] | None:
     """Return the stored requirements for this cache key, or None if they were never extracted."""
-    requirements_path = get_requirements_path(content_hash, prompt_version, model, data_dir)
+    requirements_path = get_requirements_path(
+        content_hash, prompt_version, provider, model, data_dir
+    )
     if not requirements_path.is_file():
         return None
     items = json.loads(requirements_path.read_text(encoding="utf-8"))

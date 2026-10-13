@@ -21,6 +21,7 @@ from prdrift.adapters.storage.blob_local import (
     save_snapshot,
 )
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
+from prdrift.application.ports import LLMClient
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement, Snapshot
 from prdrift.domain.snapshot import compute_sha256, find_anchor_for_quote
@@ -47,15 +48,11 @@ class IngestResult(BaseModel):
 
 def ingest_document(
     path: Path,
-    extract: Callable[..., list[Requirement]] = extract_requirements,
-    model: str = config.LLM_MODEL,
+    llm_client: LLMClient,
     prompt_version: str = PROMPT_VERSION,
     data_dir: Path = DATA_DIR,
 ) -> IngestResult:
-    """Read the document into a snapshot and extract its requirements, reusing stored results.
-
-    `extract` is a parameter so tests can pass a fake that counts its calls instead of asking a model.
-    """
+    """Read the document into a snapshot and extract its requirements, reusing stored results."""
     # Fail fast, before any work, on a format we cannot read.
     read_snapshot = SNAPSHOT_READERS.get(path.suffix.lower())
     if read_snapshot is None:
@@ -73,12 +70,18 @@ def ingest_document(
     else:
         logger.info("snapshot reused: %s", snapshot.content_hash[:12])
 
-    # Step 2: the requirements. The cache key is (snapshot text, prompt version, model): a new
-    # prompt or model must give a new extraction, not the old answer (PRD F-15).
-    requirements = load_requirements(snapshot.content_hash, prompt_version, model, data_dir)
+    # Step 2: the requirements. The cache key is (snapshot text, prompt version, provider, model):
+    # a new prompt, provider or model must give a new extraction, not the old answer (PRD F-15).
+    # The provider is part of the key because the same model behind another API can answer
+    # differently (another schema mode, another server build).
+    provider = llm_client.provider
+    model = llm_client.model
+    requirements = load_requirements(
+        snapshot.content_hash, prompt_version, provider, model, data_dir
+    )
     reused_requirements = requirements is not None
     if requirements is None:
-        requirements = extract(snapshot.markdown, model=model, prompt_version=prompt_version)
+        requirements = extract_requirements(snapshot.markdown, llm_client, prompt_version)
         logger.info("requirements extracted: 1 LLM call")
     else:
         logger.info("requirements reused: 0 LLM calls")
@@ -90,7 +93,9 @@ def ingest_document(
         requirement.anchor_id = anchor.anchor_id if anchor else None
     ungrounded_ids = find_ungrounded_ids(requirements, snapshot.markdown)
     if not reused_requirements:
-        save_requirements(snapshot.content_hash, prompt_version, model, requirements, data_dir)
+        save_requirements(
+            snapshot.content_hash, prompt_version, provider, model, requirements, data_dir
+        )
 
     return IngestResult(
         snapshot=snapshot,
@@ -119,11 +124,17 @@ def main() -> None:
     if not path.is_file():
         sys.exit(f"File not found: {path}")
 
+    # Imported here, not at the top: the application layer must not depend on adapters.
+    # main() is an entry point; it moves to entrypoints/cli.py on day 6.
+    from prdrift.adapters.llm.factory import make_llm_client
+
+    llm_client = make_llm_client(config.LLM_PROVIDER)
+
     # Requirements may contain Cyrillic or Hebrew; the Windows console code page has neither.
     sys.stdout.reconfigure(encoding="utf-8")
     # No "except ValueError" here: pydantic's ValidationError is a ValueError too, and a bad model
     # answer must show its full traceback, not a one-line message.
-    result = ingest_document(path)
+    result = ingest_document(path, llm_client)
 
     for requirement in result.requirements:
         anchor_id = requirement.anchor_id or "-"

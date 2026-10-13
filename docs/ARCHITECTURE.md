@@ -33,6 +33,7 @@ structure. Deviations need an ADR (see §12). "Source PRD" = the client's requir
 ## 2. System context (C4 level 1)
 
 ```mermaid
+%%{init: {'theme': 'dark'}}%%
 flowchart LR
     pm["Product manager"] -->|writes, comments| docs["Source PRD<br/>(docx, Google Docs)"]
     pm -->|answers questions, approves| trk["Tracker<br/>(Asana, Jira)"]
@@ -56,6 +57,7 @@ flowchart LR
 ## 3. Containers (C4 level 2) — deployed state
 
 ```mermaid
+%%{init: {'theme': 'dark'}}%%
 flowchart TB
     gh["GitHub"] -->|webhook| apigw["API Gateway"]
     drive["Google Drive<br/>change notifications"] --> apigw
@@ -126,7 +128,7 @@ prdrift/
 │   │   ├── ingest_webhook.py       #   shared by FastAPI route and Lambda
 │   │   └── accounting.py           #   ledger wrapper for every LLM call
 │   ├── adapters/
-│   │   ├── llm/                    #   ollama, openai_compat (Ollama/Groq/OpenAI), anthropic, bedrock
+│   │   ├── llm/                    #   ollama, openai_compat (Ollama/Groq/OpenAI), anthropic, bedrock; factory
 │   │   ├── documents/              #   markdown.py, docx_reader.py (→ snapshot + comments),
 │   │   │                           #   docx_writer.py (tracked changes), gdocs.py (read, comment),
 │   │   │                           #   diagrams.py (Mermaid / PlantUML / draw.io → figure transcript; vision via LLMClient, ADR-0011)
@@ -186,6 +188,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 ### A. Document ingestion (`application/ingest_document.py`)
 
 ```mermaid
+%%{init: {'theme': 'dark'}}%%
 flowchart TD
     A1[Trigger: link added, Drive notification,<br/>scheduler poll, or manual] --> A2{Revision / hash changed?}
     A2 -- no --> A0[Stop: reuse snapshot and requirements<br/>zero LLM tokens]
@@ -203,6 +206,7 @@ flowchart TD
 ### B. PR check (`application/check_pr.py`; LangGraph from week 14)
 
 ```mermaid
+%%{init: {'theme': 'dark'}}%%
 flowchart TD
     B1[PR event / `/drift check` / dashboard] --> B2[PR → task → approved RequirementSet]
     B2 --> B3[Diff from merge base, noise filter]

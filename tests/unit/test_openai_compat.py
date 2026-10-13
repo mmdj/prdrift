@@ -1,0 +1,111 @@
+import httpx2
+import pytest
+from openai import AuthenticationError
+from openai.types import CompletionUsage
+from openai.types.chat import ChatCompletion, ChatCompletionMessage
+from openai.types.chat.chat_completion import Choice
+
+from prdrift.adapters.llm.openai_compat import OpenAICompatibleClient, can_use_strict_mode
+from prdrift.application.ports import LLMProviderError, LLMResponseError
+from prdrift.domain.models import ExtractionResult
+
+STRICT_READY_SCHEMA = {
+    "title": "Answer",
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {"type": "string"}}},
+    "required": ["items"],
+    "additionalProperties": False,
+}
+
+
+def make_client(schema_mode: str = "json_schema") -> OpenAICompatibleClient:
+    return OpenAICompatibleClient(
+        "ollama-openai", "gemma4:cloud", "http://localhost:11434/v1", "ollama", schema_mode
+    )
+
+
+def use_fake_create(monkeypatch, client, finish_reason: str, content: str) -> dict:
+    """Replace the SDK call with one that answers locally; return the dict that gets the request."""
+    sent_request: dict = {}
+
+    def fake_create(**request):
+        sent_request.update(request)
+        return ChatCompletion(
+            id="test",
+            created=0,
+            model=request["model"],
+            object="chat.completion",
+            choices=[
+                Choice(
+                    index=0,
+                    finish_reason=finish_reason,
+                    message=ChatCompletionMessage(role="assistant", content=content),
+                )
+            ],
+            usage=CompletionUsage(prompt_tokens=200, completion_tokens=40, total_tokens=240),
+        )
+
+    monkeypatch.setattr(client.sdk_client.chat.completions, "create", fake_create)
+    return sent_request
+
+
+def test_our_models_are_not_strict_ready():
+    # Optional fields with defaults (critical, phase) are not listed in "required".
+    assert not can_use_strict_mode(ExtractionResult.model_json_schema())
+
+
+def test_schema_with_all_fields_required_is_strict_ready():
+    assert can_use_strict_mode(STRICT_READY_SCHEMA)
+
+
+def test_json_schema_mode_sends_the_schema(monkeypatch):
+    client = make_client()
+    sent_request = use_fake_create(monkeypatch, client, "stop", '```json\n{"items": []}\n```')
+
+    answer = client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+    response_format = sent_request["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["name"] == "Answer"
+    assert response_format["json_schema"]["strict"] is True
+    assert sent_request["temperature"] == 0
+    assert answer.text == '{"items": []}'
+    assert (answer.input_tokens, answer.output_tokens) == (200, 40)
+    assert answer.stop_reason == "stop"
+
+
+def test_json_object_mode_puts_the_schema_into_the_prompt(monkeypatch):
+    client = make_client(schema_mode="json_object")
+    sent_request = use_fake_create(monkeypatch, client, "stop", '{"items": []}')
+
+    client.ask_for_json("Extract the items.", STRICT_READY_SCHEMA)
+
+    assert sent_request["response_format"] == {"type": "json_object"}
+    message_text = sent_request["messages"][0]["content"]
+    assert message_text.startswith("Extract the items.")
+    assert '"additionalProperties": false' in message_text
+
+
+def test_cut_off_answer_raises(monkeypatch):
+    client = make_client()
+    use_fake_create(monkeypatch, client, "length", '{"items": []}')
+
+    with pytest.raises(LLMResponseError, match="cut off"):
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+
+def test_auth_error_becomes_provider_error_that_is_not_temporary(monkeypatch):
+    client = make_client()
+    request = httpx2.Request("POST", "http://localhost:11434/v1/chat/completions")
+
+    def fake_create(**sent_request):
+        raise AuthenticationError(
+            "invalid key", response=httpx2.Response(401, request=request), body=None
+        )
+
+    monkeypatch.setattr(client.sdk_client.chat.completions, "create", fake_create)
+
+    with pytest.raises(LLMProviderError) as error_info:
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+    assert error_info.value.status_code == 401
+    assert not error_info.value.is_temporary

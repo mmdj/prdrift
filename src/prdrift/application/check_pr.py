@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 from prdrift import config
-from prdrift.adapters.llm.ollama_client import ask_model_for_json
 from prdrift.application.extract_requirements import extract_requirements
+from prdrift.application.ports import LLMClient
 from prdrift.application.prompt_loader import load_prompt
 from prdrift.domain.models import CheckResult, Requirement
 
@@ -31,7 +31,7 @@ def format_requirements_for_prompt(requirements: list[Requirement]) -> str:
 def check_pr(
     requirements: list[Requirement],
     diff: str,
-    model: str = config.LLM_MODEL,
+    llm_client: LLMClient,
     prompt_version: str = PROMPT_VERSION,
 ) -> CheckResult:
     """Ask the model for the status of every requirement in this diff and return it validated."""
@@ -40,9 +40,9 @@ def check_pr(
     prompt = template.replace("{requirements}", format_requirements_for_prompt(requirements))
     prompt = prompt.replace("{diff}", diff)
     json_schema = CheckResult.model_json_schema()
-    raw_json = ask_model_for_json(prompt, json_schema, model)
+    answer = llm_client.ask_for_json(prompt, json_schema)
     # Raises pydantic.ValidationError if the answer does not match the schema.
-    return CheckResult.model_validate_json(raw_json)
+    return CheckResult.model_validate_json(answer.text)
 
 
 def main() -> None:
@@ -54,11 +54,16 @@ def main() -> None:
         )
         sys.exit(2)
     config.configure_logging()
+    # Imported here, not at the top: the application layer must not depend on adapters.
+    # main() is an entry point; it moves to entrypoints/cli.py on day 6.
+    from prdrift.adapters.llm.factory import make_llm_client
 
+    # Built before reading the files: a missing API key must stop the program first.
+    llm_client = make_llm_client(config.LLM_PROVIDER)
     prd_markdown = Path(sys.argv[1]).read_text(encoding="utf-8")
     diff = Path(sys.argv[2]).read_text(encoding="utf-8")
-    requirements = extract_requirements(prd_markdown)
-    check_result = check_pr(requirements, diff)
+    requirements = extract_requirements(prd_markdown, llm_client)
+    check_result = check_pr(requirements, diff, llm_client)
 
     for requirement_status in check_result.statuses:
         print(

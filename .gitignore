@@ -4,3 +4,5 @@ __pycache__/
 scratch/
 # Generated snapshots and requirements (adapters/storage/blob_local.py)
 data/
+# Eval reports (experiments/eval_extraction.py)
+experiments/results/

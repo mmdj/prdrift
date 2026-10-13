@@ -1,4 +1,4 @@
-"""Project settings: the one place to change the LLM model or the run mode."""
+"""Project settings: the run mode and the LLM provider, both read from the environment."""
 
 import logging
 import os
@@ -16,11 +16,15 @@ if RUN_MODE == "development":
 else:
     LOG_LEVEL = "WARNING"
 
-# Model for every LLM call: keep exactly one line uncommented.
-LLM_MODEL = "gemma4:cloud"  # cloud, fast, week-2 winner
-# LLM_MODEL = "gpt-oss:20b-cloud"  # cloud, reasons before answering: slower, more tokens
-# LLM_MODEL = "granite4.2:8b"  # local CPU, very slow
-# LLM_MODEL = "granite4.2:3b"  # local CPU, weakest
+# LLM provider for the command-line entry points. Each provider's default model and URL live in
+# adapters/llm/factory.py; a test checks that both lists name the same providers.
+LLM_PROVIDERS = ("ollama", "ollama-openai", "groq")
+LLM_PROVIDER = os.environ.get("PRDRIFT_LLM_PROVIDER", "ollama")
+if LLM_PROVIDER not in LLM_PROVIDERS:
+    # Fail fast, same as PRDRIFT_ENV: a typo must not fall back to another provider.
+    raise ValueError(
+        f"PRDRIFT_LLM_PROVIDER must be one of {', '.join(LLM_PROVIDERS)}, got {LLM_PROVIDER!r}"
+    )
 
 
 def configure_logging() -> None:
