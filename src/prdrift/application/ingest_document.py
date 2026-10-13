@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from prdrift import config
 from prdrift.adapters.documents.docx_reader import read_docx_snapshot
 from prdrift.adapters.documents.markdown_reader import read_markdown_snapshot
-from prdrift.adapters.storage.blob_local import (
+from prdrift.adapters.storage.local_files import (
     DATA_DIR,
     find_snapshot_by_source_hash,
     load_requirements,

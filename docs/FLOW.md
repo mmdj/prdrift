@@ -24,17 +24,17 @@ flowchart TD
 
     a_ingest -->|"bad suffix"| a_err(["ValueError: allowed .docx, .md"])
     a_ingest -->|"sha256 of file bytes"| a_hash["domain/snapshot.py<br/>compute_sha256()"]
-    a_hash --> a_findsnap["Stored snapshot?<br/>blob_local.py<br/>find_snapshot_by_source_hash()"]
+    a_hash --> a_findsnap["Stored snapshot?<br/>local_files.py<br/>find_snapshot_by_source_hash()"]
 
     a_findsnap -->|"yes: reuse"| a_req
     a_findsnap -->|"no: .docx"| a_docx["adapters/documents/docx_reader.py<br/>read_docx_snapshot()"]
     a_findsnap -->|"no: .md"| a_md["adapters/documents/markdown_reader.py<br/>read_markdown_snapshot()"]
-    a_docx --> a_savesnap["blob_local.py<br/>save_snapshot()"]
+    a_docx --> a_savesnap["local_files.py<br/>save_snapshot()"]
     a_md --> a_savesnap
     a_savesnap --> a_data1(["data/snapshots/{content_hash}/<br/>snapshot.json + snapshot.md"])
     a_savesnap --> a_req
 
-    a_req["Stored requirements?<br/>blob_local.py load_requirements()<br/>key: content_hash + prompt + provider + model"]
+    a_req["Stored requirements?<br/>local_files.py load_requirements()<br/>key: content_hash + prompt + provider + model"]
     a_req -->|"yes: 0 LLM calls"| a_post
     a_req -->|"no"| a_extract["application/extract_requirements.py<br/>extract_requirements()"]
     a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v1.md"]
@@ -45,7 +45,7 @@ flowchart TD
     a_post["Anchors and grounding, every run"]
     a_post --> a_anchor["domain/snapshot.py<br/>find_anchor_for_quote()"]
     a_post --> a_ground["domain/grounding.py<br/>find_ungrounded_ids()"]
-    a_post -->|"after a new extraction"| a_savereq["blob_local.py<br/>save_requirements()"]
+    a_post -->|"after a new extraction"| a_savereq["local_files.py<br/>save_requirements()"]
     a_savereq --> a_data2(["data/snapshots/{content_hash}/requirements/<br/>{prompt}__{provider}__{model}.json"])
     a_post --> a_out(["IngestResult: one line per requirement + reuse summary"])
 ```

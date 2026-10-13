@@ -1,4 +1,4 @@
-"""Local blob storage: snapshots and extracted requirements as JSON files under data/.
+"""Local file storage: snapshots and extracted requirements as JSON files under data/.
 
 Layout:
     data/snapshots/<content_hash>/snapshot.json      the Snapshot model

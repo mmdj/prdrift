@@ -120,7 +120,7 @@ prdrift/
 │   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
 │   ├── application/
 │   │   ├── ports.py                #   LLMClient, SourceDocumentStore, Tracker, DiffSource,
-│   │   │                           #   CodeIndex, Repository, Publisher, JobQueue, BlobStore
+│   │   │                           #   CodeIndex, Repository, Publisher, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
 │   │   ├── check_pr.py             #   flow B
 │   │   ├── resolve_decision.py     #   flow C
@@ -135,7 +135,7 @@ prdrift/
 │   │   ├── trackers/               #   asana.py, jira.py, github_issues.py (+ MCP variants)
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, comments, check runs)
 │   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
-│   │   ├── storage/                #   postgres.py + migrations/, blob_local.py, blob_s3.py
+│   │   ├── storage/                #   postgres.py + migrations/, local_files.py, s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
 │   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py, checklist_markdown.py
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
@@ -157,7 +157,7 @@ else from the project; nothing imports `entrypoints` or `experiments`.
 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
-GitHub; `JobQueue` — in-process, SQS; `BlobStore` — local, S3; `Repository` — Postgres + in-memory
+GitHub; `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
 fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
 `is_relevant` (code chunk ↔ requirement) and `is_decision_comment` (ADR-0006). A `DecisionModel`
 port appears at week 18 only if Jev, Laya, Ollama System One or another decision model ships next to own rules.
@@ -192,7 +192,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 flowchart TD
     A1[Trigger: link added, Drive notification,<br/>scheduler poll, or manual] --> A2{Revision / hash changed?}
     A2 -- no --> A0[Stop: reuse snapshot and requirements<br/>zero LLM tokens]
-    A2 -- yes --> A3[Fetch original → BlobStore]
+    A2 -- yes --> A3[Fetch original → FileStore]
     A3 --> A4[Convert to Markdown snapshot<br/>+ anchors + comments + figure transcripts]
     A4 --> A5[Extract requirements<br/>structured output, quotes verified by gate]
     A5 --> A6{Previous version exists?}
@@ -257,7 +257,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 |---|---|---|
 | `tenants`, `repositories`, `features` | clients, repos, feature ↔ document ↔ tracker project | mutable |
 | `source_documents` | kind, location, feature | mutable |
-| `snapshots` | hash, source revision, Markdown, anchors (JSONB), blob key | INSERT only |
+| `snapshots` | hash, source revision, Markdown, anchors (JSONB), file key | INSERT only |
 | `doc_comments`, `tracker_comments` | text, author, language, anchor/link, embedding | INSERT only |
 | `requirement_sets`, `requirements` | per snapshot; stable `req_id`; approval | new version = new rows |
 | `requirement_matches` | old ↔ new requirement across versions, confirmed by PM | INSERT only |
@@ -333,7 +333,7 @@ and after the call so a retry never duplicates a subtask or comment.
 |---|---|---|
 | 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
 | 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown; `domain/grounding.py` (quote check) |
-| 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/blob_local.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
+| 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
 | 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger |
 | 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
@@ -346,7 +346,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | 17 | M6 | `adapters/observability/*`; guardrails |
 | 18 | M6 | `domain/triage.py` + cascade |
 | 19 | M6 | `infra/compose.yaml`; `diagrams.py`: draw.io / SVG XML + vision transcription (F-46); buffer for phase 2–3 overflow |
-| 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/blob_s3.py`; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
+| 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/s3_files.py`; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
 | 21 | M7 | `entrypoints/lambda_ingress.py`, `adapters/queue/sqs.py`, EventBridge scheduler; interim dashboard in Streamlit; `domain/report.py` + `adapters/export/report_markdown.py` |
 | 22 | M7 | `adapters/llm/bedrock.py`; MCP server on AWS; CD |
 | 23 | M7 | GitHub App; `adapters/trackers/jira.py` |
