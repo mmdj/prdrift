@@ -1,6 +1,6 @@
 # ADR-0012 — Code conventions: readable for reviewers, idiomatic Python
 
-**Date:** 2026-10-01 · **Status:** accepted · **PRD:** no change
+**Date:** 2026-10-01 · **Status:** accepted · **PRD:** no change · **Amended by:** ADR-0013 (rule 6)
 
 ## Context
 
@@ -26,7 +26,8 @@ behaviour. Readers are international teams, so English must stay plain.
 5. **Diagnostics through `logging`, never `print`.** `print` is only for the program's real output.
    `config.configure_logging()` sets our `prdrift` loggers to `DEBUG` in development and `WARNING` in
    production; third-party libraries stay at `WARNING`.
-6. **Fail fast on bad input:** invalid configuration raises at import; a CLI without the required
+6. **Fail fast on bad input:** invalid configuration raises at import (since ADR-0013: before its
+   first use; at import only for values every program uses); a CLI without the required
    argument prints usage to stderr and exits with code 2.
 7. **Entry points are `main()` functions** called under `if __name__ == "__main__":`.
 8. **Tooling:** `ruff check` and `ruff format` clean on the whole repository before every commit.

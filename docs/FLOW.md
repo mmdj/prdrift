@@ -6,11 +6,13 @@ added, removed, renamed or rewired.
 
 Diagram rules (some Markdown viewers render all diagrams of a file on one page and silently drop
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
-`l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
+`g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 4, day 4 in progress (2026-10-10): every LLM call goes through the `LLMClient` port;
-three providers (`ollama`, `ollama-openai`, `groq`) chosen by `PRDRIFT_LLM_PROVIDER` (see "LLM
-clients"). Entry points are still the `python -m ...` mains; `entrypoints/cli.py` arrives on day 6.
+**State:** week 4, day 5 in progress (2026-10-14): every LLM call goes through the accounting
+wrapper, which validates the answer and appends one line to `data/ledger.jsonl` (see "Accounting");
+four providers (`ollama`, `ollama-openai`, `groq`, `anthropic`) chosen by `PRDRIFT_LLM_PROVIDER`
+(see "LLM clients"). Entry points are still the `python -m ...` mains; `entrypoints/cli.py` arrives
+on day 6.
 
 ## Flow A — ingest a document (`ingest_document.py`)
 
@@ -38,8 +40,7 @@ flowchart TD
     a_req -->|"yes: 0 LLM calls"| a_post
     a_req -->|"no"| a_extract["application/extract_requirements.py<br/>extract_requirements()"]
     a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v1.md"]
-    a_extract --> a_llm(["LLMClient.ask_for_json()<br/>see LLM clients"])
-    a_extract -->|"validate JSON"| a_models["domain/models.py<br/>ExtractionResult, Requirement"]
+    a_extract --> a_acc(["application/accounting.py ask_with_accounting()<br/>ExtractionResult; see Accounting"])
     a_extract --> a_post
 
     a_post["Anchors and grounding, every run"]
@@ -60,12 +61,11 @@ requirements.
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
     b_user(["uv run python -m prdrift.application.check_pr {prd.md} {change.diff}"])
-    b_user --> b_extract["application/extract_requirements.py<br/>extract_requirements()"]
-    b_extract --> b_llm2
+    b_user -->|"one run_id for both calls"| b_extract["application/extract_requirements.py<br/>extract_requirements()"]
+    b_extract --> b_acc2
     b_extract --> b_check["application/check_pr.py<br/>check_pr()"]
     b_check --> b_prompt2["application/prompt_loader.py<br/>prompts/check_pr/v1.md"]
-    b_check --> b_llm2(["LLMClient.ask_for_json()<br/>see LLM clients"])
-    b_check -->|"validate JSON"| b_models["domain/models.py<br/>CheckResult, RequirementStatus"]
+    b_check --> b_acc2(["application/accounting.py ask_with_accounting()<br/>CheckResult; see Accounting"])
     b_check --> b_out(["one line per status + undocumented behaviour"])
 ```
 
@@ -89,28 +89,60 @@ flowchart TD
     c_model --> c_out(["SHAs, changed files, then the diff"])
 ```
 
-## LLM clients (used by Flows A and B and the experiments)
+## Accounting (every LLM call)
 
-`main()` builds one client with `make_llm_client(config.LLM_PROVIDER)` and passes it down;
-`extract_requirements()` and `check_pr()` see only the `LLMClient` port, never a provider.
+`extract_requirements()` and `check_pr()` never call a client directly: they pass the prompt and
+their Pydantic model to `ask_with_accounting()`. The ledger keeps facts only, never prompt or answer
+text (ADR-0003 §1, §7).
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    l_env(["PRDRIFT_LLM_PROVIDER, default ollama<br/>config.py checks the name"])
-    l_env --> l_factory["adapters/llm/factory.py<br/>make_llm_client(provider, model)"]
-    l_factory -->|"unknown provider or no GROQ_API_KEY"| l_err(["ValueError before any call"])
+    g_caller(["extract_requirements() or check_pr()<br/>prompt, response model, prompt name and version, run_id"])
+    g_caller --> g_price["domain/cost.py<br/>check_price_is_known()"]
+    g_price -->|"paid model without a price"| g_noprice(["ValueError before any call"])
+    g_price --> g_call["LLMClient.ask_for_json()<br/>see LLM clients"]
+    g_call --> g_validate["response_model.model_validate_json()<br/>domain/models.py"]
+    g_call -->|"LLMProviderError, LLMResponseError"| g_line
+    g_validate -->|"ValidationError"| g_line
+    g_validate -->|"valid"| g_line["application/accounting.py LedgerEntry<br/>tokens, cache tokens, ms, cost_usd, ok, error_type,<br/>model_version, input_hash, tenant_id, stop_reason"]
+    g_line --> g_cost["domain/cost.py<br/>compute_cost_usd(): None for free providers"]
+    g_line --> g_file(["data/ledger.jsonl, one JSON line per call;<br/>read_ledger() reads it back"])
+    g_line -->|"write fails: OSError"| g_lost(["ERROR log with the whole line;<br/>the answer or the original error still goes on"])
+    g_file -->|"failed call"| g_raise(["the same exception reaches the caller"])
+    g_file -->|"ok"| g_result(["validated ExtractionResult or CheckResult"])
+```
+
+## LLM clients (used by the accounting wrapper)
+
+`main()` builds one client with `make_llm_client(config.LLM_PROVIDER)` and passes it down;
+`extract_requirements()` and `check_pr()` see only the `LLMClient` port, never a provider. The three
+client classes name the port explicitly (`class AnthropicClient(LLMClient)`); test fakes match it by
+shape only (`typing.Protocol`).
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    l_env(["PRDRIFT_LLM_PROVIDER, default ollama<br/>config.py reads it, the factory checks it"])
+    l_env --> l_factory["adapters/llm/factory.py<br/>make_llm_client(provider, model)<br/>DEFAULT_MODELS = the provider list"]
+    l_factory -->|"unknown provider or no API key"| l_err(["ValueError before any call"])
     l_factory -->|"ollama"| l_native["adapters/llm/ollama_client.py<br/>OllamaClient: format=schema, num_ctx"]
     l_factory -->|"ollama-openai, groq"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format"]
+    l_factory -->|"anthropic, ANTHROPIC_API_KEY"| l_claude["adapters/llm/anthropic_client.py<br/>AnthropicClient: output_config json_schema,<br/>schema via anthropic.transform_schema()"]
     l_native --> l_ollama(["Ollama: localhost:11434"])
     l_compat --> l_ollama2(["Ollama /v1 or api.groq.com"])
+    l_claude --> l_anthropic(["api.anthropic.com"])
     l_native --> l_fence["adapters/llm/json_text.py<br/>strip_code_fence()"]
     l_compat --> l_fence
-    l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError: answer cut off<br/>or prompt may be trimmed"])
+    l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError with the answer:<br/>cut off, trimmed prompt or refusal"])
     l_compat -->|"finish reason length"| l_cut
+    l_claude -->|"max_tokens, context window, refusal"| l_cut
     l_native -->|"SDK error, server down"| l_provider(["LLMProviderError: status_code,<br/>is_temporary for 429 and 5xx"])
     l_compat -->|"SDK error after its 2 retries"| l_provider
-    l_fence --> l_answer(["application/ports.py LLMAnswer:<br/>text, tokens, duration_ms, stop_reason"])
+    l_claude -->|"SDK error after its 2 retries"| l_provider
+    l_fence --> l_answer(["application/llm_client.py LLMAnswer:<br/>text, tokens, duration_ms, stop_reason"])
+    l_claude -->|"text block, not the thinking block"| l_answer
+    l_answer --> l_log(["adapters/llm/call_log.py log_llm_call():<br/>one DEBUG line per call, before the stop checks"])
 ```
 
 ## Experiments and tools (outside `src/`, nothing in `src/` imports them)
@@ -133,8 +165,12 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`), run mode (`PRDRIFT_ENV`), `configure_logging()` |
-| `src/prdrift/application/ports.py` | `LLMClient` protocol, `LLMAnswer`, `LLMResponseError`, `LLMProviderError` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()` |
+| `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` |
+| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`; `data/ledger.jsonl` |
+| `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; `anchor_id` hidden from the model's schema |
 | `tests/unit/test_*.py` | One test file per module above; no test calls a real model |
-| `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer, counts calls, keeps prompts |
+| `tests/conftest.py` | autouse fixture: the default ledger points into each test's `tmp_path` |
+| `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json` (checked with `ast`) |
+| `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts |

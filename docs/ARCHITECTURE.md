@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.5.1 · **Date:** 2026-10-01 · **Status:** accepted (target architecture)
+**Version:** 2.5.2 · **Date:** 2026-10-14 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -119,8 +119,9 @@ prdrift/
 │   │   ├── report.py               #   fix / finish / defer / discuss grouping
 │   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
 │   ├── application/
-│   │   ├── ports.py                #   LLMClient, SourceDocumentStore, Tracker, DiffSource,
-│   │   │                           #   CodeIndex, Repository, Publisher, JobQueue, FileStore
+│   │   ├── llm_client.py           #   port: LLMClient + LLMAnswer and its errors (ADR-0013)
+│   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
+│   │   │                           #   DiffSource, CodeIndex, Repository, Publisher, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
 │   │   ├── check_pr.py             #   flow B
 │   │   ├── resolve_decision.py     #   flow C
