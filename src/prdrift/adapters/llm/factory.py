@@ -1,10 +1,16 @@
-"""Build the LLM client for a provider name: the one place that knows URLs, keys and default models."""
+"""Build the LLM client for a provider name: the one place that knows URLs, keys and default models.
+
+DEFAULT_MODELS is the only list of provider names. config.py does not repeat it: config is imported
+by the application layer, so it must not import adapters, while this adapter module may import
+config. Entry points get the allowed names from here (--provider choices) and from the error below.
+"""
 
 import os
 
+from prdrift.adapters.llm.anthropic_client import AnthropicClient
 from prdrift.adapters.llm.ollama_client import OllamaClient
 from prdrift.adapters.llm.openai_compat import OpenAICompatibleClient
-from prdrift.application.ports import LLMClient
+from prdrift.application.llm_client import LLMClient
 
 # Default model per provider; --model or the model argument overrides it.
 # Other models we measured: "gpt-oss:20b-cloud" (reasons first: slower, more tokens),
@@ -13,18 +19,36 @@ DEFAULT_MODELS = {
     "ollama": "gemma4:cloud",  # week-2 winner
     "ollama-openai": "gemma4:cloud",  # the same model through the OpenAI-compatible API
     "groq": "openai/gpt-oss-20b",  # supports json_schema on Groq
+    # Other priced models (domain/cost.py): "claude-sonnet-5-5", "claude-haiku-4-5".
+    "anthropic": "claude-opus-5-5",
 }
 
 OLLAMA_OPENAI_BASE_URL = "http://localhost:11434/v1"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_API_KEY_VARIABLE = "GROQ_API_KEY"
+ANTHROPIC_API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
+
+
+def read_api_key(variable_name: str) -> str:
+    """Return the API key from the environment; fail fast with a hint when it is not set."""
+    api_key = os.environ.get(variable_name)
+    if not api_key:
+        raise ValueError(
+            f"{variable_name} is not set: add it to .env and run with 'uv run --env-file .env ...'"
+        )
+    return api_key
 
 
 def make_llm_client(provider: str, model: str | None = None) -> LLMClient:
     """Return a ready client for the provider; fail fast on an unknown provider or a missing key."""
     if provider not in DEFAULT_MODELS:
         allowed_providers = ", ".join(DEFAULT_MODELS)
-        raise ValueError(f"Unknown LLM provider {provider!r}; allowed: {allowed_providers}")
+        # The name comes from --provider or from PRDRIFT_LLM_PROVIDER; say both, so a typo left
+        # in the shell is easy to find.
+        raise ValueError(
+            f"Unknown LLM provider {provider!r} (from --provider or PRDRIFT_LLM_PROVIDER); "
+            f"allowed: {allowed_providers}"
+        )
     chosen_model = model or DEFAULT_MODELS[provider]
 
     if provider == "ollama":
@@ -34,12 +58,9 @@ def make_llm_client(provider: str, model: str | None = None) -> LLMClient:
         return OpenAICompatibleClient(
             provider, chosen_model, OLLAMA_OPENAI_BASE_URL, api_key="ollama"
         )
-
-    # provider == "groq". Check the key now, before any work, not at the first request.
-    api_key = os.environ.get(GROQ_API_KEY_VARIABLE)
-    if not api_key:
-        raise ValueError(
-            f"{GROQ_API_KEY_VARIABLE} is not set: add it to .env and run with "
-            "'uv run --env-file .env ...'"
-        )
-    return OpenAICompatibleClient(provider, chosen_model, GROQ_BASE_URL, api_key)
+    # Paid and cloud providers: check the key now, before any work, not at the first request.
+    if provider == "groq":
+        api_key = read_api_key(GROQ_API_KEY_VARIABLE)
+        return OpenAICompatibleClient(provider, chosen_model, GROQ_BASE_URL, api_key)
+    # provider == "anthropic"
+    return AnthropicClient(chosen_model, read_api_key(ANTHROPIC_API_KEY_VARIABLE))

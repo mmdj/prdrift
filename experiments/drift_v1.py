@@ -16,10 +16,11 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from prdrift import config
-from prdrift.adapters.llm.factory import make_llm_client
+from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
+from prdrift.application.accounting import new_run_id
 from prdrift.application.check_pr import check_pr
 from prdrift.application.extract_requirements import extract_requirements
-from prdrift.application.ports import LLMClient, LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.domain.models import CheckResult
 
 # Errors that may end in a rejected answer: JSON that does not match the schema, an answer cut off
@@ -62,8 +63,10 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
     title = f"{llm_client.provider} | {llm_client.model}"
     print(f"\n##### {title} #####\n")
     start_time = time.perf_counter()
+    # One run id for all calls of this eval, so the ledger shows what the whole run cost.
+    run_id = new_run_id()
     try:
-        requirements = extract_requirements(criteria_markdown, llm_client)
+        requirements = extract_requirements(criteria_markdown, llm_client, run_id=run_id)
     except ANSWER_ERRORS as error:
         if not is_rejected_answer(error):
             raise
@@ -80,7 +83,7 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
         diff = (CASES_DIR / f"{case_name}.diff").read_text(encoding="utf-8")
         print(f"=== {case_name} ===")
         try:
-            check_result = check_pr(requirements, diff, llm_client)
+            check_result = check_pr(requirements, diff, llm_client, run_id=run_id)
             answers = actual_answers(check_result)
         except ANSWER_ERRORS as error:
             if not is_rejected_answer(error):
@@ -108,7 +111,9 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
 def main() -> None:
     """Command-line entry: build the client from --provider and --model, then run the eval once."""
     parser = argparse.ArgumentParser(description="Score check_pr on cases 1-3.")
-    parser.add_argument("--provider", choices=config.LLM_PROVIDERS, default=config.LLM_PROVIDER)
+    # argparse does not check the default against choices; make_llm_client() then rejects a bad
+    # PRDRIFT_LLM_PROVIDER before any LLM call.
+    parser.add_argument("--provider", choices=list(DEFAULT_MODELS), default=config.LLM_PROVIDER)
     parser.add_argument("--model", help="model name; default: the provider's default model")
     arguments = parser.parse_args()
     config.configure_logging()

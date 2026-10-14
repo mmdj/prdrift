@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "anthropic>=1.13.0",
     "ollama>=0.6.2",
     "openai>=3.28.0",
     "pydantic>=2.13.5",

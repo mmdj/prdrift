@@ -14,14 +14,14 @@ from prdrift import config
 from prdrift.adapters.documents.docx_reader import read_docx_snapshot
 from prdrift.adapters.documents.markdown_reader import read_markdown_snapshot
 from prdrift.adapters.storage.local_files import (
-    DATA_DIR,
     find_snapshot_by_source_hash,
     load_requirements,
     save_requirements,
     save_snapshot,
 )
+from prdrift.application.accounting import LEDGER_FILE_NAME
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
-from prdrift.application.ports import LLMClient
+from prdrift.application.llm_client import LLMClient
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement, Snapshot
 from prdrift.domain.snapshot import compute_sha256, find_anchor_for_quote
@@ -50,7 +50,7 @@ def ingest_document(
     path: Path,
     llm_client: LLMClient,
     prompt_version: str = PROMPT_VERSION,
-    data_dir: Path = DATA_DIR,
+    data_dir: Path = config.DATA_DIR,
 ) -> IngestResult:
     """Read the document into a snapshot and extract its requirements, reusing stored results."""
     # Fail fast, before any work, on a format we cannot read.
@@ -81,7 +81,13 @@ def ingest_document(
     )
     reused_requirements = requirements is not None
     if requirements is None:
-        requirements = extract_requirements(snapshot.markdown, llm_client, prompt_version)
+        # The ledger lives in the same data folder, so a test's tmp_path gets its ledger too.
+        requirements = extract_requirements(
+            snapshot.markdown,
+            llm_client,
+            prompt_version,
+            ledger_path=data_dir / LEDGER_FILE_NAME,
+        )
         logger.info("requirements extracted: 1 LLM call")
     else:
         logger.info("requirements reused: 0 LLM calls")

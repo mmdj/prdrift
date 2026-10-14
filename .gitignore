@@ -2,7 +2,8 @@
 __pycache__/
 .env
 scratch/
-# Generated snapshots and requirements (adapters/storage/blob_local.py)
+# Generated snapshots, requirements (adapters/storage/local_files.py) and the LLM ledger
+# (application/accounting.py)
 data/
 # Eval reports (experiments/eval_extraction.py)
 experiments/results/

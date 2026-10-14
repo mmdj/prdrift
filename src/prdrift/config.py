@@ -1,7 +1,8 @@
-"""Project settings: the run mode and the LLM provider, both read from the environment."""
+"""Project settings: the run mode, the LLM provider and the data folder, read from the environment."""
 
 import logging
 import os
+from pathlib import Path
 
 # Run mode comes from the environment (twelve-factor, AP-10).
 # "development" logs time and tokens for every LLM call; "production" logs only warnings.
@@ -16,15 +17,18 @@ if RUN_MODE == "development":
 else:
     LOG_LEVEL = "WARNING"
 
-# LLM provider for the command-line entry points. Each provider's default model and URL live in
-# adapters/llm/factory.py; a test checks that both lists name the same providers.
-LLM_PROVIDERS = ("ollama", "ollama-openai", "groq")
+# LLM provider for the command-line entry points. Not checked here: the provider list lives in
+# adapters/llm/factory.py, and make_llm_client() rejects an unknown name before any LLM call.
+# Checking at import time would break every program that imports config and never uses this
+# value (a test, or an eval started with its own --provider).
 LLM_PROVIDER = os.environ.get("PRDRIFT_LLM_PROVIDER", "ollama")
-if LLM_PROVIDER not in LLM_PROVIDERS:
-    # Fail fast, same as PRDRIFT_ENV: a typo must not fall back to another provider.
-    raise ValueError(
-        f"PRDRIFT_LLM_PROVIDER must be one of {', '.join(LLM_PROVIDERS)}, got {LLM_PROVIDER!r}"
-    )
+
+# Repo root: this file is src/prdrift/, so go up 2 more folders.
+REPO_ROOT = Path(__file__).parents[2]
+# Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
+# storage adapter, because both application and adapters need it and both may import config.
+# Tests pass their own folder (pytest's tmp_path).
+DATA_DIR = REPO_ROOT / "data"
 
 
 def configure_logging() -> None:

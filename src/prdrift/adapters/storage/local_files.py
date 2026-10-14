@@ -12,12 +12,8 @@ Plain functions, no storage interface: there is only one implementation until S3
 import json
 from pathlib import Path
 
+from prdrift.config import DATA_DIR
 from prdrift.domain.models import Requirement, Snapshot
-
-# Repo root: this file is src/prdrift/adapters/storage/, so go up 4 more folders.
-REPO_ROOT = Path(__file__).parents[4]
-# Generated data, git-ignored. Tests pass their own data_dir (pytest's tmp_path).
-DATA_DIR = REPO_ROOT / "data"
 
 
 def get_snapshot_dir(content_hash: str, data_dir: Path = DATA_DIR) -> Path:

@@ -1,15 +1,18 @@
 """Ollama adapter: the LLMClient port on the native ollama library (local and Ollama cloud models)."""
 
-import logging
 import time
 from typing import Any
 
 import ollama
 
+from prdrift.adapters.llm.call_log import log_llm_call
 from prdrift.adapters.llm.json_text import strip_code_fence
-from prdrift.application.ports import LLMAnswer, LLMProviderError, LLMResponseError
-
-logger = logging.getLogger(__name__)
+from prdrift.application.llm_client import (
+    LLMAnswer,
+    LLMClient,
+    LLMProviderError,
+    LLMResponseError,
+)
 
 # Context window in tokens: the prompt (with the whole PRD) and the JSON answer must fit in it
 # together. Ollama's own default is only a few thousand tokens, so we set it explicitly. 32768
@@ -27,7 +30,7 @@ def is_context_window_full(input_tokens: int | None, output_tokens: int | None) 
     return used_tokens >= CONTEXT_WINDOW_TOKENS * FULL_WINDOW_SHARE
 
 
-class OllamaClient:
+class OllamaClient(LLMClient):
     """LLMClient that sends one prompt to an Ollama model and returns its JSON answer."""
 
     provider = "ollama"
@@ -56,32 +59,9 @@ class OllamaClient:
             # The ollama library raises the built-in ConnectionError when the server is not running.
             raise LLMProviderError(f"{self.provider}: {error}", status_code=None) from error
         duration_ms = round((time.perf_counter() - start_time) * 1000)
-        logger.debug(
-            "LLM call: provider=%s model=%s time=%.2fs input_tokens=%s output_tokens=%s stop=%s",
-            self.provider,
-            self.model,
-            duration_ms / 1000,
-            response.prompt_eval_count,
-            response.eval_count,
-            response.done_reason,
-        )
-        # A cut answer can still be valid JSON (a shorter list), so it must fail here, loudly.
-        if response.done_reason == "length":
-            raise LLMResponseError(
-                f"{self.provider}/{self.model}: the answer was cut off at the token limit "
-                f"(context window {CONTEXT_WINDOW_TOKENS} tokens)"
-            )
-        # A trimmed prompt loses its first part (the instructions, the start of the PRD), yet the
-        # model still answers with done_reason "stop". Only the token count can reveal it.
-        if is_context_window_full(response.prompt_eval_count, response.eval_count):
-            raise LLMResponseError(
-                f"{self.provider}/{self.model}: the context window is full "
-                f"({response.prompt_eval_count} input + {response.eval_count} output tokens of "
-                f"{CONTEXT_WINDOW_TOKENS}); the prompt may have been trimmed"
-            )
         # content can be None (empty answer); "" then fails validation with a clear error.
         answer_text = response.message.content or ""
-        return LLMAnswer(
+        answer = LLMAnswer(
             # Some cloud models ignore format and wrap the JSON in a Markdown code fence.
             text=strip_code_fence(answer_text),
             provider=self.provider,
@@ -90,4 +70,23 @@ class OllamaClient:
             output_tokens=response.eval_count,
             duration_ms=duration_ms,
             stop_reason=response.done_reason,
+            model_version=response.model,
         )
+        log_llm_call(answer)
+        # A cut answer can still be valid JSON (a shorter list), so it must fail here, loudly.
+        if response.done_reason == "length":
+            raise LLMResponseError(
+                f"{self.provider}/{self.model}: the answer was cut off at the token limit "
+                f"(context window {CONTEXT_WINDOW_TOKENS} tokens)",
+                answer,
+            )
+        # A trimmed prompt loses its first part (the instructions, the start of the PRD), yet the
+        # model still answers with done_reason "stop". Only the token count can reveal it.
+        if is_context_window_full(response.prompt_eval_count, response.eval_count):
+            raise LLMResponseError(
+                f"{self.provider}/{self.model}: the context window is full "
+                f"({response.prompt_eval_count} input + {response.eval_count} output tokens of "
+                f"{CONTEXT_WINDOW_TOKENS}); the prompt may have been trimmed",
+                answer,
+            )
+        return answer

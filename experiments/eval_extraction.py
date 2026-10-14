@@ -24,9 +24,9 @@ from typing import Any
 from pydantic import ValidationError
 
 from prdrift import config
-from prdrift.adapters.llm.factory import make_llm_client
+from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.application.extract_requirements import extract_requirements
-from prdrift.application.ports import LLMAnswer, LLMClient, LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import LLMAnswer, LLMClient, LLMProviderError, LLMResponseError
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement
 
@@ -180,7 +180,9 @@ def save_report(rows: list[dict[str, Any]], llm_client: LLMClient, prompt_versio
 def parse_arguments() -> argparse.Namespace:
     """Read --provider, --model, --prompt-version and --repeats; stop with a message on bad input."""
     parser = argparse.ArgumentParser(description=f"Extraction eval on {CASE_PATH.as_posix()}.")
-    parser.add_argument("--provider", choices=config.LLM_PROVIDERS, default=config.LLM_PROVIDER)
+    # argparse does not check the default against choices; make_llm_client() then rejects a bad
+    # PRDRIFT_LLM_PROVIDER before any LLM call.
+    parser.add_argument("--provider", choices=list(DEFAULT_MODELS), default=config.LLM_PROVIDER)
     parser.add_argument("--model", help="model name; default: the provider's default model")
     parser.add_argument("--prompt-version", default="v1", help="prompt file version, e.g. v2")
     parser.add_argument("--repeats", type=int, default=1, help="how many times to run the eval")

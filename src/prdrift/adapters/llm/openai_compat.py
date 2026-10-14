@@ -5,21 +5,34 @@ the model name change.
 """
 
 import json
-import logging
+import re
 import time
 from typing import Any, Literal
 
 from openai import APIConnectionError, APIStatusError, OpenAI
 
+from prdrift.adapters.llm.call_log import log_llm_call
 from prdrift.adapters.llm.json_text import strip_code_fence
-from prdrift.application.ports import LLMAnswer, LLMProviderError, LLMResponseError
-
-logger = logging.getLogger(__name__)
+from prdrift.application.llm_client import (
+    LLMAnswer,
+    LLMClient,
+    LLMProviderError,
+    LLMResponseError,
+)
 
 # How the JSON schema reaches the model:
 # "json_schema" - the provider enforces the schema (only some models support it);
 # "json_object" - the provider only promises valid JSON, the schema goes into the prompt text.
 SchemaMode = Literal["json_schema", "json_object"]
+
+# response_format.json_schema.name must match ^[a-zA-Z0-9_-]{1,64}$, or the API answers HTTP 400.
+SCHEMA_NAME_MAX_LENGTH = 64
+NOT_ALLOWED_IN_SCHEMA_NAME = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def make_schema_name(title: str) -> str:
+    """Turn a schema title into a name the API accepts: other characters become "_", cut to 64."""
+    return NOT_ALLOWED_IN_SCHEMA_NAME.sub("_", title)[:SCHEMA_NAME_MAX_LENGTH]
 
 
 def can_use_strict_mode(json_schema: Any) -> bool:
@@ -42,7 +55,7 @@ def can_use_strict_mode(json_schema: Any) -> bool:
     return all(can_use_strict_mode(value) for value in json_schema.values())
 
 
-class OpenAICompatibleClient:
+class OpenAICompatibleClient(LLMClient):
     """LLMClient on the openai SDK, pointed at any OpenAI-compatible base_url."""
 
     def __init__(
@@ -70,8 +83,8 @@ class OpenAICompatibleClient:
         response_format = {
             "type": "json_schema",
             "json_schema": {
-                # The API wants a short name; Pydantic puts the model name into "title".
-                "name": json_schema.get("title", "answer"),
+                # Pydantic puts the model name into "title"; "or" also covers an empty title.
+                "name": make_schema_name(json_schema.get("title") or "answer"),
                 "schema": json_schema,
                 "strict": can_use_strict_mode(json_schema),
             },
@@ -103,23 +116,11 @@ class OpenAICompatibleClient:
         # usage can be missing on some OpenAI-compatible servers.
         input_tokens = response.usage.prompt_tokens if response.usage else None
         output_tokens = response.usage.completion_tokens if response.usage else None
-        logger.debug(
-            "LLM call: provider=%s model=%s time=%.2fs input_tokens=%s output_tokens=%s stop=%s",
-            self.provider,
-            self.model,
-            duration_ms / 1000,
-            input_tokens,
-            output_tokens,
-            choice.finish_reason,
-        )
-        # A cut answer can still be valid JSON (a shorter list), so it must fail here, loudly.
-        if choice.finish_reason == "length":
-            raise LLMResponseError(
-                f"{self.provider}/{self.model}: the answer was cut off at the token limit"
-            )
+        # Prompt-cache counts, when the server reports them (OpenAI does; Groq and Ollama may not).
+        prompt_details = response.usage.prompt_tokens_details if response.usage else None
         # content can be None (empty answer); "" then fails validation with a clear error.
         answer_text = choice.message.content or ""
-        return LLMAnswer(
+        answer = LLMAnswer(
             text=strip_code_fence(answer_text),
             provider=self.provider,
             model=self.model,
@@ -127,4 +128,14 @@ class OpenAICompatibleClient:
             output_tokens=output_tokens,
             duration_ms=duration_ms,
             stop_reason=choice.finish_reason,
+            model_version=response.model,
+            cache_read_input_tokens=prompt_details.cached_tokens if prompt_details else None,
+            cache_write_input_tokens=prompt_details.cache_write_tokens if prompt_details else None,
         )
+        log_llm_call(answer)
+        # A cut answer can still be valid JSON (a shorter list), so it must fail here, loudly.
+        if choice.finish_reason == "length":
+            raise LLMResponseError(
+                f"{self.provider}/{self.model}: the answer was cut off at the token limit", answer
+            )
+        return answer
