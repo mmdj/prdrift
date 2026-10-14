@@ -1,0 +1,223 @@
+import json
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from prdrift.application.accounting import ask_with_accounting, new_run_id, read_ledger
+from prdrift.application.llm_client import LLMAnswer, LLMProviderError, LLMResponseError
+from prdrift.domain.snapshot import compute_sha256
+from tests.fakes import FakeLLMClient
+
+
+class Answer(BaseModel):
+    """A tiny response model: the wrapper validates the fake's text into it."""
+
+    items: list[str]
+
+
+PROMPT = "List the items."
+
+
+def ask(fake_client: FakeLLMClient, ledger_path, run_id: str = "run-1") -> Answer:
+    return ask_with_accounting(
+        fake_client, PROMPT, Answer, "list_items", "v1", run_id, ledger_path=ledger_path
+    )
+
+
+def make_opus_fake(**fake_options) -> FakeLLMClient:
+    return FakeLLMClient(
+        '{"items": ["a"]}',
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1_000,
+        output_tokens=200,
+        **fake_options,
+    )
+
+
+def test_successful_call_writes_one_line_with_all_fields(tmp_path):
+    ledger_path = tmp_path / "data" / "ledger.jsonl"
+
+    result = ask(make_opus_fake(), ledger_path)
+
+    assert result == Answer(items=["a"])
+    [entry] = read_ledger(ledger_path)
+    assert entry.run_id == "run-1"
+    assert entry.tenant_id == "local"
+    assert (entry.provider, entry.model) == ("anthropic", "claude-opus-5-5")
+    assert (entry.prompt_name, entry.prompt_version) == ("list_items", "v1")
+    assert entry.input_hash == compute_sha256(PROMPT.encode("utf-8"))
+    assert (entry.input_tokens, entry.output_tokens) == (1_000, 200)
+    # 1000 input tokens at $4/M + 200 output tokens at $20/M = 0.004 + 0.004.
+    assert entry.cost_usd == pytest.approx(0.008)
+    assert entry.stop_reason == "stop"
+    assert entry.ok is True
+    assert entry.error_type is None
+    assert entry.duration_ms >= 0
+    assert entry.timestamp.endswith("+00:00")
+
+
+def test_ledger_never_stores_the_prompt_or_the_answer(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+
+    ask(make_opus_fake(), ledger_path)
+
+    ledger_text = ledger_path.read_text(encoding="utf-8")
+    assert PROMPT not in ledger_text
+    assert '"items"' not in ledger_text
+
+
+def test_failed_call_writes_a_failed_line_and_raises_the_same_error(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    provider_error = LLMProviderError("rate limited", status_code=429)
+
+    with pytest.raises(LLMProviderError) as error_info:
+        ask(make_opus_fake(error=provider_error), ledger_path)
+
+    assert error_info.value is provider_error
+    [entry] = read_ledger(ledger_path)
+    assert entry.ok is False
+    assert entry.error_type == "LLMProviderError"
+    assert (entry.input_tokens, entry.output_tokens, entry.cost_usd) == (None, None, None)
+
+
+def test_answer_that_breaks_the_schema_is_a_failed_call_with_tokens(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    fake_client = FakeLLMClient(
+        '{"things": []}',
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1_000,
+        output_tokens=200,
+    )
+
+    with pytest.raises(ValidationError):
+        ask(fake_client, ledger_path)
+
+    [entry] = read_ledger(ledger_path)
+    assert entry.ok is False
+    assert entry.error_type == "ValidationError"
+    # The model did answer, so its tokens were paid and are recorded.
+    assert (entry.input_tokens, entry.output_tokens) == (1_000, 200)
+    assert entry.cost_usd == pytest.approx(0.008)
+
+
+def test_cut_answer_keeps_its_paid_tokens_in_the_ledger(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    cut_answer = LLMAnswer(
+        text='{"items": [',
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1_000,
+        output_tokens=16_000,
+        duration_ms=50_000,
+        stop_reason="max_tokens",
+    )
+    cut_error = LLMResponseError("cut off", cut_answer)
+
+    with pytest.raises(LLMResponseError):
+        ask(make_opus_fake(error=cut_error), ledger_path)
+
+    [entry] = read_ledger(ledger_path)
+    assert entry.error_type == "LLMResponseError"
+    assert entry.stop_reason == "max_tokens"
+    assert entry.output_tokens == 16_000
+
+
+def test_two_calls_write_two_lines_in_order(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+
+    ask(make_opus_fake(), ledger_path, run_id="first")
+    ask(make_opus_fake(), ledger_path, run_id="second")
+
+    assert [entry.run_id for entry in read_ledger(ledger_path)] == ["first", "second"]
+    # One JSON object per line: the format other tools can read line by line.
+    lines = ledger_path.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["run_id"] for line in lines] == ["first", "second"]
+
+
+def test_model_without_a_price_stops_before_the_call(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    fake_client = FakeLLMClient('{"items": []}', provider="anthropic", model="claude-typo")
+
+    with pytest.raises(ValueError, match="No price"):
+        ask(fake_client, ledger_path)
+
+    assert fake_client.call_count == 0
+    assert read_ledger(ledger_path) == []
+
+
+def test_run_ids_are_new_each_time():
+    assert new_run_id() != new_run_id()
+
+
+def test_interrupted_call_is_not_written_as_ok(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+
+    with pytest.raises(KeyboardInterrupt):
+        ask(make_opus_fake(error=KeyboardInterrupt()), ledger_path)
+
+    [entry] = read_ledger(ledger_path)
+    assert entry.ok is False
+    assert entry.error_type == "KeyboardInterrupt"
+
+
+class CachedAnswerClient:
+    """A client whose answer reports prompt-cache tokens and the model name the provider used."""
+
+    provider = "anthropic"
+    model = "claude-opus-5-5"
+
+    def ask_for_json(self, prompt, json_schema) -> LLMAnswer:
+        return LLMAnswer(
+            text='{"items": []}',
+            provider=self.provider,
+            model=self.model,
+            input_tokens=100,
+            output_tokens=20,
+            duration_ms=5,
+            stop_reason="end_turn",
+            model_version="claude-opus-5-5-served",
+            cache_read_input_tokens=900,
+            cache_write_input_tokens=0,
+        )
+
+
+def test_served_model_and_cache_tokens_are_recorded_with_a_warning(tmp_path, caplog):
+    ledger_path = tmp_path / "ledger.jsonl"
+
+    ask(CachedAnswerClient(), ledger_path)
+
+    [entry] = read_ledger(ledger_path)
+    assert entry.model_version == "claude-opus-5-5-served"
+    assert (entry.cache_read_input_tokens, entry.cache_write_input_tokens) == (900, 0)
+    # The cost covers base tokens only, so the log must say that cache tokens are not priced.
+    assert "ignores its prompt-cache tokens" in caplog.text
+
+
+def test_failed_ledger_write_keeps_the_answer_and_logs_the_line(tmp_path, caplog):
+    # A folder in place of the ledger file: opening it for writing fails with an OSError.
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger_path.mkdir()
+
+    result = ask(make_opus_fake(), ledger_path, run_id="paid-call")
+
+    assert result == Answer(items=["a"])
+    assert "ledger write failed" in caplog.text
+    assert '"run_id":"paid-call"' in caplog.text
+
+
+def test_failed_ledger_write_keeps_the_original_error(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger_path.mkdir()
+    provider_error = LLMProviderError("server error", status_code=503)
+
+    with pytest.raises(LLMProviderError):
+        ask(make_opus_fake(error=provider_error), ledger_path)
+
+
+def test_default_ledger_in_tests_is_a_temporary_file(tmp_path):
+    # tests/conftest.py points LEDGER_PATH into tmp_path, so a call without ledger_path is safe.
+    ask_with_accounting(make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1")
+
+    assert len(read_ledger(tmp_path / "default_ledger.jsonl")) == 1

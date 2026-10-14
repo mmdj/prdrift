@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from prdrift.application.accounting import LEDGER_FILE_NAME, read_ledger
 from prdrift.application.ingest_document import ingest_document
 from tests.fakes import FakeLLMClient
 
@@ -29,7 +30,7 @@ EXTRACTION_ANSWER = json.dumps(
 )
 
 
-def make_fake_client(provider: str = "fake") -> FakeLLMClient:
+def make_fake_client(provider: str = "ollama") -> FakeLLMClient:
     return FakeLLMClient(EXTRACTION_ANSWER, provider=provider, model="gemma4:cloud")
 
 
@@ -67,7 +68,7 @@ def test_requirements_file_name_has_provider_and_safe_model(tmp_path):
     snapshot_dir = data_dir / "snapshots" / result.snapshot.content_hash
     assert (snapshot_dir / "snapshot.json").is_file()
     assert (snapshot_dir / "snapshot.md").read_text(encoding="utf-8") == PRD_TEXT
-    assert (snapshot_dir / "requirements" / "v1__fake__gemma4-cloud.json").is_file()
+    assert (snapshot_dir / "requirements" / "v1__ollama__gemma4-cloud.json").is_file()
 
 
 def test_anchor_ids_and_ungrounded_ids_are_filled(tmp_path):
@@ -136,3 +137,14 @@ def test_unsupported_suffix_raises(tmp_path):
     with pytest.raises(ValueError, match=r"\.docx, \.md"):
         ingest(path, fake_client, tmp_path / "data")
     assert fake_client.call_count == 0
+
+
+def test_extraction_is_written_to_the_ledger_in_the_data_folder(tmp_path):
+    data_dir = tmp_path / "data"
+
+    ingest(write_prd(tmp_path), make_fake_client(), data_dir)
+    ingest(write_prd(tmp_path), make_fake_client(), data_dir)
+
+    # One line: the second ingest reused the requirements and made no LLM call.
+    [entry] = read_ledger(data_dir / LEDGER_FILE_NAME)
+    assert entry.prompt_name == "extract_requirements"

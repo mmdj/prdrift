@@ -6,7 +6,7 @@ from prdrift.adapters.llm.ollama_client import (
     OllamaClient,
     is_context_window_full,
 )
-from prdrift.application.ports import LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import LLMProviderError, LLMResponseError
 
 
 def make_fake_chat(done_reason: str, content: str, sent_options: dict | None = None):
@@ -46,8 +46,10 @@ def test_cut_off_answer_raises(monkeypatch):
     # A cut answer that still parses: a shorter list must not pass as a full one.
     monkeypatch.setattr(ollama, "chat", make_fake_chat("length", '{"requirements": []}'))
 
-    with pytest.raises(LLMResponseError, match="cut off"):
+    with pytest.raises(LLMResponseError, match="cut off") as error_info:
         OllamaClient("gemma4:cloud").ask_for_json("prompt", {"type": "object"})
+    # The cut answer travels with the error, so the ledger keeps its tokens.
+    assert error_info.value.answer.output_tokens == 30
 
 
 def test_full_context_window_raises_because_the_prompt_may_be_trimmed(monkeypatch):

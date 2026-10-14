@@ -1,6 +1,6 @@
 import pytest
 
-from prdrift.application.ports import LLMProviderError
+from prdrift.application.llm_client import LLMClient, LLMProviderError
 
 
 @pytest.mark.parametrize(
@@ -17,3 +17,12 @@ from prdrift.application.ports import LLMProviderError
 )
 def test_only_rate_limit_and_server_errors_are_temporary(status_code, is_temporary):
     assert LLMProviderError("failed", status_code).is_temporary is is_temporary
+
+
+def test_adapter_that_names_the_port_but_skips_the_method_cannot_be_created():
+    class BrokenClient(LLMClient):
+        provider = "broken"
+        model = "broken-model"
+
+    with pytest.raises(TypeError, match="ask_for_json"):
+        BrokenClient()

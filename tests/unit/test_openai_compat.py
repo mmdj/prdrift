@@ -5,8 +5,12 @@ from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 
-from prdrift.adapters.llm.openai_compat import OpenAICompatibleClient, can_use_strict_mode
-from prdrift.application.ports import LLMProviderError, LLMResponseError
+from prdrift.adapters.llm.openai_compat import (
+    OpenAICompatibleClient,
+    can_use_strict_mode,
+    make_schema_name,
+)
+from prdrift.application.llm_client import LLMProviderError, LLMResponseError
 from prdrift.domain.models import ExtractionResult
 
 STRICT_READY_SCHEMA = {
@@ -72,6 +76,9 @@ def test_json_schema_mode_sends_the_schema(monkeypatch):
     assert answer.text == '{"items": []}'
     assert (answer.input_tokens, answer.output_tokens) == (200, 40)
     assert answer.stop_reason == "stop"
+    assert answer.model_version == "gemma4:cloud"
+    # This fake usage has no prompt_tokens_details, so the cache counts are unknown.
+    assert answer.cache_read_input_tokens is None
 
 
 def test_json_object_mode_puts_the_schema_into_the_prompt(monkeypatch):
@@ -90,8 +97,10 @@ def test_cut_off_answer_raises(monkeypatch):
     client = make_client()
     use_fake_create(monkeypatch, client, "length", '{"items": []}')
 
-    with pytest.raises(LLMResponseError, match="cut off"):
+    with pytest.raises(LLMResponseError, match="cut off") as error_info:
         client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+    # The cut answer travels with the error, so the ledger keeps its paid tokens.
+    assert error_info.value.answer.output_tokens == 40
 
 
 def test_auth_error_becomes_provider_error_that_is_not_temporary(monkeypatch):
@@ -109,3 +118,17 @@ def test_auth_error_becomes_provider_error_that_is_not_temporary(monkeypatch):
         client.ask_for_json("prompt", STRICT_READY_SCHEMA)
     assert error_info.value.status_code == 401
     assert not error_info.value.is_temporary
+
+
+def test_schema_title_with_a_space_becomes_an_allowed_name(monkeypatch):
+    client = make_client()
+    sent_request = use_fake_create(monkeypatch, client, "stop", '{"items": []}')
+    schema_with_space = {**STRICT_READY_SCHEMA, "title": "Extraction Result"}
+
+    client.ask_for_json("prompt", schema_with_space)
+
+    assert sent_request["response_format"]["json_schema"]["name"] == "Extraction_Result"
+
+
+def test_schema_name_is_cut_to_64_characters():
+    assert make_schema_name("A" * 100) == "A" * 64
