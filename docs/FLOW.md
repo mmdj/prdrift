@@ -6,13 +6,38 @@ added, removed, renamed or rewired.
 
 Diagram rules (some Markdown viewers render all diagrams of a file on one page and silently drop
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
-`g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
+`e_`, `g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 4, day 5 in progress (2026-10-14): every LLM call goes through the accounting
-wrapper, which validates the answer and appends one line to `data/ledger.jsonl` (see "Accounting");
-four providers (`ollama`, `ollama-openai`, `groq`, `anthropic`) chosen by `PRDRIFT_LLM_PROVIDER`
-(see "LLM clients"). Entry points are still the `python -m ...` mains; `entrypoints/cli.py` arrives
-on day 6.
+**State:** week 4, day 6 in progress (2026-10-19): `entrypoints/cli.py` (`prdrift ingest | check |
+ledger`) is the only entry point; `check` reads stored requirements (Flow A) and a diff from a file
+or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
+(Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
+`data/ledger.jsonl` (see "Accounting"); four providers (`ollama`, `ollama-openai`, `groq`,
+`anthropic`), chosen by `--provider` or `PRDRIFT_LLM_PROVIDER` (see "LLM clients"). Debug mains left:
+`docx_reader.py` and `local_git.py`.
+
+## Entry point — `prdrift` (`entrypoints/cli.py`)
+
+`pyproject.toml` `[project.scripts]` maps `prdrift` to `cli.main()`. It configures logging once,
+parses the command line and turns expected errors into one stderr line.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    e_user(["uv run prdrift ingest, check or ledger"])
+    e_user --> e_parse["entrypoints/cli.py main()<br/>argparse + check_arguments()"]
+    e_parse -->|"wrong command line, missing file,<br/>--repo without --base / --head"| e_usage(["exit 2, usage on stderr"])
+    e_parse -->|"ingest {prd}"| e_ingest["run_ingest(): Flow A"]
+    e_parse -->|"check {prd} --diff FILE, or --repo --base --head"| e_check["run_check(): diff first (Flow C or file),<br/>then Flow A (cached), then Flow B with a new run_id"]
+    e_parse -->|"ledger"| e_ledger["run_ledger(): read_ledger()<br/>grouped by provider + model"]
+    e_check --> e_sum["accounting.py sum_ledger_entries()<br/>ledger lines of this run_id;<br/>first line says requirements new or reused"]
+    e_check -->|"no ledger line: write failed"| e_lost(["cost unknown; exit 0"])
+    e_ledger --> e_sum
+    e_ingest --> e_ok(["stdout: results; exit 0"])
+    e_sum --> e_ok
+    e_check -->|"GitCommandError, LLMResponseError, LLMProviderError,<br/>ValidationError, ValueError"| e_fail(["exit 1, one line on stderr;<br/>traceback only in DEBUG logs"])
+    e_ingest -->|"same errors"| e_fail
+```
 
 ## Flow A — ingest a document (`ingest_document.py`)
 
@@ -21,7 +46,7 @@ Document → snapshot → requirements, each step done once per version (0 LLM c
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    a_user(["uv run python -m prdrift.application.ingest_document {file}"])
+    a_user(["prdrift ingest {file}, or run_check() before every check"])
     a_user --> a_ingest["application/ingest_document.py<br/>ingest_document()"]
 
     a_ingest -->|"bad suffix"| a_err(["ValueError: allowed .docx, .md"])
@@ -53,31 +78,32 @@ flowchart TD
 
 ## Flow B — check a PR diff (`check_pr.py`)
 
-Not wired to Flow A yet: it re-extracts requirements from the raw file on every run (no snapshot,
-cache, anchors or grounding). Day 6 replaces this `main()` with `prdrift check`, which reads stored
-requirements.
+`prdrift check` passes the requirements from Flow A (stored, never re-extracted per PR) and the
+diff. The model's answer is never shown as is: the gate checks it first (PRD F-09).
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    b_user(["uv run python -m prdrift.application.check_pr {prd.md} {change.diff}"])
-    b_user -->|"one run_id for both calls"| b_extract["application/extract_requirements.py<br/>extract_requirements()"]
-    b_extract --> b_acc2
-    b_extract --> b_check["application/check_pr.py<br/>check_pr()"]
+    b_user(["run_check(): requirements from Flow A, diff, run_id"])
+    b_user --> b_check["application/check_pr.py<br/>check_pr()"]
+    b_check --> b_format["format_requirements_for_prompt()<br/>text + verbatim PRD quote per requirement"]
     b_check --> b_prompt2["application/prompt_loader.py<br/>prompts/check_pr/v1.md"]
     b_check --> b_acc2(["application/accounting.py ask_with_accounting()<br/>CheckResult; see Accounting"])
-    b_check --> b_out(["one line per status + undocumented behaviour"])
+    b_acc2 --> b_gate["check_pr.py apply_status_gate()"]
+    b_gate --> b_problems["domain/grounding.py find_status_problems()<br/>no status, duplicate, unknown id,<br/>DONE quote not in the code after the change,<br/>CONTRADICTED quote not in the diff"]
+    b_problems -->|"problem"| b_needs(["NEEDS_DECISION, reason 'gate: ...',<br/>diff_quote dropped; unknown ids dropped"])
+    b_gate --> b_out(["one status per requirement, in PRD order,<br/>+ undocumented behaviour"])
 ```
 
 ## Flow C — read a PR diff from git (`local_git.py`)
 
-Built on day 3, not wired to Flow B yet: Flow B still reads a saved `.diff` file. Day 6 `prdrift check
---repo PATH --base REF --head REF` calls `get_code_change()` and passes its `diff` to `check_pr()`.
+`prdrift check --repo PATH --base REF --head REF` calls `get_code_change()` and passes its `diff` to
+`check_pr()`. The module's own `main()` stays as a debug tool that prints the raw diff.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    c_user(["uv run python -m prdrift.adapters.vcs.local_git {repo} {base} {head}"])
+    c_user(["prdrift check --repo, or debug: python -m prdrift.adapters.vcs.local_git"])
     c_user --> c_get["adapters/vcs/local_git.py<br/>get_code_change()"]
     c_get -->|"empty or starts with '-'"| c_err1(["InvalidRefError, no git command runs"])
     c_get -->|"no GIT_* env, fixed -c settings"| c_mb["run_git: merge-base {base} {head}"]
@@ -115,7 +141,7 @@ flowchart TD
 
 ## LLM clients (used by the accounting wrapper)
 
-`main()` builds one client with `make_llm_client(config.LLM_PROVIDER)` and passes it down;
+`cli.py` builds one client with `make_llm_client(--provider, --model)` and passes it down;
 `extract_requirements()` and `check_pr()` see only the `LLMClient` port, never a provider. The three
 client classes name the port explicitly (`class AnthropicClient(LLMClient)`); test fakes match it by
 shape only (`typing.Protocol`).
@@ -167,10 +193,11 @@ flowchart LR
 |---|---|
 | `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` |
-| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`; `data/ledger.jsonl` |
+| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`; `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; `anchor_id` hidden from the model's schema |
 | `tests/unit/test_*.py` | One test file per module above; no test calls a real model |
-| `tests/conftest.py` | autouse fixture: the default ledger points into each test's `tmp_path` |
+| `tests/conftest.py` | autouse fixture: the default ledger and `config.DATA_DIR` point into each test's `tmp_path` |
 | `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json` (checked with `ast`) |
+| `tests/unit/test_cli.py` | `prdrift check` / `ledger` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
 | `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts |

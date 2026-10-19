@@ -1,33 +1,84 @@
 """Check a PR diff against requirements with an LLM: one status per requirement (PRD F-08).
 
-Usage: uv run python -m prdrift.application.check_pr cases/criteria.md cases/case3.diff
+Usage: prdrift check cases/criteria.md --diff cases/case3.diff
 """
 
-import sys
+import logging
 from pathlib import Path
 
-from prdrift import config
 from prdrift.application.accounting import ask_with_accounting, new_run_id
-from prdrift.application.extract_requirements import extract_requirements
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import load_prompt
-from prdrift.domain.models import CheckResult, Requirement
+from prdrift.domain.grounding import collapse_whitespace, find_status_problems
+from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
+
+logger = logging.getLogger(__name__)
 
 PROMPT_NAME = "check_pr"
 # Prompt version used by default; change it only after an eval comparison.
 PROMPT_VERSION = "v1"
+# Starts the reason of every status the gate changed, so a reader sees who decided it.
+GATE_REASON_PREFIX = "gate: "
 
 
 def format_requirements_for_prompt(requirements: list[Requirement]) -> str:
-    """Write one line per requirement, with the ambiguity reason when there is one."""
+    """Write one line per requirement with its PRD quote, and the ambiguity reason when there is one."""
     lines = []
     for requirement in requirements:
         if requirement.ambiguous:
             label = f"{requirement.req_id} (ambiguous: {requirement.ambiguity_reason})"
         else:
             label = requirement.req_id
-        lines.append(f"{label}: {requirement.text}")
+        # The quote is the PRD's own words: the checker must judge against them, not only
+        # against the extraction model's paraphrase in text. A quote may span lines in the PRD;
+        # collapsed, it keeps one requirement per line.
+        quote = collapse_whitespace(requirement.quote)
+        lines.append(f'{label}: {requirement.text} | quote: "{quote}"')
     return "\n".join(lines)
+
+
+def apply_status_gate(
+    requirements: list[Requirement], check_result: CheckResult, diff: str
+) -> CheckResult:
+    """Return the result with every unchecked status turned into NEEDS_DECISION (PRD F-09).
+
+    The output has exactly one status per requirement, in the order of the requirements: statuses
+    for unknown requirements are dropped, and a requirement the model skipped gets one.
+    """
+    problems = find_status_problems(requirements, check_result, diff)
+    # The first status per requirement; a duplicate is already a problem, so which one wins
+    # does not matter.
+    status_by_id: dict[str, RequirementStatus] = {}
+    for requirement_status in check_result.statuses:
+        status_by_id.setdefault(requirement_status.req_id, requirement_status)
+
+    gated_statuses = []
+    for requirement in requirements:
+        problem = problems.get(requirement.req_id)
+        if problem is None:
+            gated_statuses.append(status_by_id[requirement.req_id])
+        else:
+            # diff_quote is dropped: a quote the gate could not find must not be shown as proof.
+            gated_statuses.append(
+                RequirementStatus(
+                    req_id=requirement.req_id,
+                    status="NEEDS_DECISION",
+                    reason=GATE_REASON_PREFIX + problem,
+                )
+            )
+
+    known_ids = {requirement.req_id for requirement in requirements}
+    changed_count = len(known_ids & problems.keys())
+    dropped_count = len(problems.keys() - known_ids)
+    logger.info(
+        "gate: %d of %d statuses set to NEEDS_DECISION, %d unknown dropped",
+        changed_count,
+        len(requirements),
+        dropped_count,
+    )
+    return CheckResult(
+        statuses=gated_statuses, undocumented_behaviour=check_result.undocumented_behaviour
+    )
 
 
 def check_pr(
@@ -38,7 +89,7 @@ def check_pr(
     run_id: str | None = None,
     ledger_path: Path | None = None,
 ) -> CheckResult:
-    """Ask the model for the status of every requirement in this diff and return it validated."""
+    """Ask the model for the status of every requirement in this diff and return it checked."""
     template = load_prompt(PROMPT_NAME, prompt_version)
     # str.replace, not str.format: the template contains JSON braces.
     prompt = template.replace("{requirements}", format_requirements_for_prompt(requirements))
@@ -47,45 +98,7 @@ def check_pr(
         run_id = new_run_id()
     # Raises pydantic.ValidationError if the answer does not match the schema; the ledger
     # records that call as failed first.
-    return ask_with_accounting(
+    model_result = ask_with_accounting(
         llm_client, prompt, CheckResult, PROMPT_NAME, prompt_version, run_id, ledger_path
     )
-
-
-def main() -> None:
-    """Command-line entry: extract requirements from the PRD, check the diff, print the statuses."""
-    if len(sys.argv) != 3:
-        print(
-            "Usage: python -m prdrift.application.check_pr <prd.md> <change.diff>",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-    config.configure_logging()
-    # Imported here, not at the top: the application layer must not depend on adapters.
-    # main() is an entry point; it moves to entrypoints/cli.py on day 6.
-    from prdrift.adapters.llm.factory import make_llm_client
-
-    # Built before reading the files: an unknown provider or a missing API key must stop the
-    # program first.
-    llm_client = make_llm_client(config.LLM_PROVIDER)
-    prd_markdown = Path(sys.argv[1]).read_text(encoding="utf-8")
-    diff = Path(sys.argv[2]).read_text(encoding="utf-8")
-    # One run id for both calls, so the ledger shows what checking this one PR cost in total.
-    run_id = new_run_id()
-    requirements = extract_requirements(prd_markdown, llm_client, run_id=run_id)
-    check_result = check_pr(requirements, diff, llm_client, run_id=run_id)
-
-    for requirement_status in check_result.statuses:
-        print(
-            f"{requirement_status.req_id} | {requirement_status.status} | "
-            f"{requirement_status.reason} | {requirement_status.diff_quote}"
-        )
-    print("Undocumented behaviour:")
-    for behaviour in check_result.undocumented_behaviour:
-        print(f"  - {behaviour}")
-    if not check_result.undocumented_behaviour:
-        print("  none")
-
-
-if __name__ == "__main__":
-    main()
+    return apply_status_gate(requirements, model_result, diff)

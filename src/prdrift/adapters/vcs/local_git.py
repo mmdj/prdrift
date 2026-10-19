@@ -1,6 +1,8 @@
 """Local git adapter: read what a branch changed since it left the base branch.
 
-Usage: uv run python -m prdrift.adapters.vcs.local_git ../drift-sandbox main case4-wrong-rate
+Usage: prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
+Debug (prints the raw diff):
+    uv run python -m prdrift.adapters.vcs.local_git ../drift-sandbox main case4-wrong-rate
 """
 
 import logging

@@ -3,7 +3,10 @@
 Pure functions, no I/O. This is the cheap, deterministic check that catches invented quotes.
 """
 
-from prdrift.domain.models import Requirement
+from prdrift.domain.models import CheckResult, Requirement
+
+# Statuses that claim something about the code; such a claim needs a quote from the diff.
+STATUSES_THAT_NEED_A_QUOTE = ("DONE", "CONTRADICTED")
 
 
 def collapse_whitespace(text: str) -> str:
@@ -33,3 +36,64 @@ def find_ungrounded_ids(requirements: list[Requirement], source_text: str) -> li
         for requirement in requirements
         if not is_quote_in_source(requirement.quote, source_text)
     ]
+
+
+def remove_diff_markers(diff: str) -> str:
+    """Return the diff with the leading '+', '-' or space of every line removed.
+
+    The model quotes code without these markers (prompt rule 2), so a quote that spans two lines
+    is found only after they are gone.
+    """
+    lines = []
+    for line in diff.splitlines():
+        if line.startswith(("+", "-", " ")):
+            line = line[1:]
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def remove_deleted_lines(diff: str) -> str:
+    """Return the diff without its deleted ('-') lines: only the code as it is after the change."""
+    return "\n".join(line for line in diff.splitlines() if not line.startswith("-"))
+
+
+def find_status_problems(
+    requirements: list[Requirement], check_result: CheckResult, diff: str
+) -> dict[str, str]:
+    """Return req_id → reason for every status that must not be shown as a fact (PRD F-09).
+
+    Problems: a requirement without a status, two statuses for one requirement, a status for a
+    requirement that does not exist, and DONE / CONTRADICTED without a quote found in the diff.
+    A DONE quote must come from the code after the change; a CONTRADICTED quote may also be a
+    deleted line, because deleting the right code breaks a requirement too.
+    Known limit: a very short quote such as "=" is found almost anywhere. Checks of file paths and
+    line ranges come in M3 (F-09).
+    """
+    known_ids = {requirement.req_id for requirement in requirements}
+    whole_diff_code = remove_diff_markers(diff)
+    code_after_change = remove_diff_markers(remove_deleted_lines(diff))
+    problems: dict[str, str] = {}
+    seen_ids: set[str] = set()
+
+    for requirement_status in check_result.statuses:
+        req_id = requirement_status.req_id
+        if req_id not in known_ids:
+            problems[req_id] = "status for a requirement that does not exist"
+        elif req_id in seen_ids:
+            problems[req_id] = "more than one status for this requirement"
+        elif requirement_status.status in STATUSES_THAT_NEED_A_QUOTE:
+            # A DONE or CONTRADICTED claim is a claim about code, so the code must be in the diff.
+            if not requirement_status.diff_quote:
+                problems[req_id] = f"{requirement_status.status} without a diff_quote"
+            elif requirement_status.status == "DONE":
+                # Deleted code cannot prove that something is done.
+                if not is_quote_in_source(requirement_status.diff_quote, code_after_change):
+                    problems[req_id] = "DONE quote not found in the code after the change"
+            elif not is_quote_in_source(requirement_status.diff_quote, whole_diff_code):
+                problems[req_id] = f"{requirement_status.status} quote not found in the diff"
+        seen_ids.add(req_id)
+
+    for requirement in requirements:
+        if requirement.req_id not in seen_ids:
+            problems[requirement.req_id] = "no status from the model"
+    return problems

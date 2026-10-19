@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from prdrift!")
+"""PRDrift: checks a pull request against its PRD requirements."""

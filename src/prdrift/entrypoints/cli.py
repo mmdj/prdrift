@@ -1,0 +1,274 @@
+"""Command-line interface: the only entry point of PRDrift for now.
+
+Usage:
+    prdrift ingest cases/prd_discount.docx --provider groq
+    prdrift check cases/criteria.md --diff cases/case3.diff
+    prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
+    prdrift ledger
+
+Exit codes: 0 success, 1 an error while working (git, the model's answer, bad input data),
+2 a wrong command line (argparse).
+"""
+
+import argparse
+import logging
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from prdrift import config
+from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
+from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LedgerEntry,
+    LedgerTotals,
+    new_run_id,
+    read_ledger,
+    sum_ledger_entries,
+)
+from prdrift.application.check_pr import check_pr
+from prdrift.application.ingest_document import ingest_document
+from prdrift.application.llm_client import LLMProviderError, LLMResponseError
+from prdrift.domain.grounding import collapse_whitespace
+from prdrift.domain.models import Requirement
+
+logger = logging.getLogger(__name__)
+
+# Errors that mean "this run failed", not "the program has a bug": the user gets one line and
+# exit code 1. pydantic's ValidationError is a ValueError too; it is listed for the reader.
+# LLMProviderError (bad key, provider down) is the same kind of failure, so it is here as well.
+EXPECTED_ERRORS = (
+    GitCommandError,
+    LLMResponseError,
+    LLMProviderError,
+    ValidationError,
+    ValueError,
+)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Describe the subcommands and their arguments; argparse builds --help from this."""
+    parser = argparse.ArgumentParser(
+        prog="prdrift", description="Check a pull request against its PRD requirements."
+    )
+    subcommands = parser.add_subparsers(dest="command", required=True)
+
+    ingest_parser = subcommands.add_parser(
+        "ingest", help="read a PRD and extract its requirements (stored, reused next time)"
+    )
+    add_prd_and_model_arguments(ingest_parser)
+
+    check_parser = subcommands.add_parser(
+        "check", help="check a code change against the requirements of a PRD"
+    )
+    add_prd_and_model_arguments(check_parser)
+    # Exactly one source of the diff: a saved file or a local git repository.
+    diff_source = check_parser.add_mutually_exclusive_group(required=True)
+    diff_source.add_argument("--diff", type=Path, help="a saved unified diff file")
+    diff_source.add_argument("--repo", type=Path, help="a local git repository")
+    check_parser.add_argument("--base", help="base branch, with --repo (e.g. main)")
+    check_parser.add_argument("--head", help="PR branch, with --repo")
+
+    subcommands.add_parser("ledger", help="sum the LLM ledger per provider and model")
+    return parser
+
+
+def add_prd_and_model_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the PRD path and the --provider / --model options shared by ingest and check."""
+    parser.add_argument("prd", type=Path, help="the PRD file (.docx or .md)")
+    parser.add_argument(
+        "--provider",
+        choices=list(DEFAULT_MODELS),
+        # The environment value is not checked against choices by argparse; a typo there is
+        # caught by make_llm_client() with a message that names PRDRIFT_LLM_PROVIDER.
+        default=config.LLM_PROVIDER,
+        help="LLM provider (default: PRDRIFT_LLM_PROVIDER or ollama)",
+    )
+    parser.add_argument("--model", help="model name (default: the provider's default model)")
+
+
+def check_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    """Fail fast on input argparse cannot check by itself; parser.error() exits with code 2."""
+    if not arguments.prd.is_file():
+        parser.error(f"PRD file not found: {arguments.prd}")
+    if arguments.command != "check":
+        return
+    if arguments.repo is not None:
+        if arguments.base is None or arguments.head is None:
+            parser.error("--repo needs both --base and --head")
+        if not arguments.repo.is_dir():
+            parser.error(f"repository folder not found: {arguments.repo}")
+    else:
+        if arguments.base is not None or arguments.head is not None:
+            parser.error("--base and --head work only with --repo")
+        if not arguments.diff.is_file():
+            parser.error(f"diff file not found: {arguments.diff}")
+
+
+def format_flags(requirement: Requirement) -> str:
+    """Return the set flags as 'critical,ambiguous', or '-' when none is set."""
+    flags = []
+    if requirement.critical:
+        flags.append("critical")
+    if requirement.ambiguous:
+        flags.append("ambiguous")
+    return ",".join(flags) or "-"
+
+
+def describe_step(is_reused: bool) -> str:
+    """Return "reused" or "new" for the summary line."""
+    return "reused" if is_reused else "new"
+
+
+def format_cost(cost_usd: float | None) -> str:
+    """Return "cost $0.0084", or "cost n/a (free provider)" when no price applies."""
+    if cost_usd is None:
+        return "cost n/a (free provider)"
+    return f"cost ${cost_usd:.4f}"
+
+
+def format_run_summary(run_id: str, totals: LedgerTotals) -> str:
+    """Return the last line of a check: tokens, time and money of one run."""
+    seconds = totals.total_duration_ms / 1000
+    return (
+        f"run {run_id}: {totals.input_tokens} in / {totals.output_tokens} out tokens, "
+        f"{seconds:.1f} s, {format_cost(totals.cost_usd)}"
+    )
+
+
+def run_ingest(arguments: argparse.Namespace) -> None:
+    """Ingest one PRD and print its requirements and what was reused."""
+    llm_client = make_llm_client(arguments.provider, arguments.model)
+    result = ingest_document(arguments.prd, llm_client, data_dir=config.DATA_DIR)
+
+    for requirement in result.requirements:
+        anchor_id = requirement.anchor_id or "-"
+        print(
+            f"{requirement.req_id} | {requirement.category} | {format_flags(requirement)} | "
+            f"{anchor_id} | {requirement.text}"
+        )
+    ungrounded = ", ".join(result.ungrounded_ids) or "none"
+    print(
+        f"snapshot: {describe_step(result.reused_snapshot)}"
+        f" | requirements: {describe_step(result.reused_requirements)}"
+        f" | ungrounded: {ungrounded}"
+    )
+
+
+def read_diff(arguments: argparse.Namespace) -> str:
+    """Return the diff from --diff, or from git with --repo, --base and --head."""
+    if arguments.diff is not None:
+        # Same rule as local_git.py: a file in another encoding (e.g. cp1251) must not stop the
+        # check; undecodable bytes become the replacement character.
+        return arguments.diff.read_text(encoding="utf-8", errors="replace")
+    return get_code_change(arguments.repo, arguments.base, arguments.head).diff
+
+
+def run_check(arguments: argparse.Namespace) -> None:
+    """Check one diff against the PRD's stored requirements and print statuses and cost."""
+    llm_client = make_llm_client(arguments.provider, arguments.model)
+    # The diff comes first: a typo in a branch name must stop the run before any paid LLM call.
+    diff = read_diff(arguments)
+    # Cached: the first run extracts the requirements, later runs reuse them (0 LLM calls).
+    ingest_result = ingest_document(arguments.prd, llm_client, data_dir=config.DATA_DIR)
+
+    ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
+    # A run id of its own, so the ledger can tell what this PR check cost; extraction is not in
+    # it, because one extraction serves many PRs.
+    run_id = new_run_id()
+    check_result = check_pr(
+        ingest_result.requirements, diff, llm_client, run_id=run_id, ledger_path=ledger_path
+    )
+
+    # Said first, because the run cost below does not include a new extraction: it is paid once
+    # per document version and stays in the ledger under its own run id.
+    if ingest_result.reused_requirements:
+        print("requirements: reused")
+    else:
+        print("requirements: new (extracted now; its cost is in the ledger, not in this run)")
+    for requirement_status in check_result.statuses:
+        diff_quote = requirement_status.diff_quote or "-"
+        print(
+            f"{requirement_status.req_id} | {requirement_status.status} | "
+            f"{requirement_status.reason} | {diff_quote}"
+        )
+    print("Undocumented behaviour:")
+    for behaviour in check_result.undocumented_behaviour:
+        print(f"  - {behaviour}")
+    if not check_result.undocumented_behaviour:
+        print("  none")
+
+    run_entries = [entry for entry in read_ledger(ledger_path) if entry.run_id == run_id]
+    if not run_entries:
+        # The ledger write failed and accounting.py logged the lost line. The check itself
+        # worked, so this is not a failed run: say what is missing and exit with 0.
+        print(f"run {run_id}: cost unknown (ledger line lost, see the error log)")
+        return
+    print(format_run_summary(run_id, sum_ledger_entries(run_entries)))
+
+
+def run_ledger(arguments: argparse.Namespace) -> None:
+    """Print one line of totals per provider and model found in the ledger."""
+    entries = read_ledger(config.DATA_DIR / LEDGER_FILE_NAME)
+    if not entries:
+        print("ledger is empty")
+        return
+    # defaultdict(list): a missing key starts as an empty list, so append() always works.
+    entries_by_model: defaultdict[tuple[str, str], list[LedgerEntry]] = defaultdict(list)
+    for entry in entries:
+        entries_by_model[(entry.provider, entry.model)].append(entry)
+
+    for (provider, model), model_entries in sorted(entries_by_model.items()):
+        totals = sum_ledger_entries(model_entries)
+        median_seconds = totals.median_duration_ms / 1000
+        print(
+            f"{provider} | {model} | {totals.call_count} calls, {totals.failed_call_count} failed"
+            f" | {totals.input_tokens} in / {totals.output_tokens} out tokens"
+            f" | {format_cost(totals.cost_usd)} | median {median_seconds:.1f} s"
+        )
+
+
+def describe_error(error: Exception) -> str:
+    """Return a one-line message for an expected error."""
+    if isinstance(error, ValidationError):
+        # pydantic's own message has one line per broken field; the count is enough here.
+        return f"the model's answer does not match {error.title} ({error.error_count()} errors)"
+    # Git's message can span several lines.
+    return f"{type(error).__name__}: {collapse_whitespace(str(error))}"
+
+
+COMMANDS = {"ingest": run_ingest, "check": run_check, "ledger": run_ledger}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse the command line, run the subcommand and return the exit code.
+
+    argv None means the real command line; tests pass their own list.
+    """
+    config.configure_logging()
+    # Requirements and diffs may contain Cyrillic or Hebrew; the Windows console code page has
+    # neither.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+
+    parser = build_parser()
+    # Exits with code 2 on a wrong command line, before any work.
+    arguments = parser.parse_args(argv)
+    if arguments.command != "ledger":
+        check_arguments(parser, arguments)
+
+    try:
+        COMMANDS[arguments.command](arguments)
+    except EXPECTED_ERRORS as error:
+        # The full traceback only for a developer who asked for DEBUG logs.
+        logger.debug("%s failed", arguments.command, exc_info=True)
+        print(f"error: {describe_error(error)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

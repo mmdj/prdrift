@@ -1,9 +1,12 @@
 from prdrift.domain.grounding import (
     collapse_whitespace,
+    find_status_problems,
     find_ungrounded_ids,
     is_quote_in_source,
+    remove_deleted_lines,
+    remove_diff_markers,
 )
-from prdrift.domain.models import Requirement
+from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 
 PRD_EXCERPT = """## Requirements
 - Orders with a total of 100 or more get a 10% discount.
@@ -60,3 +63,116 @@ def test_find_ungrounded_ids_returns_only_the_invented_quote():
     )
     requirements = [grounded_requirement, invented_requirement]
     assert find_ungrounded_ids(requirements, PRD_EXCERPT) == ["REQ-002"]
+
+
+DIFF = """diff --git a/shop/discount.py b/shop/discount.py
+@@ -1,3 +1,4 @@
+ def discount(total):
+-    rate = 0.05
++    if total >= 100:
++        rate = 0.10
+"""
+
+
+def make_requirement(req_id: str) -> Requirement:
+    return Requirement(req_id=req_id, text="Some rule.", quote="x", category="functional")
+
+
+def make_check_result(*statuses: RequirementStatus) -> CheckResult:
+    return CheckResult(statuses=list(statuses), undocumented_behaviour=[])
+
+
+def test_remove_diff_markers_strips_plus_minus_and_space():
+    assert remove_diff_markers("+a\n-b\n c\n@@ d") == "a\nb\nc\n@@ d"
+
+
+def test_grounded_statuses_have_no_problems():
+    check_result = make_check_result(
+        # The quote spans two diff lines; it is found only after the "+" markers are removed.
+        RequirementStatus(
+            req_id="REQ-001",
+            status="DONE",
+            reason="ok",
+            diff_quote="if total >= 100:\n        rate = 0.10",
+        ),
+        RequirementStatus(req_id="REQ-002", status="MISSING", reason="no cap"),
+    )
+    requirements = [make_requirement("REQ-001"), make_requirement("REQ-002")]
+    assert find_status_problems(requirements, check_result, DIFF) == {}
+
+
+def test_requirement_without_status_is_a_problem():
+    check_result = make_check_result(
+        RequirementStatus(req_id="REQ-001", status="NOT_IN_THIS_PR", reason="not touched")
+    )
+    requirements = [make_requirement("REQ-001"), make_requirement("REQ-002")]
+    assert find_status_problems(requirements, check_result, DIFF) == {
+        "REQ-002": "no status from the model"
+    }
+
+
+def test_duplicate_status_is_a_problem():
+    status = RequirementStatus(req_id="REQ-001", status="MISSING", reason="no cap")
+    check_result = make_check_result(status, status)
+    assert find_status_problems([make_requirement("REQ-001")], check_result, DIFF) == {
+        "REQ-001": "more than one status for this requirement"
+    }
+
+
+def test_status_for_unknown_requirement_is_a_problem():
+    check_result = make_check_result(
+        RequirementStatus(req_id="REQ-001", status="MISSING", reason="no cap"),
+        RequirementStatus(req_id="REQ-009", status="MISSING", reason="invented"),
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, DIFF) == {
+        "REQ-009": "status for a requirement that does not exist"
+    }
+
+
+def test_done_without_quote_is_a_problem():
+    check_result = make_check_result(
+        RequirementStatus(req_id="REQ-001", status="DONE", reason="looks done")
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, DIFF) == {
+        "REQ-001": "DONE without a diff_quote"
+    }
+
+
+def test_contradicted_with_invented_quote_is_a_problem():
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001", status="CONTRADICTED", reason="wrong rate", diff_quote="rate = 0.15"
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, DIFF) == {
+        "REQ-001": "CONTRADICTED quote not found in the diff"
+    }
+
+
+def test_remove_deleted_lines_keeps_added_and_unchanged_lines():
+    assert remove_deleted_lines("--- a/f.py\n-old\n+new\n same") == "+new\n same"
+
+
+def test_done_quoting_a_deleted_line_is_a_problem():
+    # "rate = 0.05" is only in a "-" line: that code is gone after the PR.
+    diff = " def discount(total):\n-    rate = 0.05\n+    rate = 0.10\n"
+    check_result = make_check_result(
+        RequirementStatus(req_id="REQ-001", status="DONE", reason="ok", diff_quote="rate = 0.05")
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {
+        "REQ-001": "DONE quote not found in the code after the change"
+    }
+
+
+def test_contradicted_may_quote_a_deleted_line():
+    # Deleting the cap is the contradiction, so the deleted line is the right proof.
+    diff = "-    discount = min(discount, 50)\n+    discount = discount\n"
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="CONTRADICTED",
+            reason="cap removed",
+            diff_quote="discount = min(discount, 50)",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {}

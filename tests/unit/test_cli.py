@@ -1,0 +1,256 @@
+import json
+
+import pytest
+
+from prdrift import config
+from prdrift.application import accounting
+from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, append_ledger_entry
+from prdrift.application.llm_client import LLMResponseError
+from prdrift.domain.models import CodeChange
+from prdrift.entrypoints import cli
+from tests.fakes import FakeLLMClient
+
+PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
+DIFF_TEXT = "+    if total >= 100:\n+        rate = 0.10\n"
+
+EXTRACTION_ANSWER = json.dumps(
+    {
+        "requirements": [
+            {
+                "req_id": "REQ-001",
+                "text": "Orders of 100 or more get 10% off.",
+                "quote": "Orders of 100 or more get a 10% discount.",
+                "category": "functional",
+            }
+        ]
+    }
+)
+CHECK_ANSWER = json.dumps(
+    {
+        "statuses": [
+            {
+                "req_id": "REQ-001",
+                "status": "DONE",
+                "reason": "The rate is 10% from 100.",
+                "diff_quote": "rate = 0.10",
+            }
+        ],
+        "undocumented_behaviour": [],
+    }
+)
+
+
+class ScriptedLLMClient(FakeLLMClient):
+    """A fake that gives the next answer from a list on every call: extraction, then check."""
+
+    def __init__(self, answer_texts: list[str]) -> None:
+        super().__init__(answer_texts[0])
+        self.answer_texts = answer_texts
+
+    def ask_for_json(self, prompt, json_schema):
+        self.answer_text = self.answer_texts[self.call_count]
+        return super().ask_for_json(prompt, json_schema)
+
+
+@pytest.fixture
+def data_dir():
+    """The temporary data folder that tests/conftest.py set for this test."""
+    return config.DATA_DIR
+
+
+def use_fake_client(monkeypatch, fake_client):
+    # cli.py did "from ... import make_llm_client", so the name to replace lives in cli.
+    monkeypatch.setattr(cli, "make_llm_client", lambda provider, model=None: fake_client)
+
+
+def write_inputs(tmp_path):
+    prd_path = tmp_path / "prd.md"
+    prd_path.write_text(PRD_TEXT, encoding="utf-8")
+    diff_path = tmp_path / "change.diff"
+    diff_path.write_text(DIFF_TEXT, encoding="utf-8")
+    return prd_path, diff_path
+
+
+def test_check_with_diff_file_prints_statuses_and_exits_0(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, CHECK_ANSWER]))
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "requirements: new" in output
+    assert "REQ-001 | DONE | The rate is 10% from 100. | rate = 0.10" in output
+    assert "Undocumented behaviour:\n  none" in output
+    # The fake is a free provider ("ollama") without token counts.
+    assert "0 in / 0 out tokens" in output
+    assert "cost n/a (free provider)" in output
+
+
+def test_repo_without_head_is_a_usage_error(tmp_path, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["check", str(prd_path), "--repo", str(tmp_path), "--base", "main"])
+
+    assert exit_info.value.code == 2
+    assert "--repo needs both --base and --head" in capsys.readouterr().err
+
+
+def test_llm_response_error_exits_1_with_one_line_on_stderr(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    error = LLMResponseError("answer cut at the token limit")
+    use_fake_client(monkeypatch, FakeLLMClient("", error=error))
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "error: LLMResponseError: answer cut at the token limit" in captured.err
+    assert captured.out == ""
+
+
+def test_second_check_reuses_the_requirements(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, CHECK_ANSWER]))
+    cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+    capsys.readouterr()
+
+    # Only the check answer: the stored requirements need no new extraction call.
+    use_fake_client(monkeypatch, ScriptedLLMClient([CHECK_ANSWER]))
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    assert exit_code == 0
+    assert "requirements: reused" in capsys.readouterr().out
+
+
+def test_check_with_repo_reads_the_diff_from_git(tmp_path, monkeypatch, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, CHECK_ANSWER]))
+    git_calls = []
+
+    def fake_get_code_change(repo_path, base_ref, head_ref):
+        git_calls.append((repo_path, base_ref, head_ref))
+        return CodeChange(
+            base_ref=base_ref,
+            head_ref=head_ref,
+            merge_base_sha="a" * 40,
+            head_sha="b" * 40,
+            changed_files=("shop/discount.py",),
+            diff=DIFF_TEXT,
+        )
+
+    monkeypatch.setattr(cli, "get_code_change", fake_get_code_change)
+    arguments = ["check", str(prd_path), "--repo", str(tmp_path), "--base", "main"]
+
+    exit_code = cli.main([*arguments, "--head", "feature"])
+
+    assert exit_code == 0
+    assert git_calls == [(tmp_path, "main", "feature")]
+    assert "REQ-001 | DONE" in capsys.readouterr().out
+
+
+def test_diff_file_in_another_encoding_is_still_read(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    # Byte 0xE9 is "e" with an accent in cp1252, and it is not valid UTF-8.
+    diff_path.write_bytes(DIFF_TEXT.encode("utf-8") + b"+# caf\xe9\n")
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, CHECK_ANSWER]))
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    assert exit_code == 0
+    assert "REQ-001 | DONE" in capsys.readouterr().out
+
+
+def test_answer_that_breaks_the_schema_exits_1(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    broken_answer = '{"statuses": "all done", "undocumented_behaviour": []}'
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, broken_answer]))
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    assert exit_code == 1
+    assert "error: the model's answer does not match CheckResult" in capsys.readouterr().err
+
+
+def test_lost_ledger_line_does_not_fail_the_check(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, CHECK_ANSWER]))
+    write_ledger_line = accounting.append_ledger_entry
+
+    def fail_for_the_check_call(entry, ledger_path=None):
+        if entry.prompt_name == "check_pr":
+            raise OSError("disk full")
+        write_ledger_line(entry, ledger_path)
+
+    monkeypatch.setattr(accounting, "append_ledger_entry", fail_for_the_check_call)
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "REQ-001 | DONE" in output
+    assert "cost unknown (ledger line lost, see the error log)" in output
+
+
+def test_ingest_prints_requirements_and_what_was_reused(tmp_path, monkeypatch, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+
+    exit_code = cli.main(["ingest", str(prd_path)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert exit_code == 0
+    assert lines[0].startswith("REQ-001 | functional | - | ")
+    assert lines[0].endswith(" | Orders of 100 or more get 10% off.")
+    assert lines[1] == "snapshot: new | requirements: new | ungrounded: none"
+
+
+def make_ledger_entry(provider, model, input_tokens, cost_usd, duration_ms, is_ok=True):
+    return LedgerEntry(
+        timestamp="2026-10-19T10:00:00+00:00",
+        run_id="run-1",
+        tenant_id="local",
+        provider=provider,
+        model=model,
+        model_version=None,
+        prompt_name="check_pr",
+        prompt_version="v1",
+        input_hash="hash",
+        input_tokens=input_tokens,
+        output_tokens=100,
+        cache_read_input_tokens=None,
+        cache_write_input_tokens=None,
+        duration_ms=duration_ms,
+        cost_usd=cost_usd,
+        stop_reason="stop",
+        ok=is_ok,
+        error_type=None if is_ok else "ValidationError",
+    )
+
+
+def test_ledger_prints_totals_per_provider_and_model(data_dir, capsys):
+    ledger_path = data_dir / LEDGER_FILE_NAME
+    entries = [
+        make_ledger_entry("anthropic", "claude-opus-5-5", 800, 0.01, 2000),
+        make_ledger_entry("anthropic", "claude-opus-5-5", 900, 0.02, 4000),
+        make_ledger_entry("anthropic", "claude-opus-5-5", 700, 0.005, 9000, is_ok=False),
+        make_ledger_entry("groq", "openai/gpt-oss-20b", 850, None, 1000),
+    ]
+    for entry in entries:
+        append_ledger_entry(entry, ledger_path)
+
+    exit_code = cli.main(["ledger"])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert exit_code == 0
+    assert lines == [
+        (
+            "anthropic | claude-opus-5-5 | 3 calls, 1 failed | 2400 in / 300 out tokens"
+            " | cost $0.0350 | median 4.0 s"
+        ),
+        (
+            "groq | openai/gpt-oss-20b | 1 calls, 0 failed | 850 in / 100 out tokens"
+            " | cost n/a (free provider) | median 1.0 s"
+        ),
+    ]

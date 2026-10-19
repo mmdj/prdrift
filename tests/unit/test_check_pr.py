@@ -18,14 +18,16 @@ def test_requirements_are_one_line_each_with_ambiguity_reason():
     )
     prompt_text = format_requirements_for_prompt([clear_requirement, ambiguous_requirement])
     assert prompt_text == (
-        "REQ-001: Orders from 100 get 10% off.\n"
+        'REQ-001: Orders from 100 get 10% off. | quote: "x"\n'
         "REQ-002 (ambiguous: 50 money or 50 percent?): The discount is never more than 50."
+        ' | quote: "x"'
     )
 
 
 def test_check_pr_validates_the_answer_and_sends_the_diff(tmp_path):
     answer_text = (
-        '{"statuses": [{"req_id": "REQ-001", "status": "DONE", "reason": "rate is 10%"}],'
+        '{"statuses": [{"req_id": "REQ-001", "status": "DONE", "reason": "rate is 10%",'
+        ' "diff_quote": "rate = 0.10"}],'
         ' "undocumented_behaviour": []}'
     )
     fake_client = FakeLLMClient(answer_text)
@@ -44,3 +46,62 @@ def test_check_pr_validates_the_answer_and_sends_the_diff(tmp_path):
     assert "+    rate = 0.10" in fake_client.prompts[0]
     [entry] = read_ledger(ledger_path)
     assert (entry.run_id, entry.prompt_name) == ("pr-7", "check_pr")
+
+
+def test_check_pr_turns_an_ungrounded_done_into_needs_decision(tmp_path):
+    # The model says DONE and quotes code that is not in the diff.
+    answer_text = (
+        '{"statuses": [{"req_id": "REQ-001", "status": "DONE", "reason": "rate is 10%",'
+        ' "diff_quote": "rate = 0.15"}], "undocumented_behaviour": []}'
+    )
+    requirement = Requirement(
+        req_id="REQ-001", text="Orders from 100 get 10% off.", quote="x", category="functional"
+    )
+
+    check_result = check_pr(
+        [requirement],
+        "+    rate = 0.10",
+        FakeLLMClient(answer_text),
+        ledger_path=tmp_path / "ledger.jsonl",
+    )
+
+    [requirement_status] = check_result.statuses
+    assert requirement_status.status == "NEEDS_DECISION"
+    assert requirement_status.reason == "gate: DONE quote not found in the code after the change"
+    assert requirement_status.diff_quote is None
+
+
+def test_multiline_quote_stays_on_one_prompt_line():
+    requirement = Requirement(
+        req_id="REQ-001",
+        text="Orders from 100 get 10% off.",
+        quote="Orders from 100\n  get 10% off.",
+        category="functional",
+    )
+    assert format_requirements_for_prompt([requirement]) == (
+        'REQ-001: Orders from 100 get 10% off. | quote: "Orders from 100 get 10% off."'
+    )
+
+
+def test_check_pr_drops_unknown_ids_and_adds_skipped_requirements(tmp_path):
+    # The model skipped REQ-002 and invented REQ-009.
+    answer_text = (
+        '{"statuses": ['
+        '{"req_id": "REQ-001", "status": "MISSING", "reason": "no rate"},'
+        '{"req_id": "REQ-009", "status": "MISSING", "reason": "invented"}'
+        '], "undocumented_behaviour": []}'
+    )
+    requirements = [
+        Requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional"),
+        Requirement(req_id="REQ-002", text="Cap at 50.", quote="x", category="limit"),
+    ]
+
+    check_result = check_pr(
+        requirements, "+pass", FakeLLMClient(answer_text), ledger_path=tmp_path / "ledger.jsonl"
+    )
+
+    statuses = [(status.req_id, status.status, status.reason) for status in check_result.statuses]
+    assert statuses == [
+        ("REQ-001", "MISSING", "no rate"),
+        ("REQ-002", "NEEDS_DECISION", "gate: no status from the model"),
+    ]

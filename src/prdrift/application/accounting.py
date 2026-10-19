@@ -6,6 +6,7 @@ money, success. It never stores the prompt or the answer text: they may contain 
 """
 
 import logging
+import statistics
 import time
 import uuid
 from datetime import UTC, datetime
@@ -159,3 +160,35 @@ def read_ledger(ledger_path: Path | None = None) -> list[LedgerEntry]:
         return []
     lines = ledger_path.read_text(encoding="utf-8").splitlines()
     return [LedgerEntry.model_validate_json(line) for line in lines if line.strip()]
+
+
+class LedgerTotals(BaseModel):
+    """Sums over a group of ledger entries: the calls of one run, or of one provider and model."""
+
+    call_count: int
+    failed_call_count: int
+    # Calls without token counts add 0.
+    input_tokens: int
+    output_tokens: int
+    # Sum over the priced calls; None when no call in the group has a price (a free provider).
+    cost_usd: float | None
+    total_duration_ms: int
+    median_duration_ms: float
+
+
+def sum_ledger_entries(entries: list[LedgerEntry]) -> LedgerTotals:
+    """Add up calls, tokens, money and time of the entries; the list must not be empty."""
+    if not entries:
+        raise ValueError("No ledger entries to sum")
+    costs = [entry.cost_usd for entry in entries if entry.cost_usd is not None]
+    durations = [entry.duration_ms for entry in entries]
+    return LedgerTotals(
+        call_count=len(entries),
+        failed_call_count=sum(1 for entry in entries if not entry.ok),
+        input_tokens=sum(entry.input_tokens or 0 for entry in entries),
+        output_tokens=sum(entry.output_tokens or 0 for entry in entries),
+        cost_usd=sum(costs) if costs else None,
+        total_duration_ms=sum(durations),
+        # Median, not mean: one slow "cold start" call would pull the mean far up.
+        median_duration_ms=statistics.median(durations),
+    )

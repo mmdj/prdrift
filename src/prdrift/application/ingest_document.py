@@ -1,10 +1,9 @@
 """Flow A, v0: turn a document into a snapshot and requirements, each made only once per version.
 
-Usage: uv run python -m prdrift.application.ingest_document cases/prd_discount.docx
+Usage: prdrift ingest cases/prd_discount.docx
 """
 
 import logging
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -110,49 +109,3 @@ def ingest_document(
         reused_requirements=reused_requirements,
         ungrounded_ids=ungrounded_ids,
     )
-
-
-def describe_step(is_reused: bool) -> str:
-    """Return "reused" or "new" for the summary line."""
-    return "reused" if is_reused else "new"
-
-
-def main() -> None:
-    """Command-line entry: ingest one document, print its requirements and the reuse summary."""
-    if len(sys.argv) != 2:
-        print(
-            "Usage: python -m prdrift.application.ingest_document <prd.docx|prd.md>",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-    config.configure_logging()
-    path = Path(sys.argv[1])
-    if not path.is_file():
-        sys.exit(f"File not found: {path}")
-
-    # Imported here, not at the top: the application layer must not depend on adapters.
-    # main() is an entry point; it moves to entrypoints/cli.py on day 6.
-    from prdrift.adapters.llm.factory import make_llm_client
-
-    llm_client = make_llm_client(config.LLM_PROVIDER)
-
-    # Requirements may contain Cyrillic or Hebrew; the Windows console code page has neither.
-    sys.stdout.reconfigure(encoding="utf-8")
-    # No "except ValueError" here: pydantic's ValidationError is a ValueError too, and a bad model
-    # answer must show its full traceback, not a one-line message.
-    result = ingest_document(path, llm_client)
-
-    for requirement in result.requirements:
-        anchor_id = requirement.anchor_id or "-"
-        print(f"{requirement.req_id} | {requirement.category} | {anchor_id} | {requirement.text}")
-
-    ungrounded = ", ".join(result.ungrounded_ids) or "none"
-    print(
-        f"snapshot: {describe_step(result.reused_snapshot)}"
-        f" | requirements: {describe_step(result.reused_requirements)}"
-        f" | ungrounded: {ungrounded}"
-    )
-
-
-if __name__ == "__main__":
-    main()
