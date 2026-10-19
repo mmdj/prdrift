@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.6.1 -->
+<!-- doc-sync: canonical=EN version=2.6.2 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.6.1 |
+| **Version** | 2.6.2 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-09-30 |
+| **Last updated** | 2026-10-19 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -372,6 +372,7 @@ buffer — the gate never moves.
 | OQ-9 | How does the product know which requirements belong to this PR (so `MISSING` is not noise)? | week 6 | Every PR: contradictions and undocumented behaviour only; untouched → `NOT_IN_THIS_PR`. `MISSING` only for requirements explicitly linked to the PR's task (tracker subtask ↔ `REQ-ID`) and in a separate **feature-completion check** the PM runs before release |
 | OQ-10 | Second Git host (Bitbucket, GitLab) and a CI mode for self-hosted Git behind a firewall (a step in the client's CI sends the diff to our API and receives the report) | Later (after M8); revisit in the OQ-4 discovery (weeks 12–16) if buyers ask | GitHub only. A new host = new `DiffSource` + `Publisher` adapters and a webhook verifier; `domain/` and `application/` unchanged (AP-3). Note: on Bitbucket + Jira, Atlassian Rovo Dev already checks acceptance criteria by default |
 | OQ-11 | Code text in our database: the `code_chunks` table (ARCHITECTURE §7) keeps full text of client code for hybrid search, which conflicts with ADR-0003 §4 (raw input is not persisted). Options: chunks only for the duration of one run; chunks with a TTL; vectors only, no text (loses keyword search) | week 8 (start of M3 retrieval) | Nothing built yet; until decided, code chunks live only in memory for one run |
+| OQ-12 | Which Atlassian piece first: the Confluence source (F-39, now Later) or the Jira tracker (F-35, week 23)? In Jira companies the PRD usually lives in Confluence, so Jira without Confluence may link to a document we cannot read | weeks 12–16 discovery (OQ-4) | Plan unchanged: Asana (wk 13), Google Docs (wk 16), Jira (wk 23); Confluence Later. If discovery buyers keep PRDs in Confluence, Confluence replaces or precedes Jira in M7. Either is one adapter behind the `SourceDocumentStore` or `Tracker` port; `domain/` and `application/` unchanged (AP-12) |
 
 ---
 
@@ -432,3 +433,4 @@ buffer — the gate never moves.
 | 2.5.3 | 2026-09-29 | F-03: requirement categories v1 listed with rationale and a review rule at the week 10–11 evals |
 | 2.6.0 | 2026-09-30 | New F-46: diagrams (UML) in the source PRD become figure transcripts (Mermaid + facts) stored alongside the snapshot; text diagrams at M3, draw.io / SVG and vision transcription at M6 (week-19 buffer); chunking rule for figures; R-16; glossary. ADR-0011 |
 | 2.6.1 | 2026-10-01 | ADR-0006 amended: Ollama System One (local Jev-style endpoint, Ollama 0.35; Nimble 9B, Tev1 4B / 0.8B) added as a third decision-model candidate in OQ-7, F-44 and M6 survey tools; week-18 criteria: CPU latency per model size, Hebrew quality |
+| 2.6.2 | 2026-10-19 | OQ-12 added: Confluence source vs Jira tracker — which first; decide in the weeks 12–16 discovery; plan unchanged until then |

@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.5.2 · **Date:** 2026-10-14 · **Status:** accepted (target architecture)
+**Version:** 2.5.3 · **Date:** 2026-10-19 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -336,7 +336,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown; `domain/grounding.py` (quote check) |
 | 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
 | 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
-| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger |
+| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4) |
 | 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
 | 10–11 | M3 | `evals/` (two levels, Hebrew, injection), `tests/`, CI, import-linter |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
