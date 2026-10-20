@@ -5,7 +5,9 @@ Run from the repo root:
     uv run python experiments/eval_extraction.py --provider ollama --prompt-version v2 --repeats 3
 
 Prints one table row per repeat and writes the same rows as JSON to experiments/results/.
-The requirements cache is never read: every repeat is a real LLM call.
+The requirements cache is never read: every repeat is a real LLM call. Every repeat has its own run
+id; its tokens and time come from the ledger lines of that run id, as in experiments/baseline.py,
+so eval reports and the ledger count in one way.
 
 Matching is one to one: an expected phrase is matched by at most one requirement, and a requirement
 counts for at most one phrase. So duplicates lower precision, and one huge quote cannot match
@@ -16,7 +18,6 @@ wins), not the best possible pairing; with 7 short phrases the difference is rar
 import argparse
 import json
 import statistics
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,8 +26,14 @@ from pydantic import ValidationError
 
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    new_run_id,
+    read_ledger,
+    sum_ledger_entries,
+)
 from prdrift.application.extract_requirements import extract_requirements
-from prdrift.application.llm_client import LLMAnswer, LLMClient, LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement
 
@@ -43,22 +50,6 @@ EXPECTED_KEY_PHRASES = [
     "checkout should feel fast",
     "only to customers in Israel and Cyprus",
 ]
-
-
-class RecordingClient:
-    """Wraps an LLMClient and keeps every answer, so the eval can report tokens per run."""
-
-    def __init__(self, llm_client: LLMClient) -> None:
-        self.llm_client = llm_client
-        self.provider = llm_client.provider
-        self.model = llm_client.model
-        self.answers: list[LLMAnswer] = []
-
-    def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
-        """Pass the call to the wrapped client and remember its answer."""
-        answer = self.llm_client.ask_for_json(prompt, json_schema)
-        self.answers.append(answer)
-        return answer
 
 
 def phrase_in_quote(phrase: str, requirement: Requirement) -> bool:
@@ -91,12 +82,14 @@ def run_once(
     llm_client: LLMClient, prompt_version: str, prd_markdown: str, run_number: int
 ) -> dict[str, Any]:
     """Extract once and score the result; a rejected answer becomes a row with an error."""
-    recorder = RecordingClient(llm_client)
-    start_time = time.perf_counter()
+    run_id = new_run_id()
+    ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
     requirements: list[Requirement] = []
     error_text = None
     try:
-        requirements = extract_requirements(prd_markdown, recorder, prompt_version)
+        requirements = extract_requirements(
+            prd_markdown, llm_client, prompt_version, run_id=run_id, ledger_path=ledger_path
+        )
     except (ValidationError, LLMResponseError, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server are setup errors, not results: stop the eval.
         if isinstance(error, LLMProviderError) and not error.is_temporary:
@@ -104,11 +97,12 @@ def run_once(
         # A broken answer or a temporary provider failure (429, 5xx) is a result too:
         # record it and let the other repeats run.
         error_text = str(error).splitlines()[0]
-    elapsed_seconds = time.perf_counter() - start_time
+    run_entries = [entry for entry in read_ledger(ledger_path) if entry.run_id == run_id]
+    # No entries only when the ledger write failed (accounting.py logged the lost line).
+    totals = sum_ledger_entries(run_entries) if run_entries else None
 
     matches = match_phrases(requirements)
     matched_positions = set(matches.values())
-    last_answer = recorder.answers[-1] if recorder.answers else None
     return {
         "run": run_number,
         "error": error_text,
@@ -118,9 +112,9 @@ def run_once(
         # Guard against division by zero when the model returns nothing.
         "precision": len(matches) / len(requirements) if requirements else 0.0,
         "ungrounded_ids": find_ungrounded_ids(requirements, prd_markdown),
-        "seconds": round(elapsed_seconds, 2),
-        "input_tokens": last_answer.input_tokens if last_answer else None,
-        "output_tokens": last_answer.output_tokens if last_answer else None,
+        "seconds": round(totals.total_duration_ms / 1000, 2) if totals else None,
+        "input_tokens": totals.input_tokens if totals else None,
+        "output_tokens": totals.output_tokens if totals else None,
         "missed_phrases": [phrase for phrase in EXPECTED_KEY_PHRASES if phrase not in matches],
         "extra_quotes": [
             f"{requirement.req_id}: {requirement.quote}"
@@ -138,17 +132,20 @@ def print_report(rows: list[dict[str, Any]], title: str) -> None:
         if row["error"]:
             print(f"{row['run']:>3} | rejected: {row['error']}")
             continue
+        # None only when the ledger line of this run was lost.
+        seconds_text = "—" if row["seconds"] is None else f"{row['seconds']:.1f}"
         print(
             f"{row['run']:>3} | {row['found']:>5} | {row['matched']}/{len(EXPECTED_KEY_PHRASES)}    "
-            f"| {row['precision']:>9.2f} | {len(row['ungrounded_ids']):>10} | {row['seconds']:>7.1f} "
+            f"| {row['precision']:>9.2f} | {len(row['ungrounded_ids']):>10} | {seconds_text:>7} "
             f"| {row['input_tokens']} / {row['output_tokens']}"
         )
     # Rejected runs have no real recall or time, so the summary and the details skip them.
     scored_rows = [row for row in rows if not row["error"]]
-    if len(scored_rows) > 1:
+    timed_rows = [row for row in scored_rows if row["seconds"] is not None]
+    if len(timed_rows) > 1:
         # Median, not mean: one slow call (a cold model, a busy server) does not move it.
-        median_seconds = statistics.median(row["seconds"] for row in scored_rows)
-        print(f"Median time of {len(scored_rows)} scored runs: {median_seconds:.1f} s")
+        median_seconds = statistics.median(row["seconds"] for row in timed_rows)
+        print(f"Median time of {len(timed_rows)} scored runs: {median_seconds:.1f} s")
     for row in scored_rows:
         for phrase in row["missed_phrases"]:
             print(f"  run {row['run']} missed: {phrase}")

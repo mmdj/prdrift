@@ -1,16 +1,17 @@
 import httpx2
 import pytest
-from openai import AuthenticationError
+from openai import APITimeoutError, AuthenticationError, BadRequestError, RateLimitError
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 
 from prdrift.adapters.llm.openai_compat import (
+    SDK_MAX_RETRIES,
     OpenAICompatibleClient,
     can_use_strict_mode,
     make_schema_name,
 )
-from prdrift.application.llm_client import LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
 from prdrift.domain.models import ExtractionResult
 
 STRICT_READY_SCHEMA = {
@@ -132,3 +133,64 @@ def test_schema_title_with_a_space_becomes_an_allowed_name(monkeypatch):
 
 def test_schema_name_is_cut_to_64_characters():
     assert make_schema_name("A" * 100) == "A" * 64
+
+
+def test_rate_limit_error_keeps_the_retry_after_seconds(monkeypatch):
+    client = make_client()
+    request = httpx2.Request("POST", "http://localhost:11434/v1/chat/completions")
+    response = httpx2.Response(429, request=request, headers={"retry-after": "7"})
+
+    def fake_create(**sent_request):
+        raise RateLimitError("rate limit reached", response=response, body=None)
+
+    monkeypatch.setattr(client.sdk_client.chat.completions, "create", fake_create)
+
+    with pytest.raises(LLMProviderError) as error_info:
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+    assert error_info.value.is_temporary
+    assert error_info.value.retry_after_seconds == 7.0
+
+
+def test_client_gets_the_timeout_and_one_retry():
+    client = OpenAICompatibleClient(
+        "groq", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1", "key", timeout_seconds=7
+    )
+
+    assert client.sdk_client.timeout.read == 7
+    # The connect limit is never longer than the whole limit.
+    assert client.sdk_client.timeout.connect == 7
+    assert client.sdk_client.max_retries == SDK_MAX_RETRIES == 1
+
+
+def test_timeout_becomes_temporary_timeout_error(monkeypatch):
+    client = make_client()
+    request = httpx2.Request("POST", "http://localhost:11434/v1/chat/completions")
+
+    def fake_create(**sent_request):
+        raise APITimeoutError(request=request)
+
+    monkeypatch.setattr(client.sdk_client.chat.completions, "create", fake_create)
+
+    with pytest.raises(LLMTimeoutError, match="ollama-openai/gemma4:cloud did not answer") as (
+        error_info
+    ):
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+    assert error_info.value.is_temporary
+    assert error_info.value.status_code is None
+
+
+def test_groq_schema_failure_is_a_bad_answer_not_a_setup_error(monkeypatch):
+    client = make_client()
+    request = httpx2.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    body = {"message": "Failed to validate JSON.", "code": "json_validate_failed"}
+
+    def fake_create(**sent_request):
+        raise BadRequestError(
+            "Failed to validate JSON.", response=httpx2.Response(400, request=request), body=body
+        )
+
+    monkeypatch.setattr(client.sdk_client.chat.completions, "create", fake_create)
+
+    # LLMResponseError, not LLMProviderError(400): the baseline records it and goes on.
+    with pytest.raises(LLMResponseError, match="did not match the JSON schema"):
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)

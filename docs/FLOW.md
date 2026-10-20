@@ -13,7 +13,9 @@ ledger`) is the only entry point; `check` reads stored requirements (Flow A) and
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
 `data/ledger.jsonl` (see "Accounting"); four providers (`ollama`, `ollama-openai`, `groq`,
-`anthropic`), chosen by `--provider` or `PRDRIFT_LLM_PROVIDER` (see "LLM clients"). Debug mains left:
+`anthropic`), chosen by `--provider` or `PRDRIFT_LLM_PROVIDER` (see "LLM clients"); every request
+waits at most `PRDRIFT_LLM_TIMEOUT_SECONDS` (default 300 s; opening the connection at most 10 s), then fails with `LLMTimeoutError`
+(exit 1 with a "try again later" hint; the baseline records it and goes on). Debug mains left:
 `docx_reader.py` and `local_git.py`.
 
 ## Entry point — `prdrift` (`entrypoints/cli.py`)
@@ -37,6 +39,8 @@ flowchart TD
     e_sum --> e_ok
     e_check -->|"GitCommandError, LLMResponseError, LLMProviderError,<br/>ValidationError, ValueError"| e_fail(["exit 1, one line on stderr;<br/>traceback only in DEBUG logs"])
     e_ingest -->|"same errors"| e_fail
+    e_check -->|"LLMTimeoutError"| e_timeout(["exit 1: provider/model did not answer in N s;<br/>try again later or use --provider: ready providers<br/>(key set) with another model, factory.list_ready_providers()"])
+    e_ingest -->|"LLMTimeoutError"| e_timeout
 ```
 
 ## Flow A — ingest a document (`ingest_document.py`)
@@ -129,7 +133,7 @@ flowchart TD
     g_price -->|"paid model without a price"| g_noprice(["ValueError before any call"])
     g_price --> g_call["LLMClient.ask_for_json()<br/>see LLM clients"]
     g_call --> g_validate["response_model.model_validate_json()<br/>domain/models.py"]
-    g_call -->|"LLMProviderError, LLMResponseError"| g_line
+    g_call -->|"LLMProviderError (incl. LLMTimeoutError), LLMResponseError"| g_line
     g_validate -->|"ValidationError"| g_line
     g_validate -->|"valid"| g_line["application/accounting.py LedgerEntry<br/>tokens, cache tokens, ms, cost_usd, ok, error_type,<br/>model_version, input_hash, tenant_id, stop_reason"]
     g_line --> g_cost["domain/cost.py<br/>compute_cost_usd(): None for free providers"]
@@ -151,7 +155,10 @@ shape only (`typing.Protocol`).
 flowchart TD
     l_env(["PRDRIFT_LLM_PROVIDER, default ollama<br/>config.py reads it, the factory checks it"])
     l_env --> l_factory["adapters/llm/factory.py<br/>make_llm_client(provider, model)<br/>DEFAULT_MODELS = the provider list"]
-    l_factory -->|"unknown provider or no API key"| l_err(["ValueError before any call"])
+    l_timeout_env(["PRDRIFT_LLM_TIMEOUT_SECONDS, default 300<br/>config.read_llm_timeout_seconds() checks it;<br/>connect limit LLM_CONNECT_TIMEOUT_SECONDS = 10"])
+    l_timeout_env -->|"one timeout for every client"| l_factory
+    l_factory -.->|"list_ready_providers(): no key needed or key set"| l_ready(["cli.py timeout hint"])
+    l_factory -->|"unknown provider, no API key, bad timeout"| l_err(["ValueError before any call"])
     l_factory -->|"ollama"| l_native["adapters/llm/ollama_client.py<br/>OllamaClient: format=schema, num_ctx"]
     l_factory -->|"ollama-openai, groq"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format"]
     l_factory -->|"anthropic, ANTHROPIC_API_KEY"| l_claude["adapters/llm/anthropic_client.py<br/>AnthropicClient: output_config json_schema,<br/>schema via anthropic.transform_schema()"]
@@ -161,11 +168,14 @@ flowchart TD
     l_native --> l_fence["adapters/llm/json_text.py<br/>strip_code_fence()"]
     l_compat --> l_fence
     l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError with the answer:<br/>cut off, trimmed prompt or refusal"])
-    l_compat -->|"finish reason length"| l_cut
+    l_compat -->|"finish reason length;<br/>Groq 400 json_validate_failed"| l_cut
     l_claude -->|"max_tokens, context window, refusal"| l_cut
-    l_native -->|"SDK error, server down"| l_provider(["LLMProviderError: status_code,<br/>is_temporary for 429 and 5xx"])
-    l_compat -->|"SDK error after its 2 retries"| l_provider
-    l_claude -->|"SDK error after its 2 retries"| l_provider
+    l_native -->|"SDK error, server down"| l_provider(["LLMProviderError: status_code,<br/>is_temporary for 429 and 5xx,<br/>retry_after_seconds from the header"])
+    l_compat -->|"SDK error after its 1 retry"| l_provider
+    l_claude -->|"SDK error after its 1 retry"| l_provider
+    l_native -->|"httpx connect or read timeout, no retry"| l_slow(["LLMTimeoutError (an LLMProviderError):<br/>always temporary, waited_seconds,<br/>'try again later or pick another provider'"])
+    l_compat -->|"APITimeoutError: at most about 2 x timeout"| l_slow
+    l_claude -->|"APITimeoutError: at most about 2 x timeout"| l_slow
     l_fence --> l_answer(["application/llm_client.py LLMAnswer:<br/>text, tokens, duration_ms, stop_reason"])
     l_claude -->|"text block, not the thinking block"| l_answer
     l_answer --> l_log(["adapters/llm/call_log.py log_llm_call():<br/>one DEBUG line per call, before the stop checks"])
@@ -181,6 +191,12 @@ flowchart LR
     x_v1 --> x_check["check_pr()"]
     x_v1 -.->|"truth copied from"| x_cases1["cases/criteria.md, case1–3.diff,<br/>expected.md"]
     x_ev["experiments/eval_extraction.py<br/>--provider --model --prompt-version --repeats"] --> x_extract
+    x_ev -->|"tokens and time of each run_id"| x_ledger(["data/ledger.jsonl<br/>read_ledger() + sum_ledger_entries()"])
+    x_base["experiments/baseline.py<br/>--providers --repeats; 20 checks on case1–5"] --> x_check
+    x_base -.->|"approved requirements"| x_approved["cases/criteria_requirements.json"]
+    x_base -.->|"truth copied from"| x_cases3["cases/expected.md, case1–5.diff"]
+    x_base -->|"one run_id per check; on 429 waits retry-after once (at most 60 s);<br/>timeout or 5xx recorded as an error, run goes on"| x_ledger
+    x_base --> x_table(["Markdown table per provider: score, self-consistency,<br/>median tokens, $, median / p95 s, errors, gate changes"])
     x_ev --> x_results(["experiments/results/eval_*.json, git-ignored"])
     x_ev --> x_ground["find_ungrounded_ids()"]
     x_ev -.->|"truth copied from"| x_cases2["cases/prd_discount.md,<br/>prd_discount_expected.md"]
@@ -191,8 +207,8 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()` |
-| `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()` |
+| `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`; `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; `anchor_id` hidden from the model's schema |

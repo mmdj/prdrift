@@ -1,4 +1,4 @@
-"""The LLM client the application talks to: its interface, its answer and its two errors.
+"""The LLM client the application talks to: its interface, its answer and its errors.
 
 No SDK here. The application depends only on this file; adapters in prdrift.adapters.llm implement
 LLMClient for each provider. In ARCHITECTURE §4 terms this is a "port": the application's own
@@ -53,10 +53,15 @@ class LLMProviderError(Exception):
     Adapters raise it instead of their SDK's own errors, so callers never import an SDK.
     """
 
-    def __init__(self, message: str, status_code: int | None) -> None:
+    def __init__(
+        self, message: str, status_code: int | None, retry_after_seconds: float | None = None
+    ) -> None:
         super().__init__(message)
         # HTTP status from the provider; None when there was no answer at all (server unreachable).
         self.status_code = status_code
+        # How long the provider asked us to wait (its "retry-after" header, mostly with a 429);
+        # None when it did not say.
+        self.retry_after_seconds = retry_after_seconds
 
     @property
     def is_temporary(self) -> bool:
@@ -64,6 +69,52 @@ class LLMProviderError(Exception):
         if self.status_code is None:
             return False
         return self.status_code == 429 or self.status_code >= 500
+
+
+class LLMTimeoutError(LLMProviderError):
+    """The provider did not answer within our time limit (PRDRIFT_LLM_TIMEOUT_SECONDS).
+
+    A subclass, not a flag on LLMProviderError: every caller that already handles LLMProviderError
+    keeps working unchanged, and a caller that wants a better message (the CLI) can catch this one.
+    It is temporary: a slow or overloaded provider often answers again a few minutes later.
+    """
+
+    def __init__(self, provider: str, model: str, waited_seconds: float) -> None:
+        self.provider = provider
+        self.model = model
+        # Measured on our side, SDK retries included, so it can be longer than the time limit.
+        self.waited_seconds = waited_seconds
+        super().__init__(f"{self.describe_wait()} or pick another provider", status_code=None)
+
+    def describe_wait(self) -> str:
+        """Return what happened and the first advice; the one place this text is written.
+
+        The CLI adds its own ending (the providers ready to switch to), so the message itself
+        ends with a general "or pick another provider".
+        """
+        return (
+            f"{self.provider}/{self.model} did not answer in {self.waited_seconds:.0f} s; "
+            "the provider may be overloaded, try again later"
+        )
+
+    @property
+    def is_temporary(self) -> bool:
+        """Always True: trying again later, or with another provider, can help."""
+        return True
+
+
+def parse_retry_after(header_value: str | None) -> float | None:
+    """Return the seconds from a "retry-after" header, or None when it is missing or not a number.
+
+    The header may also hold a date instead of seconds; providers we use send seconds, so a date
+    is treated as "not said".
+    """
+    if header_value is None:
+        return None
+    try:
+        return float(header_value)
+    except ValueError:
+        return None
 
 
 class LLMClient(Protocol):

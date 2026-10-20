@@ -1,6 +1,11 @@
 import pytest
 
-from prdrift.application.llm_client import LLMClient, LLMProviderError
+from prdrift.application.llm_client import (
+    LLMClient,
+    LLMProviderError,
+    LLMTimeoutError,
+    parse_retry_after,
+)
 
 
 @pytest.mark.parametrize(
@@ -26,3 +31,24 @@ def test_adapter_that_names_the_port_but_skips_the_method_cannot_be_created():
 
     with pytest.raises(TypeError, match="ask_for_json"):
         BrokenClient()
+
+
+@pytest.mark.parametrize(
+    ("header_value", "seconds"),
+    [("7", 7.0), ("1.5", 1.5), (None, None), ("Wed, 21 Oct 2026 07:28:00 GMT", None)],
+)
+def test_parse_retry_after_reads_seconds_only(header_value, seconds):
+    assert parse_retry_after(header_value) == seconds
+
+
+def test_timeout_error_is_a_temporary_provider_error_with_a_clear_message():
+    error = LLMTimeoutError("ollama", "gemma4:cloud", waited_seconds=120.4)
+
+    # Callers that handle LLMProviderError (CLI, baseline) catch it without a change.
+    assert isinstance(error, LLMProviderError)
+    assert error.is_temporary
+    assert error.status_code is None
+    assert str(error) == (
+        "ollama/gemma4:cloud did not answer in 120 s; the provider may be overloaded, "
+        "try again later or pick another provider"
+    )

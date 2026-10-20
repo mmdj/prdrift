@@ -3,6 +3,7 @@
 import time
 from typing import Any
 
+import httpx
 import ollama
 
 from prdrift.adapters.llm.call_log import log_llm_call
@@ -12,7 +13,9 @@ from prdrift.application.llm_client import (
     LLMClient,
     LLMProviderError,
     LLMResponseError,
+    LLMTimeoutError,
 )
+from prdrift.config import DEFAULT_LLM_TIMEOUT_SECONDS, LLM_CONNECT_TIMEOUT_SECONDS
 
 # Context window in tokens: the prompt (with the whole PRD) and the JSON answer must fit in it
 # together. Ollama's own default is only a few thousand tokens, so we set it explicitly. 32768
@@ -35,8 +38,15 @@ class OllamaClient(LLMClient):
 
     provider = "ollama"
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS) -> None:
         self.model = model
+        # The ollama library has no retries, so one call waits at most timeout_seconds.
+        # Without a timeout it waits forever for a slow cloud model. A server that does not even
+        # accept the connection fails sooner, after LLM_CONNECT_TIMEOUT_SECONDS.
+        timeout = httpx.Timeout(
+            timeout_seconds, connect=min(LLM_CONNECT_TIMEOUT_SECONDS, timeout_seconds)
+        )
+        self.sdk_client = ollama.Client(timeout=timeout)
 
     def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         """Send the prompt as one user message; return the answer text with tokens and time."""
@@ -45,7 +55,7 @@ class OllamaClient(LLMClient):
         # format=json_schema asks the model to answer in this exact JSON shape.
         # temperature 0 makes answers as repeatable as possible (not fully: see week03 notes).
         try:
-            response = ollama.chat(
+            response = self.sdk_client.chat(
                 model=self.model,
                 messages=messages,
                 format=json_schema,
@@ -58,6 +68,10 @@ class OllamaClient(LLMClient):
         except ConnectionError as error:
             # The ollama library raises the built-in ConnectionError when the server is not running.
             raise LLMProviderError(f"{self.provider}: {error}", status_code=None) from error
+        except httpx.TimeoutException as error:
+            # The ollama library passes httpx's timeout error through unchanged.
+            waited_seconds = time.perf_counter() - start_time
+            raise LLMTimeoutError(self.provider, self.model, waited_seconds) from error
         duration_ms = round((time.perf_counter() - start_time) * 1000)
         # content can be None (empty answer); "" then fails validation with a clear error.
         answer_text = response.message.content or ""

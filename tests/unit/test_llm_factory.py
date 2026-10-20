@@ -1,11 +1,13 @@
 import pytest
 
+from prdrift import config
 from prdrift.adapters.llm.anthropic_client import AnthropicClient
 from prdrift.adapters.llm.factory import (
     ANTHROPIC_API_KEY_VARIABLE,
     DEFAULT_MODELS,
     GROQ_API_KEY_VARIABLE,
     OLLAMA_OPENAI_BASE_URL,
+    list_ready_providers,
     make_llm_client,
 )
 from prdrift.adapters.llm.ollama_client import OllamaClient
@@ -69,3 +71,37 @@ def test_anthropic_with_key_uses_the_default_model(monkeypatch):
 
 def test_default_anthropic_model_has_a_price():
     assert ("anthropic", DEFAULT_MODELS["anthropic"]) in PRICES_USD_PER_MILLION_TOKENS
+
+
+def test_every_client_gets_the_timeout_from_the_environment(monkeypatch):
+    monkeypatch.setattr(config, "LLM_TIMEOUT_SECONDS_TEXT", "30")
+    monkeypatch.setenv(GROQ_API_KEY_VARIABLE, "test-key")
+    monkeypatch.setenv(ANTHROPIC_API_KEY_VARIABLE, "test-key")
+
+    ollama_client = make_llm_client("ollama")
+    groq_client = make_llm_client("groq")
+    anthropic_client = make_llm_client("anthropic")
+
+    # The answer may take up to 30 s; opening the connection only LLM_CONNECT_TIMEOUT_SECONDS.
+    ollama_timeout = ollama_client.sdk_client._client.timeout
+    for timeout in (
+        ollama_timeout,
+        groq_client.sdk_client.timeout,
+        anthropic_client.sdk_client.timeout,
+    ):
+        assert timeout.read == 30
+        assert timeout.connect == config.LLM_CONNECT_TIMEOUT_SECONDS
+
+
+def test_bad_timeout_stops_before_any_client_is_built(monkeypatch):
+    monkeypatch.setattr(config, "LLM_TIMEOUT_SECONDS_TEXT", "two minutes")
+
+    with pytest.raises(ValueError, match="PRDRIFT_LLM_TIMEOUT_SECONDS"):
+        make_llm_client("ollama")
+
+
+def test_ready_providers_are_the_keyless_ones_plus_those_with_a_key(monkeypatch):
+    monkeypatch.delenv(GROQ_API_KEY_VARIABLE, raising=False)
+    monkeypatch.setenv(ANTHROPIC_API_KEY_VARIABLE, "test-key")
+
+    assert list_ready_providers() == ["ollama", "ollama-openai", "anthropic"]

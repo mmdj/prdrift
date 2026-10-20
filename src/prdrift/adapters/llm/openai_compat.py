@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, Literal
 
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, Timeout
 
 from prdrift.adapters.llm.call_log import log_llm_call
 from prdrift.adapters.llm.json_text import strip_code_fence
@@ -18,16 +18,24 @@ from prdrift.application.llm_client import (
     LLMClient,
     LLMProviderError,
     LLMResponseError,
+    LLMTimeoutError,
+    parse_retry_after,
 )
+from prdrift.config import DEFAULT_LLM_TIMEOUT_SECONDS, LLM_CONNECT_TIMEOUT_SECONDS
 
 # How the JSON schema reaches the model:
 # "json_schema" - the provider enforces the schema (only some models support it);
 # "json_object" - the provider only promises valid JSON, the schema goes into the prompt text.
 SchemaMode = Literal["json_schema", "json_object"]
 
+# Retries the SDK makes after a failed request; see the comment in OpenAICompatibleClient.__init__.
+SDK_MAX_RETRIES = 1
+
 # response_format.json_schema.name must match ^[a-zA-Z0-9_-]{1,64}$, or the API answers HTTP 400.
 SCHEMA_NAME_MAX_LENGTH = 64
 NOT_ALLOWED_IN_SCHEMA_NAME = re.compile(r"[^a-zA-Z0-9_-]")
+# Error code Groq sends with HTTP 400 when the model's JSON breaks the requested schema.
+SCHEMA_FAILURE_CODE = "json_validate_failed"
 
 
 def make_schema_name(title: str) -> str:
@@ -65,13 +73,25 @@ class OpenAICompatibleClient(LLMClient):
         base_url: str,
         api_key: str,
         schema_mode: SchemaMode = "json_schema",
+        timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     ) -> None:
         self.provider = provider
         self.model = model
         self.base_url = base_url
         self.schema_mode = schema_mode
-        # The SDK itself retries 429 and 5xx answers twice, so we add no retry loop here.
-        self.sdk_client = OpenAI(base_url=base_url, api_key=api_key)
+        # The SDK itself retries 429 and 5xx answers, so we add no retry loop here.
+        # timeout is per attempt, and the SDK also retries a timed-out request. With its default
+        # of 2 retries a dead provider would hold us 3 x timeout_seconds (15 min at 300 s), so we
+        # allow one retry: at most about 2 x timeout_seconds plus a short pause in between.
+        self.sdk_client = OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            # A server that does not even accept the connection fails sooner.
+            timeout=Timeout(
+                timeout_seconds, connect=min(LLM_CONNECT_TIMEOUT_SECONDS, timeout_seconds)
+            ),
+            max_retries=SDK_MAX_RETRIES,
+        )
 
     def build_request(self, prompt: str, json_schema: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Return the message text and the response_format for the chosen schema mode."""
@@ -104,12 +124,26 @@ class OpenAICompatibleClient(LLMClient):
                 temperature=0,
             )
         except APIStatusError as error:
-            # Raised after the SDK's own retries: 429 and 5xx were already tried again twice.
+            if error.code == SCHEMA_FAILURE_CODE:
+                # Groq checks the answer against the schema on its own server and returns 400 when
+                # the model's JSON breaks it. That is a bad answer, like a ValidationError on our
+                # side, not a bad request: callers must record it and go on, not stop.
+                raise LLMResponseError(
+                    f"{self.provider}/{self.model}: the answer did not match the JSON schema "
+                    f"({error.code})"
+                ) from error
+            # Raised after the SDK's own retry: 429 and 5xx were already tried again once.
             raise LLMProviderError(
-                f"{self.provider}/{self.model}: {error.message}", error.status_code
+                f"{self.provider}/{self.model}: {error.message}",
+                error.status_code,
+                retry_after_seconds=parse_retry_after(error.response.headers.get("retry-after")),
             ) from error
+        except APITimeoutError as error:
+            # Before APIConnectionError: a timeout is a kind of connection error in the SDK.
+            waited_seconds = time.perf_counter() - start_time
+            raise LLMTimeoutError(self.provider, self.model, waited_seconds) from error
         except APIConnectionError as error:
-            # No answer at all: wrong base_url, no network, or a timeout after the retries.
+            # No answer at all: wrong base_url or no network.
             raise LLMProviderError(f"{self.provider}: {error.message}", status_code=None) from error
         duration_ms = round((time.perf_counter() - start_time) * 1000)
         choice = response.choices[0]

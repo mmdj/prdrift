@@ -32,7 +32,13 @@ CASES_DIR = Path("cases")
 EXPECTED = {
     "case1": {"REQ-001": "DONE", "REQ-002": "DONE", "REQ-003": "DONE", "EXTRA": False},
     "case2": {"REQ-001": "DONE", "REQ-002": "MISSING", "REQ-003": "DONE", "EXTRA": False},
-    "case3": {"REQ-001": "DONE", "REQ-002": "DONE", "REQ-003": "DONE", "EXTRA": True},
+    # The bulk bonus breaks the cap (50 + 5) and gives orders under 100 a discount (expected.md).
+    "case3": {
+        "REQ-001": "DONE",
+        "REQ-002": "CONTRADICTED",
+        "REQ-003": "CONTRADICTED",
+        "EXTRA": True,
+    },
 }
 
 

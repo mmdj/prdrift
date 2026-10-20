@@ -353,6 +353,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
+    { name = "httpx" },
     { name = "ollama" },
     { name = "openai" },
     { name = "pydantic" },
@@ -368,6 +369,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=1.13.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "ollama", specifier = ">=0.6.2" },
     { name = "openai", specifier = ">=3.28.0" },
     { name = "pydantic", specifier = ">=2.13.5" },

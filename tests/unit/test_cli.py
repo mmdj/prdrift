@@ -5,7 +5,7 @@ import pytest
 from prdrift import config
 from prdrift.application import accounting
 from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, append_ledger_entry
-from prdrift.application.llm_client import LLMResponseError
+from prdrift.application.llm_client import LLMResponseError, LLMTimeoutError
 from prdrift.domain.models import CodeChange
 from prdrift.entrypoints import cli
 from tests.fakes import FakeLLMClient
@@ -254,3 +254,48 @@ def test_ledger_prints_totals_per_provider_and_model(data_dir, capsys):
             " | cost n/a (free provider) | median 1.0 s"
         ),
     ]
+
+
+def test_timeout_exits_1_with_try_later_hint_and_the_failed_call_in_the_ledger(
+    tmp_path, monkeypatch, capsys
+):
+    prd_path, diff_path = write_inputs(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    error = LLMTimeoutError("ollama", "gemma4:cloud", waited_seconds=120.2)
+    use_fake_client(monkeypatch, FakeLLMClient("", error=error))
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.err == (
+        "error: ollama/gemma4:cloud did not answer in 120 s; the provider may be overloaded, "
+        "try again later or use --provider: anthropic (claude-opus-5-5)\n"
+    )
+    assert captured.out == ""
+    # The extraction call timed out; accounting still wrote it, as a failed call.
+    ledger_lines = (config.DATA_DIR / LEDGER_FILE_NAME).read_text(encoding="utf-8").splitlines()
+    entry = json.loads(ledger_lines[-1])
+    assert entry["ok"] is False
+    assert entry["error_type"] == "LLMTimeoutError"
+
+
+def test_timeout_hint_skips_providers_without_a_key_and_the_same_model(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    error = LLMTimeoutError("ollama-openai", "gemma4:cloud", waited_seconds=61)
+
+    # ollama runs the same gemma4:cloud; anthropic has no key.
+    assert cli.list_alternatives(error) == ["groq (openai/gpt-oss-20b)"]
+
+
+def test_timeout_hint_without_alternatives_says_only_try_again_later(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    error = LLMTimeoutError("ollama", "gemma4:cloud", waited_seconds=61)
+
+    assert cli.describe_timeout(error) == (
+        "ollama/gemma4:cloud did not answer in 61 s; the provider may be overloaded, "
+        "try again later"
+    )

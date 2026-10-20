@@ -1,0 +1,116 @@
+import pytest
+
+from experiments import baseline
+from prdrift.application.llm_client import LLMProviderError, LLMTimeoutError
+from prdrift.domain.models import Requirement
+from tests.fakes import FakeLLMClient
+
+REQUIREMENTS = [
+    Requirement(
+        req_id="REQ-001",
+        text="Orders above 100 USD get a 10% discount.",
+        quote="Orders above 100 USD get a 10% discount.",
+        category="functional",
+    )
+]
+
+
+@pytest.fixture
+def cases_dir(tmp_path, monkeypatch):
+    """Give the baseline one small case diff in tmp_path instead of the repo's cases folder."""
+    monkeypatch.setattr(baseline, "CASES_DIR", tmp_path)
+    (tmp_path / "case1.diff").write_text("+discount = 0.1\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_timeout_is_recorded_for_the_case_and_does_not_stop_the_run(cases_dir):
+    error = LLMTimeoutError("ollama", "gemma4:cloud", waited_seconds=120)
+    fake_client = FakeLLMClient("", error=error)
+
+    run = baseline.run_one_check(fake_client, REQUIREMENTS, "case1", repeat=1)
+
+    assert run.error == f"LLMTimeoutError: {error}"
+    assert run.answers == {}
+    assert baseline.get_answer(run, "REQ-001") == baseline.ERROR_ANSWER
+
+
+def test_setup_error_stops_the_run(cases_dir):
+    fake_client = FakeLLMClient("", error=LLMProviderError("invalid key", status_code=401))
+
+    with pytest.raises(LLMProviderError, match="invalid key"):
+        baseline.run_one_check(fake_client, REQUIREMENTS, "case1", repeat=1)
+
+
+def test_short_rate_limit_waits_once_and_retries(monkeypatch):
+    waits = []
+    calls = []
+
+    def fake_check_pr(*arguments, **keyword_arguments):
+        calls.append(1)
+        if len(calls) == 1:
+            raise LLMProviderError("tokens per minute", status_code=429, retry_after_seconds=4.0)
+        return "check result"
+
+    monkeypatch.setattr(baseline, "check_pr", fake_check_pr)
+    monkeypatch.setattr(baseline.time, "sleep", waits.append)
+    fake_client = FakeLLMClient("")
+
+    result = baseline.call_check_pr_once_more_after_rate_limit([], "", fake_client, "run-1")
+
+    assert result == "check result"
+    assert waits == [4.0]
+    assert len(calls) == 2
+
+
+def test_long_rate_limit_is_recorded_without_waiting(cases_dir, monkeypatch):
+    # A per-day limit asks for an hour: the baseline must not sleep that long.
+    waits = []
+    monkeypatch.setattr(baseline.time, "sleep", waits.append)
+    error = LLMProviderError("tokens per day", status_code=429, retry_after_seconds=3600.0)
+
+    run = baseline.run_one_check(FakeLLMClient("", error=error), REQUIREMENTS, "case1", repeat=1)
+
+    assert waits == []
+    assert run.error == "LLMProviderError: tokens per day"
+
+
+def make_runs(repeat: int, changed_answers: dict[tuple[str, str], str | bool]) -> list:
+    """Return one correct run per case, with the given (case, key) answers replaced."""
+    runs = []
+    for case_name, expected_answers in baseline.EXPECTED.items():
+        answers = dict(expected_answers)
+        for (changed_case, key), answer in changed_answers.items():
+            if changed_case == case_name:
+                answers[key] = answer
+        runs.append(baseline.CheckRun(case_name, repeat, f"{case_name}-{repeat}", answers, None, 0))
+    return runs
+
+
+def test_wrong_checks_list_only_repeat_1_and_count_a_failed_call_as_wrong():
+    runs = make_runs(1, {("case4", "REQ-001"): "DONE"}) + make_runs(2, {("case1", "EXTRA"): True})
+    runs[0] = baseline.CheckRun("case1", 1, "case1-1", {}, "LLMTimeoutError: slow", 0)
+
+    wrong_checks = baseline.find_wrong_checks(runs)
+
+    assert wrong_checks == [
+        "case1 REQ-001: DONE → error",
+        "case1 REQ-002: DONE → error",
+        "case1 REQ-003: DONE → error",
+        "case1 EXTRA: False → error",
+        "case4 REQ-001: CONTRADICTED → DONE",
+    ]
+
+
+def test_self_consistency_is_the_share_of_checks_with_one_answer_in_all_repeats():
+    runs = make_runs(1, {}) + make_runs(2, {("case2", "REQ-002"): "DONE"})
+
+    assert baseline.compute_self_consistency(runs, repeats=2) == "95%"
+    assert baseline.compute_self_consistency(make_runs(1, {}), repeats=1) == "—"
+
+
+@pytest.mark.parametrize(
+    ("values", "p95"),
+    [([3.0, 1.0, 2.0, 5.0, 4.0], 5.0), ([float(value) for value in range(1, 21)], 19.0)],
+)
+def test_p95_is_a_real_value_by_nearest_rank(values, p95):
+    assert baseline.compute_p95(values) == p95

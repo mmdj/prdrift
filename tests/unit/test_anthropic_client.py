@@ -3,8 +3,12 @@ import httpx2
 import pytest
 from anthropic.types import Message, RefusalStopDetails, TextBlock, ThinkingBlock, Usage
 
-from prdrift.adapters.llm.anthropic_client import AnthropicClient, make_anthropic_schema
-from prdrift.application.llm_client import LLMProviderError, LLMResponseError
+from prdrift.adapters.llm.anthropic_client import (
+    SDK_MAX_RETRIES,
+    AnthropicClient,
+    make_anthropic_schema,
+)
+from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
 from prdrift.domain.models import ExtractionResult
 
 SCHEMA = {
@@ -123,3 +127,27 @@ def test_refusal_without_category_has_no_category_text(monkeypatch):
     with pytest.raises(LLMResponseError) as error_info:
         client.ask_for_json("prompt", SCHEMA)
     assert str(error_info.value) == "anthropic/claude-opus-5-5: the model refused to answer"
+
+
+def test_client_gets_the_timeout_and_one_retry():
+    client = AnthropicClient("claude-opus-5-5", api_key="test-key", timeout_seconds=7)
+
+    assert client.sdk_client.timeout.read == 7
+    assert client.sdk_client.timeout.connect == 7
+    assert client.sdk_client.max_retries == SDK_MAX_RETRIES == 1
+
+
+def test_timeout_becomes_temporary_timeout_error(monkeypatch):
+    client = make_client()
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    def fake_create(**sent_request):
+        raise anthropic.APITimeoutError(request=request)
+
+    monkeypatch.setattr(client.sdk_client.messages, "create", fake_create)
+
+    with pytest.raises(LLMTimeoutError, match="anthropic/claude-opus-5-5 did not answer") as (
+        error_info
+    ):
+        client.ask_for_json("prompt", SCHEMA)
+    assert error_info.value.is_temporary

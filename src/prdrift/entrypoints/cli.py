@@ -19,7 +19,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from prdrift import config
-from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
+from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
 from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
@@ -31,7 +31,7 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.check_pr import check_pr
 from prdrift.application.ingest_document import ingest_document
-from prdrift.application.llm_client import LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
 from prdrift.domain.grounding import collapse_whitespace
 from prdrift.domain.models import Requirement
 
@@ -39,7 +39,8 @@ logger = logging.getLogger(__name__)
 
 # Errors that mean "this run failed", not "the program has a bug": the user gets one line and
 # exit code 1. pydantic's ValidationError is a ValueError too; it is listed for the reader.
-# LLMProviderError (bad key, provider down) is the same kind of failure, so it is here as well.
+# LLMProviderError (bad key, provider down, no answer in time) is the same kind of failure, so it
+# is here as well.
 EXPECTED_ERRORS = (
     GitCommandError,
     LLMResponseError,
@@ -231,8 +232,32 @@ def run_ledger(arguments: argparse.Namespace) -> None:
         )
 
 
+def list_alternatives(error: LLMTimeoutError) -> list[str]:
+    """Return "provider (model)" for every ready provider that would call a different model.
+
+    The same model through another provider is left out: ollama and ollama-openai both reach the
+    same Ollama server, so an overloaded gemma4:cloud is overloaded on both.
+    """
+    return [
+        f"{provider} ({DEFAULT_MODELS[provider]})"
+        for provider in list_ready_providers()
+        if provider != error.provider and DEFAULT_MODELS[provider] != error.model
+    ]
+
+
+def describe_timeout(error: LLMTimeoutError) -> str:
+    """Return the timeout message with the providers the user can switch to with --provider."""
+    message = error.describe_wait()
+    alternatives = list_alternatives(error)
+    if not alternatives:
+        return message
+    return f"{message} or use --provider: {', '.join(alternatives)}"
+
+
 def describe_error(error: Exception) -> str:
     """Return a one-line message for an expected error."""
+    if isinstance(error, LLMTimeoutError):
+        return describe_timeout(error)
     if isinstance(error, ValidationError):
         # pydantic's own message has one line per broken field; the count is enough here.
         return f"the model's answer does not match {error.title} ({error.error_count()} errors)"

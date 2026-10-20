@@ -11,7 +11,10 @@ from prdrift.application.llm_client import (
     LLMClient,
     LLMProviderError,
     LLMResponseError,
+    LLMTimeoutError,
+    parse_retry_after,
 )
+from prdrift.config import DEFAULT_LLM_TIMEOUT_SECONDS, LLM_CONNECT_TIMEOUT_SECONDS
 
 # Upper limit for one answer, thinking included. 16000 is the SDK's advice for a call without
 # streaming: a much larger limit can hit the HTTP timeout. Our JSON answers are far shorter.
@@ -20,6 +23,9 @@ MAX_ANSWER_TOKENS = 16_000
 # pinned here so a new default from Anthropic cannot silently change cost and quality between two
 # baseline runs. Thinking tokens are paid as output and count against MAX_ANSWER_TOKENS.
 EFFORT = "medium"
+
+# Retries the SDK makes after a failed request; see the comment in AnthropicClient.__init__.
+SDK_MAX_RETRIES = 1
 
 # Stop reasons after which the answer must not be used, even if its text parses as JSON.
 UNUSABLE_STOP_REASONS = {
@@ -48,10 +54,21 @@ class AnthropicClient(LLMClient):
 
     provider = "anthropic"
 
-    def __init__(self, model: str, api_key: str) -> None:
+    def __init__(
+        self, model: str, api_key: str, timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
+    ) -> None:
         self.model = model
-        # The SDK itself retries 408, 409, 429, 5xx and connection errors twice, so no retry loop here.
-        self.sdk_client = anthropic.Anthropic(api_key=api_key)
+        # The SDK itself retries 408, 409, 429, 5xx and connection errors, so no retry loop here.
+        # timeout is per attempt, and the SDK also retries a timed-out request. With its default
+        # of 2 retries a dead provider would hold us 3 x timeout_seconds (15 min at 300 s), so we
+        # allow one retry: at most about 2 x timeout_seconds plus a short pause in between.
+        # A server that does not even accept the connection fails sooner.
+        timeout = anthropic.Timeout(
+            timeout_seconds, connect=min(LLM_CONNECT_TIMEOUT_SECONDS, timeout_seconds)
+        )
+        self.sdk_client = anthropic.Anthropic(
+            api_key=api_key, timeout=timeout, max_retries=SDK_MAX_RETRIES
+        )
 
     def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         """Send the prompt as one user message; return the answer text with tokens and time."""
@@ -67,12 +84,18 @@ class AnthropicClient(LLMClient):
                 output_config={"effort": EFFORT, "format": output_format},
             )
         except anthropic.APIStatusError as error:
-            # Raised after the SDK's own retries: 429 and 5xx were already tried again twice.
+            # Raised after the SDK's own retry: 429 and 5xx were already tried again once.
             raise LLMProviderError(
-                f"{self.provider}/{self.model}: {error.message}", error.status_code
+                f"{self.provider}/{self.model}: {error.message}",
+                error.status_code,
+                retry_after_seconds=parse_retry_after(error.response.headers.get("retry-after")),
             ) from error
+        except anthropic.APITimeoutError as error:
+            # Before APIConnectionError: a timeout is a kind of connection error in the SDK.
+            waited_seconds = time.perf_counter() - start_time
+            raise LLMTimeoutError(self.provider, self.model, waited_seconds) from error
         except anthropic.APIConnectionError as error:
-            # No answer at all: no network, or a timeout after the retries.
+            # No answer at all: no network.
             raise LLMProviderError(f"{self.provider}: {error.message}", status_code=None) from error
         duration_ms = round((time.perf_counter() - start_time) * 1000)
         # The text block, not the first block: the answer starts with a thinking block.
