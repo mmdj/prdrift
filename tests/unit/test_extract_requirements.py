@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from prdrift.application.accounting import read_ledger
-from prdrift.application.extract_requirements import extract_requirements
+from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from tests.fakes import FakeLLMClient
 
 PRD_TEXT = "Staff accounts never get the discount."
@@ -22,7 +22,7 @@ def test_answer_is_validated_into_requirements(tmp_path):
     assert [requirement.req_id for requirement in requirements] == ["REQ-001"]
     assert PRD_TEXT in fake_client.prompts[0]
     [entry] = read_ledger(ledger_path)
-    assert (entry.prompt_name, entry.prompt_version) == ("extract_requirements", "v1")
+    assert (entry.prompt_name, entry.prompt_version) == ("extract_requirements", PROMPT_VERSION)
     assert entry.ok is True
 
 

@@ -12,7 +12,9 @@ from prdrift.domain.models import ExtractionResult, Requirement
 
 PROMPT_NAME = "extract_requirements"
 # Prompt version used by default; change it only after an eval comparison.
-PROMPT_VERSION = "v1"
+# v3 since 2026-10-22: on gemma4 (3 repeats) precision 1.00 vs 0.88 for v1, ambiguity flags 6/7 for
+# both (week04/notes.md, day 7).
+PROMPT_VERSION = "v3"
 
 
 def extract_requirements(

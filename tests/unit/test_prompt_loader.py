@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from prdrift.application.extract_requirements import PROMPT_VERSION
 from prdrift.application.prompt_loader import load_prompt
 
 
@@ -20,5 +21,6 @@ def test_missing_version_raises_file_not_found(tmp_path: Path):
 
 
 def test_real_extraction_prompt_has_document_placeholder():
-    # Default folder: the repo's prompts/. The code replaces "{document}", so it must exist.
-    assert "{document}" in load_prompt("extract_requirements", "v1")
+    # Default folder: the repo's prompts/. The code replaces "{document}" in the version it uses,
+    # so it must exist there.
+    assert "{document}" in load_prompt("extract_requirements", PROMPT_VERSION)

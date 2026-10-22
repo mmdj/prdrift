@@ -5,6 +5,9 @@ Run from the repo root:
     uv run python experiments/eval_extraction.py --provider ollama --prompt-version v2 --repeats 3
 
 Prints one table row per repeat and writes the same rows as JSON to experiments/results/.
+The key phrases and their "Ambiguous" labels are read from cases/prd_discount_expected.md, so the
+truth lives in one file. "Flags N/7" counts the phrases whose requirement has the expected
+`ambiguous` flag; a missed phrase counts as wrong.
 The requirements cache is never read: every repeat is a real LLM call. Every repeat has its own run
 id; its tokens and time come from the ledger lines of that run id, as in experiments/baseline.py,
 so eval reports and the ledger count in one way.
@@ -20,7 +23,7 @@ import json
 import statistics
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
@@ -32,24 +35,41 @@ from prdrift.application.accounting import (
     read_ledger,
     sum_ledger_entries,
 )
-from prdrift.application.extract_requirements import extract_requirements
+from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement
 
 CASE_PATH = Path("cases/prd_discount.md")
+EXPECTED_PATH = Path("cases/prd_discount_expected.md")
 RESULTS_DIR = Path("experiments/results")
 
-# Key phrases of the 7 correct requirements (cases/prd_discount_expected.md).
-EXPECTED_KEY_PHRASES = [
-    "total of 100 or more get a 10% discount",
-    "never more than 50",
-    "under 100 get no discount",
-    "separate line on the receipt",
-    "Staff accounts never get the discount",
-    "checkout should feel fast",
-    "only to customers in Israel and Cyprus",
-]
+
+class ExpectedPhrase(NamedTuple):
+    """One row of the expected table: a key phrase of a correct requirement and its label."""
+
+    phrase: str
+    is_ambiguous: bool
+
+
+def read_expected_phrases(expected_path: Path = EXPECTED_PATH) -> list[ExpectedPhrase]:
+    """Read the "Key phrase" and "Ambiguous" columns of the expected table; fail fast on a bad label."""
+    expected_phrases = []
+    for line in expected_path.read_text(encoding="utf-8").splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        # Data rows start with a row number; the header ("#") and the "---" line do not.
+        if len(cells) != 3 or not cells[0].isdigit():
+            continue
+        _, phrase, ambiguous_label = cells
+        # The label is "no" or "yes: <why>", e.g. "yes: not testable".
+        if ambiguous_label != "no" and not ambiguous_label.startswith("yes"):
+            raise ValueError(
+                f"{expected_path}: 'Ambiguous' must be 'no' or 'yes: ...', got {line!r}"
+            )
+        expected_phrases.append(ExpectedPhrase(phrase, ambiguous_label.startswith("yes")))
+    if not expected_phrases:
+        raise ValueError(f"{expected_path}: no rows found in the expected table")
+    return expected_phrases
 
 
 def phrase_in_quote(phrase: str, requirement: Requirement) -> bool:
@@ -57,11 +77,11 @@ def phrase_in_quote(phrase: str, requirement: Requirement) -> bool:
     return phrase.lower() in requirement.quote.lower()
 
 
-def match_phrases(requirements: list[Requirement]) -> dict[str, int]:
+def match_phrases(requirements: list[Requirement], key_phrases: list[str]) -> dict[str, int]:
     """Pair expected phrases with requirements one to one; return phrase -> requirement position."""
     matches: dict[str, int] = {}
     used_positions: set[int] = set()
-    for phrase in EXPECTED_KEY_PHRASES:
+    for phrase in key_phrases:
         candidate_positions = [
             position
             for position, requirement in enumerate(requirements)
@@ -78,8 +98,51 @@ def match_phrases(requirements: list[Requirement]) -> dict[str, int]:
     return matches
 
 
+def score_ambiguity_flags(
+    requirements: list[Requirement],
+    matches: dict[str, int],
+    expected_phrases: list[ExpectedPhrase],
+) -> list[dict[str, Any]]:
+    """Compare the ambiguous flag of each matched requirement with the expected label, per phrase.
+
+    A missed phrase has no requirement and so no flag to compare: its values are None.
+    """
+    flag_results = []
+    for expected in expected_phrases:
+        position = matches.get(expected.phrase)
+        if position is None:
+            flag_results.append(
+                {
+                    "phrase": expected.phrase,
+                    "req_id": None,
+                    "expected_ambiguous": expected.is_ambiguous,
+                    "found_ambiguous": None,
+                    "ambiguity_reason": None,
+                    "is_flag_correct": None,
+                }
+            )
+            continue
+        requirement = requirements[position]
+        flag_results.append(
+            {
+                "phrase": expected.phrase,
+                "req_id": requirement.req_id,
+                "expected_ambiguous": expected.is_ambiguous,
+                "found_ambiguous": requirement.ambiguous,
+                # The model's own explanation: it shows why a flag is wrong, not only that it is.
+                "ambiguity_reason": requirement.ambiguity_reason,
+                "is_flag_correct": requirement.ambiguous == expected.is_ambiguous,
+            }
+        )
+    return flag_results
+
+
 def run_once(
-    llm_client: LLMClient, prompt_version: str, prd_markdown: str, run_number: int
+    llm_client: LLMClient,
+    prompt_version: str,
+    prd_markdown: str,
+    expected_phrases: list[ExpectedPhrase],
+    run_number: int,
 ) -> dict[str, Any]:
     """Extract once and score the result; a rejected answer becomes a row with an error."""
     run_id = new_run_id()
@@ -101,21 +164,26 @@ def run_once(
     # No entries only when the ledger write failed (accounting.py logged the lost line).
     totals = sum_ledger_entries(run_entries) if run_entries else None
 
-    matches = match_phrases(requirements)
+    key_phrases = [expected.phrase for expected in expected_phrases]
+    matches = match_phrases(requirements, key_phrases)
     matched_positions = set(matches.values())
+    flag_results = score_ambiguity_flags(requirements, matches, expected_phrases)
     return {
         "run": run_number,
         "error": error_text,
         "found": len(requirements),
         "matched": len(matches),
-        "recall": len(matches) / len(EXPECTED_KEY_PHRASES),
+        "recall": len(matches) / len(key_phrases),
         # Guard against division by zero when the model returns nothing.
         "precision": len(matches) / len(requirements) if requirements else 0.0,
+        # "is True": a missed phrase has None there, and it counts as wrong.
+        "correct_flags": sum(1 for result in flag_results if result["is_flag_correct"] is True),
+        "ambiguity_flags": flag_results,
         "ungrounded_ids": find_ungrounded_ids(requirements, prd_markdown),
         "seconds": round(totals.total_duration_ms / 1000, 2) if totals else None,
         "input_tokens": totals.input_tokens if totals else None,
         "output_tokens": totals.output_tokens if totals else None,
-        "missed_phrases": [phrase for phrase in EXPECTED_KEY_PHRASES if phrase not in matches],
+        "missed_phrases": [phrase for phrase in key_phrases if phrase not in matches],
         "extra_quotes": [
             f"{requirement.req_id}: {requirement.quote}"
             for position, requirement in enumerate(requirements)
@@ -124,10 +192,10 @@ def run_once(
     }
 
 
-def print_report(rows: list[dict[str, Any]], title: str) -> None:
-    """Print one table line per run, then what each run missed or added."""
+def print_report(rows: list[dict[str, Any]], title: str, expected_count: int) -> None:
+    """Print one table line per run, then what each run missed, added or flagged wrongly."""
     print(f"\n##### {title} #####")
-    print("Run | Found | Recall | Precision | Ungrounded | Time, s | Tokens in / out")
+    print("Run | Found | Recall | Precision | Flags | Ungrounded | Time, s | Tokens in / out")
     for row in rows:
         if row["error"]:
             print(f"{row['run']:>3} | rejected: {row['error']}")
@@ -135,8 +203,9 @@ def print_report(rows: list[dict[str, Any]], title: str) -> None:
         # None only when the ledger line of this run was lost.
         seconds_text = "—" if row["seconds"] is None else f"{row['seconds']:.1f}"
         print(
-            f"{row['run']:>3} | {row['found']:>5} | {row['matched']}/{len(EXPECTED_KEY_PHRASES)}    "
-            f"| {row['precision']:>9.2f} | {len(row['ungrounded_ids']):>10} | {seconds_text:>7} "
+            f"{row['run']:>3} | {row['found']:>5} | {row['matched']}/{expected_count}    "
+            f"| {row['precision']:>9.2f} | {row['correct_flags']}/{expected_count}   "
+            f"| {len(row['ungrounded_ids']):>10} | {seconds_text:>7} "
             f"| {row['input_tokens']} / {row['output_tokens']}"
         )
     # Rejected runs have no real recall or time, so the summary and the details skip them.
@@ -151,6 +220,16 @@ def print_report(rows: list[dict[str, Any]], title: str) -> None:
             print(f"  run {row['run']} missed: {phrase}")
         for quote in row["extra_quotes"]:
             print(f"  run {row['run']} extra:  {quote}")
+        for result in row["ambiguity_flags"]:
+            # False only: a missed phrase (None) is already listed above as missed.
+            if result["is_flag_correct"] is False:
+                print(
+                    f"  run {row['run']} flag:   {result['req_id']} ambiguous="
+                    f"{result['found_ambiguous']}, expected {result['expected_ambiguous']}: "
+                    f"{result['phrase']}"
+                )
+                if result["ambiguity_reason"]:
+                    print(f"          reason: {result['ambiguity_reason']}")
 
 
 def save_report(rows: list[dict[str, Any]], llm_client: LLMClient, prompt_version: str) -> Path:
@@ -165,6 +244,7 @@ def save_report(rows: list[dict[str, Any]], llm_client: LLMClient, prompt_versio
         "model": llm_client.model,
         "prompt_version": prompt_version,
         "case": CASE_PATH.as_posix(),
+        "expected": EXPECTED_PATH.as_posix(),
         "created_at": created_at.isoformat(),
         "runs": rows,
     }
@@ -181,7 +261,11 @@ def parse_arguments() -> argparse.Namespace:
     # PRDRIFT_LLM_PROVIDER before any LLM call.
     parser.add_argument("--provider", choices=list(DEFAULT_MODELS), default=config.LLM_PROVIDER)
     parser.add_argument("--model", help="model name; default: the provider's default model")
-    parser.add_argument("--prompt-version", default="v1", help="prompt file version, e.g. v2")
+    parser.add_argument(
+        "--prompt-version",
+        default=PROMPT_VERSION,
+        help=f"prompt file version, e.g. v2 (default: {PROMPT_VERSION}, the one the product uses)",
+    )
     parser.add_argument("--repeats", type=int, default=1, help="how many times to run the eval")
     arguments = parser.parse_args()
     if arguments.repeats < 1:
@@ -193,13 +277,19 @@ def main() -> None:
     """Command-line entry: run the eval the requested number of times and report the results."""
     arguments = parse_arguments()
     config.configure_logging()
+    # Read before the client is built: a broken expected table stops the eval before any LLM call.
+    expected_phrases = read_expected_phrases()
     llm_client = make_llm_client(arguments.provider, arguments.model)
     prd_markdown = CASE_PATH.read_text(encoding="utf-8")
 
     rows: list[dict[str, Any]] = []
     try:
         for run_number in range(1, arguments.repeats + 1):
-            rows.append(run_once(llm_client, arguments.prompt_version, prd_markdown, run_number))
+            rows.append(
+                run_once(
+                    llm_client, arguments.prompt_version, prd_markdown, expected_phrases, run_number
+                )
+            )
     finally:
         # Runs on a stopping error too, so finished repeats (and their paid tokens) are not lost;
         # the error itself still shows its traceback after this block.
@@ -207,7 +297,7 @@ def main() -> None:
             title = (
                 f"{llm_client.provider} | {llm_client.model} | prompt {arguments.prompt_version}"
             )
-            print_report(rows, title)
+            print_report(rows, title, len(expected_phrases))
             report_path = save_report(rows, llm_client, arguments.prompt_version)
             print(f"Saved: {report_path.as_posix()}")
 

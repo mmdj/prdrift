@@ -69,7 +69,7 @@ flowchart TD
     a_req["Stored requirements?<br/>local_files.py load_requirements()<br/>key: content_hash + prompt + provider + model"]
     a_req -->|"yes: 0 LLM calls"| a_post
     a_req -->|"no"| a_extract["application/extract_requirements.py<br/>extract_requirements()"]
-    a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v1.md"]
+    a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v3.md"]
     a_extract --> a_acc(["application/accounting.py ask_with_accounting()<br/>ExtractionResult; see Accounting"])
     a_extract --> a_post
 
@@ -191,7 +191,7 @@ flowchart LR
     x_v1["experiments/drift_v1.py<br/>12 checks on case1–3, --provider --model"] --> x_extract["extract_requirements()"]
     x_v1 --> x_check["check_pr()"]
     x_v1 -.->|"truth copied from"| x_cases1["cases/criteria.md, case1–3.diff,<br/>expected.md"]
-    x_ev["experiments/eval_extraction.py<br/>--provider --model --prompt-version --repeats"] --> x_extract
+    x_ev["experiments/eval_extraction.py<br/>--provider --model --prompt-version (v1–v4) --repeats;<br/>recall, precision, flags N/7 with the model's reasons"] --> x_extract
     x_ev -->|"tokens and time of each run_id"| x_ledger(["data/ledger.jsonl<br/>read_ledger() + sum_ledger_entries()"])
     x_base["experiments/baseline.py<br/>--providers --repeats; 20 checks on case1–5"] --> x_check
     x_base -.->|"approved requirements"| x_approved["cases/criteria_requirements.json"]
@@ -200,7 +200,8 @@ flowchart LR
     x_base --> x_table(["Markdown table per provider: score, self-consistency,<br/>median tokens, $, median / p95 s, errors, gate changes"])
     x_ev --> x_results(["experiments/results/eval_*.json, git-ignored"])
     x_ev --> x_ground["find_ungrounded_ids()"]
-    x_ev -.->|"truth copied from"| x_cases2["cases/prd_discount.md,<br/>prd_discount_expected.md"]
+    x_ev -.->|"PRD read from"| x_cases2["cases/prd_discount.md"]
+    x_ev -.->|"key phrases and Ambiguous labels read from"| x_expected2["cases/prd_discount_expected.md"]
     x_sync["scripts/check_docs_sync.py"] -.->|"compares"| x_docs["docs/PRD.md ↔ docs/PRD.ru.md"]
 ```
 
