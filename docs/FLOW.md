@@ -8,7 +8,8 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 4, day 6 in progress (2026-10-19): `entrypoints/cli.py` (`prdrift ingest | check |
+**State:** week 4, day 6 done (2026-10-21, cost baseline), day 7 in progress (2026-10-22, README and docs
+sync): `entrypoints/cli.py` (`prdrift ingest | check |
 ledger`) is the only entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to

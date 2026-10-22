@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.6.2 -->
+<!-- doc-sync: canonical=EN version=2.6.3 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.6.2 |
+| **Version** | 2.6.3 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-10-19 |
+| **Last updated** | 2026-10-22 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -281,9 +281,9 @@ buffer — the gate never moves.
 | ID | Phase | Weeks (dates) | Increment | Features | Tools introduced | Exit |
 |---|---|---|---|---|---|---|
 | M0 | 1 | 2 (20–26.09.2026) | Spike: criteria + diff → local model → verdicts on 3 cases | — | Python, Ollama, git | `drift_v0.py` score; first commit |
-| M1 | 1 | 3–4 (27.09–10.10) | Requirement extraction from Markdown (wk 3); docx → snapshot + hash; git diff; 4 providers; ledger; CLI (wk 4) | F-01, F-02, F-03, F-07, F-08, F-09 (schema), F-15 | uv, pyproject, ruff, Pydantic, python-docx / mammoth, OpenAI SDK, Groq, Anthropic API | `v0.1.0`; cost baseline |
+| M1 | 1 | 3–4 (27.09–10.10) | Requirement extraction from Markdown (wk 3); docx → snapshot + hash; git diff; 4 providers; ledger; CLI (wk 4) | F-01, F-02, F-03, F-07, F-08, F-09 (schema), F-15 | uv, pyproject, ruff, Pydantic, python-docx (own walker, OQ-8), pytest (unit tests from wk 3), OpenAI SDK, Groq, Anthropic API | `v0.1.0`; cost baseline |
 | M2 | 1 | 5–7 (11–31.10) | Service: webhook, triggers + `/drift check`, config file, linking, approval command, PR comment; DB with document versions and requirements | F-04, F-05, F-06, F-12, F-13, F-14, F-02 (DB) | FastAPI, BackgroundTasks, smee.io, PostgreSQL + pgvector (Docker), Alembic | `v0.2.0`; sandbox PR commented |
-| M3 | 1 | 8–11 (01–28.11) | Multilingual retrieval over code and PRD; text diagrams (Mermaid / PlantUML); noise filter; skip; two-level evals with Hebrew and injection cases; CI | F-09, F-10, F-11, F-16, F-17, F-46 (text) | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest, pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
+| M3 | 1 | 8–11 (01–28.11) | Multilingual retrieval over code and PRD; text diagrams (Mermaid / PlantUML); noise filter; skip; two-level evals with Hebrew and injection cases; CI | F-09, F-10, F-11, F-16, F-17, F-46 (text) | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest (contract tests, full suite in CI), pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
 | M4 | 1 | 12 (29.11–05.12) | Public portfolio v1 | F-18 | Streamlit | `v0.4.0`; public repo, README with numbers, demo |
 | M5 | 2 | 13–15 (06–26.12) | Asana + comments (wk 13); human-in-the-loop graph, conflicts, clarification requests, decision log, decision actions, PRD version diff (wk 14); MCP, manual test cases + CSV (wk 15) | F-19 – F-26, F-37 (local) | LangChain tools, PydanticAI (comparison), LangGraph (interrupts), Asana API / MCP, MCP SDK | `v0.5.0`; PM loop works end to end on Asana |
 | M6 | 2 → 3 | 16–19 (27.12.2026–23.01.2027) | **Google platform spike on day 1 of wk 16** (scopes, Picker, token lifetime, write-back), then OAuth + Google Docs source (wk 16); observability + guardrails (wk 17); cascade (wk 18); Docker Compose + diagram transcription: draw.io / SVG and vision (F-46) + buffer for phase 2–3 overflow (wk 19) | F-27, F-28, F-30, F-32, F-17, F-46 | vision LLM, OAuth2 (Asana, Google), Google Docs / Drive API, JWT, Langfuse, Datadog, OpenTelemetry, Jev / Laya / Ollama System One (survey, ADR-0006), tenacity, prompt caching, Batch API, Docker Compose | `v0.6.0`; phase 2 complete; README "Cost" |
@@ -368,7 +368,7 @@ buffer — the gate never moves.
 | OQ-5 | SQLAlchemy 2.0 ORM vs psycopg with SQL | week 7 | SQLAlchemy 2.0 + Alembic |
 | OQ-6 | Dashboard hosting: Amplify vs Vercel | week 28 | Vercel |
 | OQ-7 | System One decision models (Jev, Laya, Ollama System One) vs own rules / embedding classifier for relevance filter, comment filter and triage | week 18 (survey week 17) | Own rules (ADR-0003, ADR-0006) |
-| OQ-8 | docx → Markdown converter: mammoth vs pandoc vs own python-docx walker | week 4 | mammoth |
+| OQ-8 | docx → Markdown converter: mammoth vs pandoc vs own python-docx walker | **Decided** week 4 (2026-10-05) | Own python-docx walker (`adapters/documents/docx_reader.py`): it reads the paragraph XML for comment positions, tracked changes and table rows, which python-docx has no public API for |
 | OQ-9 | How does the product know which requirements belong to this PR (so `MISSING` is not noise)? | week 6 | Every PR: contradictions and undocumented behaviour only; untouched → `NOT_IN_THIS_PR`. `MISSING` only for requirements explicitly linked to the PR's task (tracker subtask ↔ `REQ-ID`) and in a separate **feature-completion check** the PM runs before release |
 | OQ-10 | Second Git host (Bitbucket, GitLab) and a CI mode for self-hosted Git behind a firewall (a step in the client's CI sends the diff to our API and receives the report) | Later (after M8); revisit in the OQ-4 discovery (weeks 12–16) if buyers ask | GitHub only. A new host = new `DiffSource` + `Publisher` adapters and a webhook verifier; `domain/` and `application/` unchanged (AP-3). Note: on Bitbucket + Jira, Atlassian Rovo Dev already checks acceptance criteria by default |
 | OQ-11 | Code text in our database: the `code_chunks` table (ARCHITECTURE §7) keeps full text of client code for hybrid search, which conflicts with ADR-0003 §4 (raw input is not persisted). Options: chunks only for the duration of one run; chunks with a TTL; vectors only, no text (loses keyword search) | week 8 (start of M3 retrieval) | Nothing built yet; until decided, code chunks live only in memory for one run |
@@ -434,3 +434,4 @@ buffer — the gate never moves.
 | 2.6.0 | 2026-09-30 | New F-46: diagrams (UML) in the source PRD become figure transcripts (Mermaid + facts) stored alongside the snapshot; text diagrams at M3, draw.io / SVG and vision transcription at M6 (week-19 buffer); chunking rule for figures; R-16; glossary. ADR-0011 |
 | 2.6.1 | 2026-10-01 | ADR-0006 amended: Ollama System One (local Jev-style endpoint, Ollama 0.35; Nimble 9B, Tev1 4B / 0.8B) added as a third decision-model candidate in OQ-7, F-44 and M6 survey tools; week-18 criteria: CPU latency per model size, Hebrew quality |
 | 2.6.2 | 2026-10-19 | OQ-12 added: Confluence source vs Jira tracker — which first; decide in the weeks 12–16 discovery; plan unchanged until then |
+| 2.6.3 | 2026-10-22 | Docs follow the week-4 code: OQ-8 decided (own python-docx walker, not mammoth); M1 tools list pytest (used since week 3); M3 keeps pytest for contract tests and the full CI suite |

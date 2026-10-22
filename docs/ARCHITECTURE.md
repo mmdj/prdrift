@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.5.3 · **Date:** 2026-10-19 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.0 (what and why) ·
+**Version:** 2.5.4 · **Date:** 2026-10-22 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.3 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -100,7 +100,8 @@ flowchart TB
 prdrift/
 ├── pyproject.toml / uv.lock       # deps, ruff, mypy, pytest, import-linter
 ├── README.md · CLAUDE.md · .env.example
-├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, adr/, scaling_notes.md
+├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, FLOW.md (as built), adr/,
+│                                   #   scaling_notes.md
 ├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
 │                                   #   detect_conflicts, draft_question, draft_subtask,
 │                                   #   draft_prd_edit, manual_test_cases, generate_tests
@@ -123,14 +124,18 @@ prdrift/
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
 │   │   │                           #   DiffSource, CodeIndex, Repository, Publisher, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
+│   │   ├── extract_requirements.py #   PRD text → requirements (LLM, via accounting), used by flow A
+│   │   ├── prompt_loader.py        #   reads prompts/<name>/vN.md
 │   │   ├── check_pr.py             #   flow B
 │   │   ├── resolve_decision.py     #   flow C
 │   │   ├── tests_manual.py          #   flow D (automated tests: Later, ADR-0005)
 │   │   ├── ingest_webhook.py       #   shared by FastAPI route and Lambda
 │   │   └── accounting.py           #   ledger wrapper for every LLM call
 │   ├── adapters/
-│   │   ├── llm/                    #   ollama, openai_compat (Ollama/Groq/OpenAI), anthropic, bedrock; factory
-│   │   ├── documents/              #   markdown.py, docx_reader.py (→ snapshot + comments),
+│   │   ├── llm/                    #   ollama_client.py, openai_compat.py (Ollama/Groq/OpenAI),
+│   │   │                           #   anthropic_client.py, bedrock.py; factory.py (provider name → client),
+│   │   │                           #   json_text.py (strip a code fence), call_log.py (one log line per call)
+│   │   ├── documents/              #   markdown_reader.py, docx_reader.py (→ snapshot + comments),
 │   │   │                           #   docx_writer.py (tracked changes), gdocs.py (read, comment),
 │   │   │                           #   diagrams.py (Mermaid / PlantUML / draw.io → figure transcript; vision via LLMClient, ADR-0011)
 │   │   ├── trackers/               #   asana.py, jira.py, github_issues.py (+ MCP variants)
@@ -142,9 +147,16 @@ prdrift/
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
 │   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
 │   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
-│   └── config.py                   # pydantic-settings
+│   └── config.py                   # os.environ settings (run mode, provider, timeout; ADR-0013) and
+│                                   #   DATA_DIR; pydantic-settings when .prdrift.yml arrives (wk 5–6)
 ├── evals/                          # generator.py, cases/, run_evals.py, reports/
-├── tests/                          # unit/, contract/, integration/
+├── tests/                          # conftest.py (data/ → tmp_path), fakes.py (FakeLLMClient),
+│                                   #   unit/, contract/, integration/ (real git, later Postgres)
+├── cases/                          # hand-labelled PRDs, diffs, expected statuses (used by experiments/ and tests)
+├── scripts/                        # check_docs_sync.py (PRD.md ↔ PRD.ru.md)
+├── data/                           # git-ignored, until Postgres (wk 7): ledger.jsonl,
+│                                   #   snapshots/<content_hash>/snapshot.json, snapshot.md,
+│                                   #   requirements/<prompt>__<provider>__<model>.json
 ├── demo/streamlit_app.py           # weeks 12–21, removed when web/ ships
 ├── web/                            # Next.js (weeks 26–29)
 ├── infra/                          # SAM template, Dockerfiles, compose.yaml
@@ -154,7 +166,7 @@ prdrift/
 
 **Dependency rule** (import-linter, CI from week 11): `entrypoints → application → domain`;
 `adapters → application (ports) + domain`; `agent → application + domain`; `domain` imports nothing
-else from the project; nothing imports `entrypoints` or `experiments`.
+else from the project; nothing in `src/` imports `entrypoints` or `experiments` (tests may).
 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
@@ -333,12 +345,12 @@ and after the call so a retry never duplicates a subtask or comment.
 | Weeks | Milestone | Lands in |
 |---|---|---|
 | 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
-| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown; `domain/grounding.py` (quote check) |
-| 4 | M1 | `adapters/documents/docx_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py`; `adapters/vcs/local_git.py`; `adapters/llm/*`; `application/accounting.py` (JSONL); `entrypoints/cli.py` |
+| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown (`application/extract_requirements.py`, `prompt_loader.py`, `adapters/llm/ollama_client.py`, `config.py`); `application/check_pr.py`; `domain/grounding.py` (quote check); first unit tests; `experiments/eval_extraction.py` |
+| 4 | M1 | `adapters/documents/docx_reader.py` + `markdown_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py` (`data/`); `application/ingest_document.py` (snapshot and requirements cache); `adapters/vcs/local_git.py`; `application/llm_client.py` (the port, ex `ports.py`, ADR-0013); `adapters/llm/*` + `factory.py` (4 providers); `application/accounting.py` (JSONL ledger) + `domain/cost.py` (prices); `entrypoints/cli.py`; `tests/conftest.py`, `tests/fakes.py`, `tests/integration/` (real git); `experiments/baseline.py` (cost baseline) |
 | 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4) |
 | 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
-| 10–11 | M3 | `evals/` (two levels, Hebrew, injection), `tests/`, CI, import-linter |
+| 10–11 | M3 | `evals/` (two levels, Hebrew, injection), contract tests + full suite in `tests/` (unit tests exist since week 3), CI, import-linter |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
 | 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |
 | 14 | M5 | `agent/graph.py` with interrupts; `application/resolve_decision.py`; `domain/decisions.py`, `status.py`; conflicts; document version diff; `scheduler` (APScheduler) |
