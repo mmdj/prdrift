@@ -1,5 +1,7 @@
 # PRDrift
 
+[![CI](https://github.com/mmdj/drift-detector/actions/workflows/ci.yml/badge.svg)](https://github.com/mmdj/drift-detector/actions/workflows/ci.yml)
+
 PRDrift checks a pull request against the requirements of its PRD. It reads the PRD (`.docx` or
 Markdown), extracts the requirements with an LLM, and tells you for each requirement whether the
 code change does it, misses it or breaks it. It also lists behaviour that the PRD does not describe.
@@ -70,7 +72,13 @@ Ollama.
    anthropic | claude-opus-5-5 | 42 calls, 0 failed | 78019 in / 12514 out tokens | cost $0.5624 | median 3.3 s
    ```
 
-Run the tests with `uv run pytest`.
+## Development
+
+Run the tests with `uv run pytest`, the linter with `uv run ruff check .` and the formatter check with
+`uv run ruff format --check .`.
+
+CI runs lint, format, tests (no live LLM calls) and the docs sync check on every push
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ## Cost baseline (v0.1.0)
 
