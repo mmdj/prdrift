@@ -1,0 +1,58 @@
+# ADR-0014 — Requirement IDs are assigned by code; identity by quote hash
+
+**Date:** 2026-10-23 · **Status:** accepted · **PRD:** 2.7.0 (F-03, glossary) · **Review:** architecture
+review 2026-10-08, finding 1
+
+## Context
+
+Until week 4 the extraction prompt told the model to number requirements: "Number requirements
+`REQ-001`, `REQ-002`, ... in document order" (`prompts/extract_requirements/v1.md`–`v4.md`, rule 5).
+The model reads the document from scratch on every call and does not know the numbers it gave last
+time, so an ID is only a position in today's list:
+
+- one new requirement at the top of the source PRD shifts every ID below it;
+- a new prompt version or another model can split or merge one requirement and shift the rest;
+- the eval matched model output to expected phrases partly through these IDs.
+
+Nothing stores IDs yet, so the damage is invisible today. From week 6 IDs appear in the PR comment
+and the approval command, from week 7 statuses are stored per ID in Postgres, and at week 14 the PRD
+version diff (F-24) compares requirement sets. A drifting ID would move an approval or a `DONE`
+status to another requirement.
+
+The owner proposed numbering with gaps (`REQ-0010`, `REQ-0020`, insert `REQ-0015`). Gaps fix the
+display order of inserted requirements, but not identity: if the model still numbers from scratch,
+it gives `0010, 0020, ...` again; to keep yesterday's numbers someone must first recognise that
+today's requirement is yesterday's one. Once that matching exists, gaps add only a cosmetic order,
+and they run out (nothing fits between `0010` and `0011`).
+
+## Decision
+
+1. **The model returns no ID.** The extraction schema (`ExtractedRequirement`) drops `req_id`; the
+   prompt drops the numbering rule (new prompt version). This also saves output tokens.
+2. **Code assigns the display ID** after validation and grounding: `REQ-001`, `REQ-002`, ... in
+   document order for the first version of a document.
+3. **Identity across runs is the quote, not the number.** Each requirement gets
+   `quote_key = sha256(normalised quote)`; normalisation is the one `domain/grounding.py` already
+   uses for the quote check (case, whitespace, typography), so a cosmetic re-render of the document
+   does not create a new requirement.
+4. **IDs are a plain counter: never reused, never renumbered.** When a new version of a document is
+   ingested, a requirement whose `quote_key` matches the previous approved set keeps its ID; a new
+   requirement gets the next free number (`max + 1`), even if it stands at the top of the document;
+   a removed requirement's ID is never given to another one. Display order comes from the position in
+   the document, not from the number. This is how Jira, DOORS and Jama treat IDs.
+5. **The eval matches by quote**, not by ID.
+
+## Consequences
+
+- Week 5: points 1, 2, 3 and 5 land in code (`domain/requirements.py` per ARCHITECTURE §4,
+  `ExtractedRequirement` in `domain/models.py`, a new extraction prompt version, the eval). The
+  `REQ-\d{3}` pattern stays.
+- Point 4 (carry IDs over from the previous version) needs to know that two snapshots belong to the
+  same document (review finding 6: `Snapshot` has no document identity yet). It lands with
+  `document_id` and the Postgres tables in week 7; until then every snapshot is numbered from
+  `REQ-001`, which is correct for one version.
+- Limitation: if the PM rewrites a quote, its hash changes, and the requirement reads as "removed +
+  added" with a new number. Matching by meaning for edited requirements belongs to the PRD version
+  diff (F-24, week 14), which can then keep the old ID and mark the requirement "changed".
+- The cache key already contains the prompt version, so the new prompt re-extracts once per
+  document; old cached files stay valid for their own prompt version.

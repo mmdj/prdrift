@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.5.4 · **Date:** 2026-10-22 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.6.3 (what and why) ·
+**Version:** 2.6.0 · **Date:** 2026-10-23 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.7.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -164,7 +164,7 @@ prdrift/
 └── .github/workflows/              # ci.yml, evals.yml (manual), deploy.yml
 ```
 
-**Dependency rule** (import-linter, CI from week 11): `entrypoints → application → domain`;
+**Dependency rule** (import-linter in CI from week 11; CI itself runs from week 5): `entrypoints → application → domain`;
 `adapters → application (ports) + domain`; `agent → application + domain`; `domain` imports nothing
 else from the project; nothing in `src/` imports `entrypoints` or `experiments` (tests may).
 
@@ -185,7 +185,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 | `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]`, `figures[]` | Immutable; new revision → new snapshot |
 | `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
 | `FigureTranscript` | figure id, anchor, caption, `image_hash`, method (`text`, `xml`, `vision`), Mermaid text, `facts[]`, model + prompt version (vision only), `ai_transcribed` | PRD F-46, ADR-0011; reused by `image_hash` |
-| `Requirement` | `req_id` (stable across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | |
+| `Requirement` | `req_id` (a counter assigned by code, never reused; ADR-0014), `quote_key` (sha256 of the normalised quote = identity across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | |
 | `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
 | `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; feature coverage = latest status per requirement |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
@@ -303,8 +303,14 @@ code never executed on our infrastructure (AP-13); OWASP API Top 10 review at we
 
 **Prompt-injection containment** (AP-5) — documents, comments and diffs are wrapped as data; the
 `investigate` node has read-only tools; every write (tracker, document, PR) is performed by
-deterministic code after a stored human decision or as an AI-marked draft/comment; injection eval
-cases from week 11; guardrails layer at week 17.
+deterministic code after a stored human decision or as an AI-marked draft/comment. **Prompt
+assembly (from week 5):** every untrusted block (source PRD, comments, diff) goes between its own
+tags; a closing tag of that block inside the text is neutralised before insertion; all
+placeholders are filled in one pass, so text inserted for one placeholder is never searched for
+the next one; the prompt says that tagged blocks are data. The status gate (F-09) is the second
+line: an injected `DONE` without a grounded diff quote becomes `NEEDS_DECISION`. Regression case
+`cases/case6.diff` (injection in a code comment) from week 5; injection eval cases from week 11;
+guardrails layer at week 17.
 
 **Languages** — multilingual embeddings; language stored per comment; prompts instruct to quote in
 the original language and explain in the reader's language; Hebrew eval cases.
@@ -333,7 +339,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | Tests | `pytest`: unit → contract (recorded fixtures, no live LLM) → integration (Postgres in Docker) | 3 (first unit tests), 11 (suite) |
 | Architecture rule | `import-linter` | 11 |
 | Pre-commit | `pre-commit` (ruff, docs sync check) | 11 |
-| CI / CD | GitHub Actions: lint, types, tests per push; evals on manual trigger; deploy | 11 / 22 |
+| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync per push (5); types and import-linter (8 / 11); evals on manual trigger; deploy (22) | 5 / 22 |
 | Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
 | Decisions | ADR per architectural decision | 2 |
 | Code conventions | ADR-0012: descriptive names, plain English, idiomatic Python, `logging` not `print` | 3 |
@@ -347,10 +353,11 @@ and after the call so a retry never duplicates a subtask or comment.
 | 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
 | 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown (`application/extract_requirements.py`, `prompt_loader.py`, `adapters/llm/ollama_client.py`, `config.py`); `application/check_pr.py`; `domain/grounding.py` (quote check); first unit tests; `experiments/eval_extraction.py` |
 | 4 | M1 | `adapters/documents/docx_reader.py` + `markdown_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py` (`data/`); `application/ingest_document.py` (snapshot and requirements cache); `adapters/vcs/local_git.py`; `application/llm_client.py` (the port, ex `ports.py`, ADR-0013); `adapters/llm/*` + `factory.py` (4 providers); `application/accounting.py` (JSONL ledger) + `domain/cost.py` (prices); `entrypoints/cli.py`; `tests/conftest.py`, `tests/fakes.py`, `tests/integration/` (real git); `experiments/baseline.py` (cost baseline) |
+| 5 | M2 | `.github/workflows/ci.yml` (ruff, pytest, docs sync); `domain/requirements.py` (ID assignment, `quote_key`, ADR-0014) + `ExtractedRequirement` + new extraction prompt version; one-pass prompt filling with neutralised closing tags (`application/prompt_loader.py`) + `cases/case6.diff`; first FastAPI routes in `entrypoints/api/`; `.prdrift.yml` parsing |
 | 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
-| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4) |
+| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4) |
 | 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
-| 10–11 | M3 | `evals/` (two levels, Hebrew, injection), contract tests + full suite in `tests/` (unit tests exist since week 3), CI, import-linter |
+| 10–11 | M3 | `evals/` (two levels, Hebrew, injection), contract tests + full suite in `tests/` (unit tests exist since week 3), import-linter in CI |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
 | 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |
 | 14 | M5 | `agent/graph.py` with interrupts; `application/resolve_decision.py`; `domain/decisions.py`, `status.py`; conflicts; document version diff; `scheduler` (APScheduler) |
