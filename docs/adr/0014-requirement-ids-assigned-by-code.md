@@ -32,9 +32,10 @@ and they run out (nothing fits between `0010` and `0011`).
 2. **Code assigns the display ID** after validation and grounding: `REQ-001`, `REQ-002`, ... in
    document order for the first version of a document.
 3. **Identity across runs is the quote, not the number.** Each requirement gets
-   `quote_key = sha256(normalised quote)`; normalisation is the one `domain/grounding.py` already
-   uses for the quote check (case, whitespace, typography), so a cosmetic re-render of the document
-   does not create a new requirement.
+   `quote_key = sha256(normalised quote)`. The key and the quote check in `domain/grounding.py` use
+   one shared normalisation: today grounding folds whitespace and letter case; week 5 adds typography
+   folding (quotes, dashes, ё) to both, so a cosmetic re-render of the document does not create a new
+   requirement.
 4. **IDs are a plain counter: never reused, never renumbered.** When a new version of a document is
    ingested, a requirement whose `quote_key` matches the previous approved set keeps its ID; a new
    requirement gets the next free number (`max + 1`), even if it stands at the top of the document;
