@@ -22,8 +22,10 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v7
 
+      # setup-uv publishes only full version tags (no moving "v10" tag). A third-party action is
+      # pinned to the commit of its release: a commit hash cannot be moved to other code later.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           enable-cache: true
 
