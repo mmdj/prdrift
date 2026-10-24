@@ -32,8 +32,8 @@ from prdrift.application.accounting import (
 from prdrift.application.check_pr import check_pr
 from prdrift.application.ingest_document import ingest_document
 from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
-from prdrift.domain.grounding import collapse_whitespace
 from prdrift.domain.models import Requirement
+from prdrift.domain.requirements import collapse_whitespace
 
 logger = logging.getLogger(__name__)
 

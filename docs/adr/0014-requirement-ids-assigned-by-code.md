@@ -33,9 +33,13 @@ and they run out (nothing fits between `0010` and `0011`).
    document order for the first version of a document.
 3. **Identity across runs is the quote, not the number.** Each requirement gets
    `quote_key = sha256(normalised quote)`. The key and the quote check in `domain/grounding.py` use
-   one shared normalisation: today grounding folds whitespace and letter case; week 5 adds typography
-   folding (quotes, dashes, ё) to both, so a cosmetic re-render of the document does not create a new
-   requirement.
+   one shared normalisation (`normalise_quote()` in `domain/requirements.py`): whitespace, letter
+   case, typography (quotes, dashes, ё) and paired Markdown emphasis or code marks (`**text**`,
+   `__text__`, `*text*`, `_text_`, `` `text` ``) are folded, so a cosmetic re-render or a bold
+   word in the document does not create a new requirement. A single `*` or `_` and a mark inside a
+   word stay (`max_discount`, `2*x`); punctuation stays too (`-5%` and `5%` differ). A marked text
+   is at most 300 characters long, so marks without a pair (`_id` in a technical PRD) keep the
+   check fast.
 4. **IDs are a plain counter: never reused, never renumbered.** When a new version of a document is
    ingested, a requirement whose `quote_key` matches the previous approved set keeps its ID; a new
    requirement gets the next free number (`max + 1`), even if it stands at the top of the document;
@@ -56,4 +60,8 @@ and they run out (nothing fits between `0010` and `0011`).
   added" with a new number. Matching by meaning for edited requirements belongs to the PRD version
   diff (F-24, week 14), which can then keep the old ID and mark the requirement "changed".
 - The cache key already contains the prompt version, so the new prompt re-extracts once per
-  document; old cached files stay valid for their own prompt version.
+  document; old cached files stay valid for their own prompt version. `quote_key` is computed again
+  from the quote whenever stored requirements are loaded, so files without it (prompts v1–v4) and
+  files saved before a normalisation change need no new LLM call.
+- Done 2026-10-24: `ExtractedRequirement`, `domain/requirements.py`, prompt `extract_requirements/v5`
+  (v3 without the numbering rule), eval matching by normalised quote.

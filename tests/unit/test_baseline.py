@@ -2,11 +2,10 @@ import pytest
 
 from experiments import baseline
 from prdrift.application.llm_client import LLMProviderError, LLMTimeoutError
-from prdrift.domain.models import Requirement
-from tests.fakes import FakeLLMClient
+from tests.fakes import FakeLLMClient, make_requirement
 
 REQUIREMENTS = [
-    Requirement(
+    make_requirement(
         req_id="REQ-001",
         text="Orders above 100 USD get a 10% discount.",
         quote="Orders above 100 USD get a 10% discount.",

@@ -1,0 +1,115 @@
+"""Requirement IDs and identity (ADR-0014): the code numbers requirements, the quote identifies them.
+
+Pure functions, no I/O. normalise_quote() is the one rule for "the same text": the quote key and the
+grounding check (domain/grounding.py) both use it, so they can never disagree.
+"""
+
+import hashlib
+import logging
+import re
+from typing import Any
+
+from prdrift.domain.models import ExtractedRequirement, Requirement
+
+logger = logging.getLogger(__name__)
+
+# Characters that Word and other editors put in place of plain ones. \N{...} names each character,
+# because several of them look the same on screen.
+TYPOGRAPHY_FOLDING = str.maketrans(
+    {
+        "\N{LEFT-POINTING DOUBLE ANGLE QUOTATION MARK}": '"',
+        "\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}": '"',
+        "\N{LEFT DOUBLE QUOTATION MARK}": '"',
+        "\N{RIGHT DOUBLE QUOTATION MARK}": '"',
+        "\N{DOUBLE LOW-9 QUOTATION MARK}": '"',
+        "\N{LEFT SINGLE QUOTATION MARK}": "'",
+        "\N{RIGHT SINGLE QUOTATION MARK}": "'",
+        "\N{EN DASH}": "-",
+        "\N{EM DASH}": "-",
+        "\N{MINUS SIGN}": "-",
+        # Russian texts write the same word with or without the two dots over this letter.
+        "\N{CYRILLIC SMALL LETTER IO}": "\N{CYRILLIC SMALL LETTER IE}",
+    }
+)
+
+# One pair of Markdown emphasis or code marks: **text**, __text__, *text*, _text_ or `text`.
+# \1 makes the closing mark the same as the opening one. As in Markdown itself, the opening mark
+# stands before a non-space and the closing mark after one, so "price * 2" keeps its star. Neither
+# mark may touch a letter or digit outside the pair, so max_discount_rate and 2*x keep theirs.
+# The marked text is at most MAX_MARKED_TEXT_LENGTH characters: without a limit, every mark that has
+# no pair (field names like _id) would make the search read the whole rest of the document, and a
+# long technical PRD would take seconds instead of milliseconds.
+MAX_MARKED_TEXT_LENGTH = 300
+MARKDOWN_MARK_PAIR = re.compile(
+    rf"(?<!\w)(\*\*|__|\*|_|`)(?=\S)(.{{1,{MAX_MARKED_TEXT_LENGTH}}}?)(?<=\S)\1(?!\w)"
+)
+
+
+def collapse_whitespace(text: str) -> str:
+    """Replace every run of spaces, tabs and newlines with one space."""
+    # split() with no argument cuts on any whitespace and drops empty pieces.
+    return " ".join(text.split())
+
+
+def remove_markdown_marks(text: str) -> str:
+    """Remove paired Markdown emphasis and code marks; single "*" and "_" stay."""
+    removed_count = 1
+    # Nested marks such as ***text*** need a second pass: one pass removes only the outer pair.
+    # The loop ends because every removal makes the text shorter.
+    while removed_count:
+        text, removed_count = MARKDOWN_MARK_PAIR.subn(r"\2", text)
+    return text
+
+
+def normalise_quote(quote: str) -> str:
+    """Return the quote in one standard form, so cosmetic edits do not change it.
+
+    Folds whitespace, paired Markdown marks, letter case and typography (quotes, dashes, the
+    letter yo). Punctuation stays: "-5%" and "5%" must remain different texts.
+    """
+    text = remove_markdown_marks(collapse_whitespace(quote))
+    # casefold() is lower() that also works for every language. It runs before the folding table,
+    # so a capital yo becomes a small one first and then folds too.
+    return text.casefold().translate(TYPOGRAPHY_FOLDING)
+
+
+def make_quote_key(quote: str) -> str:
+    """Return the identity of a quote: the sha256 hex of its normalised text."""
+    return hashlib.sha256(normalise_quote(quote).encode("utf-8")).hexdigest()
+
+
+def assign_requirement_ids(extracted: list[ExtractedRequirement]) -> list[Requirement]:
+    """Number requirements REQ-001, REQ-002, ... in the given (document) order and add quote keys."""
+    requirements = []
+    first_id_by_key: dict[str, str] = {}
+    for number, extracted_requirement in enumerate(extracted, start=1):
+        req_id = f"REQ-{number:03d}"
+        quote_key = make_quote_key(extracted_requirement.quote)
+        if quote_key in first_id_by_key:
+            # One sentence can hold two obligations (prompt rule 2), so both stay: merging them
+            # would lose one. Their identity across versions is not unique, so warn.
+            logger.warning(
+                "%s has the same quote as %s; matching them across versions is ambiguous",
+                req_id,
+                first_id_by_key[quote_key],
+            )
+        else:
+            first_id_by_key[quote_key] = req_id
+        requirements.append(
+            Requirement(**extracted_requirement.model_dump(), req_id=req_id, quote_key=quote_key)
+        )
+    return requirements
+
+
+def validate_stored_requirement(stored_item: dict[str, Any]) -> Requirement:
+    """Validate one requirement read from a JSON file; its quote_key is always computed again.
+
+    The key comes from the quote alone, so computing it is free and needs no LLM call. Files from
+    prompts v1-v4 have no quote_key, and a file saved before normalise_quote() changed holds an
+    old one; both get the current key, and old results stay usable without a new extraction.
+    """
+    quote = stored_item.get("quote")
+    # A missing quote or a quote that is not text (null in the file) must fail in the validation
+    # below with a clear message, not here with an AttributeError.
+    quote_key = make_quote_key(quote) if isinstance(quote, str) else ""
+    return Requirement.model_validate({**stored_item, "quote_key": quote_key})

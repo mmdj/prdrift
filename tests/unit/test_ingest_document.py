@@ -5,6 +5,7 @@ import pytest
 
 from prdrift.application.accounting import LEDGER_FILE_NAME, read_ledger
 from prdrift.application.ingest_document import ingest_document
+from prdrift.domain.requirements import make_quote_key
 from tests.fakes import FakeLLMClient
 
 PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
@@ -14,13 +15,11 @@ EXTRACTION_ANSWER = json.dumps(
     {
         "requirements": [
             {
-                "req_id": "REQ-001",
                 "text": "Orders of 100 or more get 10% off.",
                 "quote": "Orders of 100 or more get a 10% discount.",
                 "category": "functional",
             },
             {
-                "req_id": "REQ-002",
                 "text": "Staff get no discount.",
                 "quote": "Staff never get the discount.",
                 "category": "functional",
@@ -148,3 +147,30 @@ def test_extraction_is_written_to_the_ledger_in_the_data_folder(tmp_path):
     # One line: the second ingest reused the requirements and made no LLM call.
     [entry] = read_ledger(data_dir / LEDGER_FILE_NAME)
     assert entry.prompt_name == "extract_requirements"
+
+
+def test_old_requirements_file_without_quote_key_is_reused_with_a_computed_key(tmp_path):
+    # Files saved with prompts v1-v4 have no quote_key: no new LLM call, the key comes from the quote.
+    path = write_prd(tmp_path)
+    data_dir = tmp_path / "data"
+    fake_client = make_fake_client()
+    first = ingest(path, fake_client, data_dir)
+    requirements_path = (
+        data_dir
+        / "snapshots"
+        / first.snapshot.content_hash
+        / "requirements"
+        / "v1__ollama__gemma4-cloud.json"
+    )
+    items = json.loads(requirements_path.read_text(encoding="utf-8"))
+    for item in items:
+        del item["quote_key"]
+    requirements_path.write_text(json.dumps(items), encoding="utf-8")
+
+    second = ingest(path, fake_client, data_dir)
+
+    assert fake_client.call_count == 1
+    assert second.reused_requirements
+    assert [requirement.quote_key for requirement in second.requirements] == [
+        make_quote_key(requirement.quote) for requirement in first.requirements
+    ]

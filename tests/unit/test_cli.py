@@ -17,7 +17,6 @@ EXTRACTION_ANSWER = json.dumps(
     {
         "requirements": [
             {
-                "req_id": "REQ-001",
                 "text": "Orders of 100 or more get 10% off.",
                 "quote": "Orders of 100 or more get a 10% discount.",
                 "category": "functional",

@@ -9,8 +9,9 @@ from pathlib import Path
 from prdrift.application.accounting import ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import load_prompt
-from prdrift.domain.grounding import collapse_whitespace, find_status_problems
+from prdrift.domain.grounding import find_status_problems
 from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
+from prdrift.domain.requirements import collapse_whitespace
 
 logger = logging.getLogger(__name__)
 

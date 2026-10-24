@@ -3,6 +3,26 @@
 from typing import Any
 
 from prdrift.application.llm_client import LLMAnswer
+from prdrift.domain.models import Requirement
+from prdrift.domain.requirements import make_quote_key
+
+
+def make_requirement(
+    req_id: str = "REQ-001",
+    text: str = "Some rule.",
+    quote: str = "x",
+    category: str = "functional",
+    **other_fields: Any,
+) -> Requirement:
+    """Build a Requirement the way our code does: the quote_key always comes from the quote."""
+    return Requirement(
+        req_id=req_id,
+        text=text,
+        quote=quote,
+        quote_key=make_quote_key(quote),
+        category=category,
+        **other_fields,
+    )
 
 
 class FakeLLMClient:

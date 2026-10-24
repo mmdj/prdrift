@@ -9,7 +9,7 @@ from prdrift.adapters.llm.anthropic_client import (
     make_anthropic_schema,
 )
 from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
-from prdrift.domain.models import ExtractionResult
+from prdrift.domain.models import CheckResult, ExtractionResult
 
 SCHEMA = {
     "title": "Answer",
@@ -74,13 +74,19 @@ def test_answer_is_the_text_block_with_tokens_and_stop_reason(monkeypatch):
 def test_schema_sent_to_the_api_forbids_extra_fields_everywhere():
     schema = make_anthropic_schema(ExtractionResult.model_json_schema())
 
-    requirement_schema = schema["$defs"]["Requirement"]
+    requirement_schema = schema["$defs"]["ExtractedRequirement"]
     assert schema["additionalProperties"] is False
     assert requirement_schema["additionalProperties"] is False
-    # Keywords the API rejects are moved into the description, not lost.
-    assert "pattern" not in requirement_schema["properties"]["req_id"]
-    assert "^REQ-" in requirement_schema["properties"]["req_id"]["description"]
     assert "default" not in requirement_schema["properties"]["critical"]
+
+
+def test_keywords_the_api_rejects_move_into_the_description():
+    # The extraction schema has no pattern any more (the model returns no ID); the check schema has.
+    schema = make_anthropic_schema(CheckResult.model_json_schema())
+
+    req_id_schema = schema["$defs"]["RequirementStatus"]["properties"]["req_id"]
+    assert "pattern" not in req_id_schema
+    assert "^REQ-" in req_id_schema["description"]
 
 
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])

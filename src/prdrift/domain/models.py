@@ -3,7 +3,6 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic.json_schema import SkipJsonSchema
 
 # Kinds of original documents a snapshot can be made from.
 SourceKind = Literal["docx", "markdown"]
@@ -17,13 +16,13 @@ Category = Literal["functional", "limit", "ui", "data", "security", "other"]
 Status = Literal["DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NEEDS_DECISION"]
 
 REQ_ID_PATTERN = r"^REQ-\d{3}$"
+# A sha256 hex digest: exactly 64 characters 0-9 and a-f.
+QUOTE_KEY_PATTERN = r"^[0-9a-f]{64}$"
 
 
-class Requirement(BaseModel):
-    """One requirement extracted from the source PRD."""
+class ExtractedRequirement(BaseModel):
+    """One requirement exactly as the model returns it: no ID, the code assigns IDs (ADR-0014)."""
 
-    # Stable ID like "REQ-001": "REQ-" plus exactly three digits.
-    req_id: str = Field(pattern=REQ_ID_PATTERN)
     # One atomic, testable statement in plain English.
     text: str
     # Verbatim text from the source PRD (checked by domain/grounding.py).
@@ -37,15 +36,26 @@ class Requirement(BaseModel):
     ambiguity_reason: str | None = None
     # Delivery phase; 1 = first release.
     phase: int = 1
-    # Snapshot anchor of the quote. Filled by our code, never by the model: SkipJsonSchema hides
-    # the field from the JSON schema sent to the model, but it is still saved and loaded as usual.
-    anchor_id: SkipJsonSchema[str | None] = None
+
+
+class Requirement(ExtractedRequirement):
+    """One requirement extracted from the source PRD, with the fields our code adds.
+
+    Only ExtractedRequirement is sent to the model, so the model never sees these fields.
+    """
+
+    # Display ID like "REQ-001": "REQ-" plus exactly three digits, assigned by domain/requirements.py.
+    req_id: str = Field(pattern=REQ_ID_PATTERN)
+    # sha256 of the normalised quote: the same requirement in another run has the same key.
+    quote_key: str = Field(pattern=QUOTE_KEY_PATTERN)
+    # Snapshot anchor of the quote; None when no snapshot line contains it.
+    anchor_id: str | None = None
 
 
 class ExtractionResult(BaseModel):
     """The model's whole answer for one extraction call."""
 
-    requirements: list[Requirement]
+    requirements: list[ExtractedRequirement]
 
 
 class RequirementStatus(BaseModel):

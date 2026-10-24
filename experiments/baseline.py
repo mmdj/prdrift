@@ -36,6 +36,7 @@ from prdrift.application.accounting import (
 from prdrift.application.check_pr import GATE_REASON_PREFIX, check_pr
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.domain.models import CheckResult, Requirement
+from prdrift.domain.requirements import validate_stored_requirement
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,8 @@ class ProviderResult:
 def load_approved_requirements(path: Path = APPROVED_REQUIREMENTS_PATH) -> list[Requirement]:
     """Read the requirements a human approved (PRD F-04); fail fast if the file breaks the schema."""
     items = json.loads(path.read_text(encoding="utf-8"))
-    return [Requirement.model_validate(item) for item in items]
+    # The file is written by hand and has no quote_key; it is computed from each quote.
+    return [validate_stored_requirement(item) for item in items]
 
 
 def get_answers(check_result: CheckResult) -> dict[str, str | bool]:

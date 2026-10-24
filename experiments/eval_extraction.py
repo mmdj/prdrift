@@ -12,6 +12,9 @@ The requirements cache is never read: every repeat is a real LLM call. Every rep
 id; its tokens and time come from the ledger lines of that run id, as in experiments/baseline.py,
 so eval reports and the ledger count in one way.
 
+Matching is by quote only, never by req_id: our code assigns the IDs for every prompt version (an
+ID in an old prompt's answer is ignored, ADR-0014), so the report shows them only to point at a
+requirement within one run.
 Matching is one to one: an expected phrase is matched by at most one requirement, and a requirement
 counts for at most one phrase. So duplicates lower precision, and one huge quote cannot match
 everything. Known limit: the pairing is greedy (phrases in list order, the shortest matching quote
@@ -39,6 +42,7 @@ from prdrift.application.extract_requirements import PROMPT_VERSION, extract_req
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement
+from prdrift.domain.requirements import normalise_quote
 
 CASE_PATH = Path("cases/prd_discount.md")
 EXPECTED_PATH = Path("cases/prd_discount_expected.md")
@@ -73,8 +77,8 @@ def read_expected_phrases(expected_path: Path = EXPECTED_PATH) -> list[ExpectedP
 
 
 def phrase_in_quote(phrase: str, requirement: Requirement) -> bool:
-    """True if the expected phrase is inside the requirement's quote (case-insensitive)."""
-    return phrase.lower() in requirement.quote.lower()
+    """True if the expected phrase is inside the requirement's quote, both normalised as in grounding."""
+    return normalise_quote(phrase) in normalise_quote(requirement.quote)
 
 
 def match_phrases(requirements: list[Requirement], key_phrases: list[str]) -> dict[str, int]:

@@ -12,8 +12,8 @@ from docx.table import _Row
 from docx.text.paragraph import Paragraph
 
 from prdrift.config import configure_logging
-from prdrift.domain.grounding import collapse_whitespace
 from prdrift.domain.models import Anchor, DocComment, Snapshot
+from prdrift.domain.requirements import collapse_whitespace
 from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)

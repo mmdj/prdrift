@@ -9,12 +9,16 @@ from prdrift.application.accounting import ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import load_prompt
 from prdrift.domain.models import ExtractionResult, Requirement
+from prdrift.domain.requirements import assign_requirement_ids
 
 PROMPT_NAME = "extract_requirements"
 # Prompt version used by default; change it only after an eval comparison.
 # v3 since 2026-10-22: on gemma4 (3 repeats) precision 1.00 vs 0.88 for v1, ambiguity flags 6/7 for
 # both (week04/notes.md, day 7).
-PROMPT_VERSION = "v3"
+# v5 since 2026-10-24: v3 without the numbering rule, our code assigns IDs (ADR-0014). On gemma4
+# (3 repeats) the same quality as v3 (recall 7/7, precision 1.00, flags 6/7) with 585 output tokens
+# instead of 683 (week05/notes.md, day 2).
+PROMPT_VERSION = "v5"
 
 
 def extract_requirements(
@@ -24,7 +28,7 @@ def extract_requirements(
     run_id: str | None = None,
     ledger_path: Path | None = None,
 ) -> list[Requirement]:
-    """Ask the model for the requirements in the PRD and return them validated."""
+    """Ask the model for the requirements in the PRD; return them validated and numbered."""
     template = load_prompt(PROMPT_NAME, prompt_version)
     # str.replace, not str.format: the template contains JSON braces.
     prompt = template.replace("{document}", prd_markdown)
@@ -35,4 +39,5 @@ def extract_requirements(
     extraction = ask_with_accounting(
         llm_client, prompt, ExtractionResult, PROMPT_NAME, prompt_version, run_id, ledger_path
     )
-    return extraction.requirements
+    # The model returns no IDs; ours follow the order of its answer (ADR-0014, point 2).
+    return assign_requirement_ids(extraction.requirements)

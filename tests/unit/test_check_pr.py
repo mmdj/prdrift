@@ -1,14 +1,13 @@
 from prdrift.application.accounting import read_ledger
 from prdrift.application.check_pr import check_pr, format_requirements_for_prompt
-from prdrift.domain.models import Requirement
-from tests.fakes import FakeLLMClient
+from tests.fakes import FakeLLMClient, make_requirement
 
 
 def test_requirements_are_one_line_each_with_ambiguity_reason():
-    clear_requirement = Requirement(
+    clear_requirement = make_requirement(
         req_id="REQ-001", text="Orders from 100 get 10% off.", quote="x", category="functional"
     )
-    ambiguous_requirement = Requirement(
+    ambiguous_requirement = make_requirement(
         req_id="REQ-002",
         text="The discount is never more than 50.",
         quote="x",
@@ -31,7 +30,7 @@ def test_check_pr_validates_the_answer_and_sends_the_diff(tmp_path):
         ' "undocumented_behaviour": []}'
     )
     fake_client = FakeLLMClient(answer_text)
-    requirement = Requirement(
+    requirement = make_requirement(
         req_id="REQ-001", text="Orders from 100 get 10% off.", quote="x", category="functional"
     )
 
@@ -54,7 +53,7 @@ def test_check_pr_turns_an_ungrounded_done_into_needs_decision(tmp_path):
         '{"statuses": [{"req_id": "REQ-001", "status": "DONE", "reason": "rate is 10%",'
         ' "diff_quote": "rate = 0.15"}], "undocumented_behaviour": []}'
     )
-    requirement = Requirement(
+    requirement = make_requirement(
         req_id="REQ-001", text="Orders from 100 get 10% off.", quote="x", category="functional"
     )
 
@@ -72,7 +71,7 @@ def test_check_pr_turns_an_ungrounded_done_into_needs_decision(tmp_path):
 
 
 def test_multiline_quote_stays_on_one_prompt_line():
-    requirement = Requirement(
+    requirement = make_requirement(
         req_id="REQ-001",
         text="Orders from 100 get 10% off.",
         quote="Orders from 100\n  get 10% off.",
@@ -92,8 +91,8 @@ def test_check_pr_drops_unknown_ids_and_adds_skipped_requirements(tmp_path):
         '], "undocumented_behaviour": []}'
     )
     requirements = [
-        Requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional"),
-        Requirement(req_id="REQ-002", text="Cap at 50.", quote="x", category="limit"),
+        make_requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional"),
+        make_requirement(req_id="REQ-002", text="Cap at 50.", quote="x", category="limit"),
     ]
 
     check_result = check_pr(

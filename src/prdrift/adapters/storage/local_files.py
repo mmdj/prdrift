@@ -14,6 +14,7 @@ from pathlib import Path
 
 from prdrift.config import DATA_DIR
 from prdrift.domain.models import Requirement, Snapshot
+from prdrift.domain.requirements import validate_stored_requirement
 
 
 def get_snapshot_dir(content_hash: str, data_dir: Path = DATA_DIR) -> Path:
@@ -83,4 +84,5 @@ def load_requirements(
     if not requirements_path.is_file():
         return None
     items = json.loads(requirements_path.read_text(encoding="utf-8"))
-    return [Requirement.model_validate(item) for item in items]
+    # Files from prompts v1-v4 have no quote_key; it is computed on load instead of a new extraction.
+    return [validate_stored_requirement(item) for item in items]

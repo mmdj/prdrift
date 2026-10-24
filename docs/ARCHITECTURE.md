@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.6.0 · **Date:** 2026-10-23 · **Status:** accepted (target architecture)
+**Version:** 2.6.1 · **Date:** 2026-10-24 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.7.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -107,13 +107,15 @@ prdrift/
 │                                   #   draft_prd_edit, manual_test_cases, generate_tests
 ├── src/prdrift/
 │   ├── domain/                     # PURE
-│   │   ├── models.py               #   SourceDocument, Snapshot, Anchor, DocComment, Requirement,
+│   │   ├── models.py               #   SourceDocument, Snapshot, Anchor, DocComment,
+│   │   │                           #   ExtractedRequirement, Requirement,
 │   │   │                           #   RequirementSet, CodeChange, Evidence, RequirementStatus,
 │   │   │                           #   Finding, Conflict, ClarificationRequest, Decision, TestCase,
 │   │   │                           #   TestRunResult, Tier, FigureTranscript
 │   │   ├── diff.py                 #   unified diff parsing, noise filter
 │   │   ├── snapshot.py             #   anchor map, content hash, section splitting
-│   │   ├── requirements.py         #   validation, ID assignment, cross-version matching result → diff
+│   │   ├── requirements.py         #   quote normalisation (shared with grounding), quote_key,
+│   │   │                           #   ID assignment, cross-version matching result → diff
 │   │   ├── status.py               #   status rules and allowed transitions (state machine)
 │   │   ├── decisions.py            #   decision → action mapping
 │   │   ├── skip.py · triage.py · grounding.py · cost.py  # grounding: verbatim quote check used by the gate (B8)
@@ -185,7 +187,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 | `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]`, `figures[]` | Immutable; new revision → new snapshot |
 | `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
 | `FigureTranscript` | figure id, anchor, caption, `image_hash`, method (`text`, `xml`, `vision`), Mermaid text, `facts[]`, model + prompt version (vision only), `ai_transcribed` | PRD F-46, ADR-0011; reused by `image_hash` |
-| `Requirement` | `req_id` (a counter assigned by code, never reused; ADR-0014), `quote_key` (sha256 of the normalised quote = identity across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | |
+| `Requirement` | `req_id` (a counter assigned by code, never reused; ADR-0014), `quote_key` (sha256 of the normalised quote = identity across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | The model returns `ExtractedRequirement` (no `req_id`, `quote_key`, anchor); code adds them |
 | `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
 | `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; feature coverage = latest status per requirement |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |

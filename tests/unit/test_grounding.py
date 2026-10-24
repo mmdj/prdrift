@@ -1,22 +1,18 @@
 from prdrift.domain.grounding import (
-    collapse_whitespace,
     find_status_problems,
     find_ungrounded_ids,
     is_quote_in_source,
     remove_deleted_lines,
     remove_diff_markers,
 )
-from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
+from prdrift.domain.models import CheckResult, RequirementStatus
+from tests.fakes import make_requirement
 
 PRD_EXCERPT = """## Requirements
 - Orders with a total of 100 or more get a 10% discount.
 - The discount is never
   more than 50.
 """
-
-
-def test_collapse_whitespace_joins_runs_into_one_space():
-    assert collapse_whitespace("  never  more\n\tthan 50 ") == "never more than 50"
 
 
 def test_exact_quote_is_found():
@@ -34,6 +30,19 @@ def test_quote_with_other_letter_case_is_found():
     assert is_quote_in_source("the discount is never more than 50.", PRD_EXCERPT)
 
 
+def test_quote_without_the_bold_marks_of_the_source_is_found():
+    # The PRD makes "50" bold in Markdown; the model quotes the words without the stars.
+    source = "- The discount is never more than **50**."
+    assert is_quote_in_source("The discount is never more than 50.", source)
+
+
+def test_quote_with_plain_quotes_is_found_in_typographic_source():
+    source = (
+        "Orders marked \N{LEFT DOUBLE QUOTATION MARK}gift\N{RIGHT DOUBLE QUOTATION MARK} ship free."
+    )
+    assert is_quote_in_source('Orders marked "gift" ship free.', source)
+
+
 def test_changed_word_ending_is_not_found():
     # "Order" instead of "Orders": the model rewrote the text, not just the case.
     assert not is_quote_in_source("Order with a total of 100 or more", PRD_EXCERPT)
@@ -49,13 +58,13 @@ def test_empty_quote_is_not_found():
 
 
 def test_find_ungrounded_ids_returns_only_the_invented_quote():
-    grounded_requirement = Requirement(
+    grounded_requirement = make_requirement(
         req_id="REQ-001",
         text="10% discount from 100.",
         quote="a total of 100 or more get a 10% discount",
         category="functional",
     )
-    invented_requirement = Requirement(
+    invented_requirement = make_requirement(
         req_id="REQ-002",
         text="Discount is capped.",
         quote="The discount is capped at 50.",  # not in the excerpt
@@ -72,10 +81,6 @@ DIFF = """diff --git a/shop/discount.py b/shop/discount.py
 +    if total >= 100:
 +        rate = 0.10
 """
-
-
-def make_requirement(req_id: str) -> Requirement:
-    return Requirement(req_id=req_id, text="Some rule.", quote="x", category="functional")
 
 
 def make_check_result(*statuses: RequirementStatus) -> CheckResult:

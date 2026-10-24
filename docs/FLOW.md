@@ -8,8 +8,8 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 4, day 6 done (2026-10-21, cost baseline), day 7 in progress (2026-10-22, README and docs
-sync): `entrypoints/cli.py` (`prdrift ingest | check |
+**State:** week 5, day 2 (2026-10-24): our code assigns requirement IDs and every requirement has a
+`quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
 ledger`) is the only entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
@@ -68,14 +68,16 @@ flowchart TD
 
     a_req["Stored requirements?<br/>local_files.py load_requirements()<br/>key: content_hash + prompt + provider + model"]
     a_req -->|"yes: 0 LLM calls"| a_post
+    a_req -->|"each item"| a_stored["domain/requirements.py<br/>validate_stored_requirement()<br/>quote_key computed again from the quote"]
     a_req -->|"no"| a_extract["application/extract_requirements.py<br/>extract_requirements()"]
-    a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v3.md"]
-    a_extract --> a_acc(["application/accounting.py ask_with_accounting()<br/>ExtractionResult; see Accounting"])
-    a_extract --> a_post
+    a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v5.md"]
+    a_extract --> a_acc(["application/accounting.py ask_with_accounting()<br/>ExtractionResult of ExtractedRequirement, no IDs; see Accounting"])
+    a_extract --> a_ids["domain/requirements.py assign_requirement_ids()<br/>REQ-001… in answer order + quote_key = sha256(normalise_quote(quote));<br/>same quote twice: both kept, WARNING"]
+    a_ids --> a_post
 
     a_post["Anchors and grounding, every run"]
     a_post --> a_anchor["domain/snapshot.py<br/>find_anchor_for_quote()"]
-    a_post --> a_ground["domain/grounding.py<br/>find_ungrounded_ids()"]
+    a_post --> a_ground["domain/grounding.py<br/>find_ungrounded_ids()<br/>same normalise_quote() as the key"]
     a_post -->|"after a new extraction"| a_savereq["local_files.py<br/>save_requirements()"]
     a_savereq --> a_data2(["data/snapshots/{content_hash}/requirements/<br/>{prompt}__{provider}__{model}.json"])
     a_post --> a_out(["IngestResult: one line per requirement + reuse summary"])
@@ -191,10 +193,10 @@ flowchart LR
     x_v1["experiments/drift_v1.py<br/>12 checks on case1–3, --provider --model"] --> x_extract["extract_requirements()"]
     x_v1 --> x_check["check_pr()"]
     x_v1 -.->|"truth copied from"| x_cases1["cases/criteria.md, case1–3.diff,<br/>expected.md"]
-    x_ev["experiments/eval_extraction.py<br/>--provider --model --prompt-version (v1–v4) --repeats;<br/>recall, precision, flags N/7 with the model's reasons"] --> x_extract
+    x_ev["experiments/eval_extraction.py<br/>--provider --model --prompt-version (v1–v5) --repeats;<br/>recall, precision, flags N/7 with the model's reasons;<br/>matched by normalised quote, never by ID"] --> x_extract
     x_ev -->|"tokens and time of each run_id"| x_ledger(["data/ledger.jsonl<br/>read_ledger() + sum_ledger_entries()"])
     x_base["experiments/baseline.py<br/>--providers --repeats; 20 checks on case1–5"] --> x_check
-    x_base -.->|"approved requirements"| x_approved["cases/criteria_requirements.json"]
+    x_base -.->|"approved requirements;<br/>quote_key computed on load"| x_approved["cases/criteria_requirements.json"]
     x_base -.->|"truth copied from"| x_cases3["cases/expected.md, case1–5.diff"]
     x_base -->|"one run_id per check; on 429 waits retry-after once (at most 60 s);<br/>timeout or 5xx recorded as an error, run goes on"| x_ledger
     x_base --> x_table(["Markdown table per provider: score, self-consistency,<br/>median tokens, $, median / p95 s, errors, gate changes"])
@@ -213,9 +215,10 @@ flowchart LR
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`; `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
-| `src/prdrift/domain/models.py` | All data shapes; `anchor_id` hidden from the model's schema |
+| `src/prdrift/domain/models.py` | All data shapes; the model's schema is `ExtractedRequirement`, so `req_id`, `quote_key` and `anchor_id` (filled by our code) are hidden from it |
+| `src/prdrift/domain/requirements.py` | `normalise_quote()` (whitespace, case, typography, paired Markdown marks; shared by the quote key and grounding), `collapse_whitespace()`, `make_quote_key()`, `assign_requirement_ids()`, `validate_stored_requirement()` |
 | `tests/unit/test_*.py` | One test file per module above; no test calls a real model |
 | `tests/conftest.py` | autouse fixture: the default ledger and `config.DATA_DIR` point into each test's `tmp_path` |
 | `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json` (checked with `ast`) |
 | `tests/unit/test_cli.py` | `prdrift check` / `ledger` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
-| `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts |
+| `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |

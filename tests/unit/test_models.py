@@ -3,12 +3,16 @@ from pydantic import ValidationError
 
 from prdrift.domain.models import CheckResult, ExtractionResult, Requirement
 
+# Any sha256 hex digest will do: these tests check the model, not how the key is made.
+QUOTE_KEY = "a" * 64
+
 
 def test_valid_requirement_is_created():
     requirement = Requirement(
         req_id="REQ-001",
         text="The cart holds at most 10 items.",
         quote="A cart can contain up to 10 items.",
+        quote_key=QUOTE_KEY,
         category="limit",
     )
     assert requirement.req_id == "REQ-001"
@@ -16,20 +20,43 @@ def test_valid_requirement_is_created():
 
 
 def test_defaults():
-    requirement = Requirement(req_id="REQ-002", text="x", quote="x", category="ui")
+    requirement = Requirement(
+        req_id="REQ-002", text="x", quote="x", quote_key=QUOTE_KEY, category="ui"
+    )
     assert requirement.critical is False
     assert requirement.ambiguous is False
     assert requirement.phase == 1
+    assert requirement.anchor_id is None
 
 
 def test_wrong_id_is_rejected():
     with pytest.raises(ValidationError):  # "this block MUST raise ValidationError"
-        Requirement(req_id="R1", text="x", quote="x", category="limit")
+        Requirement(req_id="R1", text="x", quote="x", quote_key=QUOTE_KEY, category="limit")
 
 
 def test_wrong_category_is_rejected():
     with pytest.raises(ValidationError):
-        Requirement(req_id="REQ-003", text="x", quote="x", category="performance")
+        Requirement(
+            req_id="REQ-003", text="x", quote="x", quote_key=QUOTE_KEY, category="performance"
+        )
+
+
+def test_requirement_without_a_quote_key_is_rejected():
+    with pytest.raises(ValidationError):
+        Requirement(req_id="REQ-004", text="x", quote="x", category="limit")
+
+
+def test_quote_key_that_is_not_a_sha256_hex_is_rejected():
+    with pytest.raises(ValidationError):
+        Requirement(req_id="REQ-005", text="x", quote="x", quote_key="abc", category="limit")
+
+
+def test_schema_sent_to_the_model_has_no_fields_our_code_fills():
+    schema = ExtractionResult.model_json_schema()
+
+    requirement_fields = schema["$defs"]["ExtractedRequirement"]["properties"]
+    assert "quote" in requirement_fields
+    assert not {"req_id", "quote_key", "anchor_id"} & set(requirement_fields)
 
 
 def test_extraction_result_parses_json():
@@ -46,6 +73,8 @@ def test_extraction_result_parses_json():
     result = ExtractionResult.model_validate_json(raw_json)
     assert len(result.requirements) == 2
     assert result.requirements[1].critical is True
+    # An ID in the answer (old prompts v1-v4 asked for one) is ignored, not trusted.
+    assert not hasattr(result.requirements[0], "req_id")
 
 
 def test_check_result_parses_json():

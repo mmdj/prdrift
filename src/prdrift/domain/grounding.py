@@ -4,29 +4,26 @@ Pure functions, no I/O. This is the cheap, deterministic check that catches inve
 """
 
 from prdrift.domain.models import CheckResult, Requirement
+from prdrift.domain.requirements import normalise_quote
 
 # Statuses that claim something about the code; such a claim needs a quote from the diff.
 STATUSES_THAT_NEED_A_QUOTE = ("DONE", "CONTRADICTED")
 
 
-def collapse_whitespace(text: str) -> str:
-    """Replace every run of spaces, tabs and newlines with one space."""
-    # split() with no argument cuts on any whitespace and drops empty pieces.
-    return " ".join(text.split())
-
-
 def is_quote_in_source(quote: str, source_text: str) -> bool:
     """Return True if the quote appears in the source text.
 
-    Whitespace and letter case differences are ignored; any other change of a letter is not.
+    Differences that normalise_quote() folds (whitespace, letter case, typography, paired Markdown
+    marks) are ignored; any other change of a letter is not.
     """
-    # Models often lower the first letter of a quote ("The discount" → "the discount"); that is not
-    # an invented quote. casefold() is lower() that also works for every language.
-    clean_quote = collapse_whitespace(quote).casefold()
+    # Models often lower the first letter of a quote ("The discount" → "the discount") or drop
+    # the ** around a bold word; that is not an invented quote. The same function makes the
+    # quote key, so a quote that passes this check also keeps its identity.
+    clean_quote = normalise_quote(quote)
     # An empty string is "in" any text, so an empty quote must fail explicitly.
     if not clean_quote:
         return False
-    return clean_quote in collapse_whitespace(source_text).casefold()
+    return clean_quote in normalise_quote(source_text)
 
 
 def find_ungrounded_ids(requirements: list[Requirement], source_text: str) -> list[str]:
@@ -67,7 +64,8 @@ def find_status_problems(
     A DONE quote must come from the code after the change; a CONTRADICTED quote may also be a
     deleted line, because deleting the right code breaks a requirement too.
     Known limit: a very short quote such as "=" is found almost anywhere. Checks of file paths and
-    line ranges come in M3 (F-09).
+    line ranges come in M3 (F-09). Code is compared with the same normalise_quote() as PRD text, so
+    paired "_" or "*" around a name are ignored too: "self.rate" is found in "self._rate_".
     """
     known_ids = {requirement.req_id for requirement in requirements}
     whole_diff_code = remove_diff_markers(diff)
