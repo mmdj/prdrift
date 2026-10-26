@@ -172,6 +172,19 @@ def test_answer_that_breaks_the_schema_exits_1(tmp_path, monkeypatch, capsys):
     assert "error: the model's answer does not match CheckResult" in capsys.readouterr().err
 
 
+def test_broken_docx_exits_1_with_one_line_on_stderr(tmp_path, monkeypatch, capsys):
+    prd_path = tmp_path / "prd.docx"
+    prd_path.write_bytes(b"not a zip archive")
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+
+    exit_code = cli.main(["ingest", str(prd_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "error: ValueError: prd.docx is not a valid .docx file" in captured.err
+    assert captured.out == ""
+
+
 def test_lost_ledger_line_does_not_fail_the_check(tmp_path, monkeypatch, capsys):
     prd_path, diff_path = write_inputs(tmp_path)
     use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, CHECK_ANSWER]))

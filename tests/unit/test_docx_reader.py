@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 
 import docx
+import pytest
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
@@ -273,3 +274,19 @@ def test_picture_becomes_a_placeholder_with_its_alt_text(tmp_path):
         "",
         "Рис. 1",
     ]
+
+
+@pytest.mark.parametrize(
+    "file_bytes",
+    [
+        b"",  # an empty file
+        b"plain text saved with a .docx name",  # not a zip archive
+        b"PK\x05\x06" + b"\x00" * 18,  # an empty zip archive: no Word parts inside
+    ],
+)
+def test_broken_file_gives_one_clear_error(tmp_path, file_bytes):
+    path = tmp_path / "broken.docx"
+    path.write_bytes(file_bytes)
+
+    with pytest.raises(ValueError, match="broken.docx is not a valid .docx file"):
+        read_docx_snapshot(path)

@@ -3,6 +3,7 @@
 import io
 import logging
 import sys
+import zipfile
 from pathlib import Path
 
 import docx
@@ -126,7 +127,13 @@ def read_docx_snapshot(path: Path) -> Snapshot:
     """Convert a .docx file into an immutable Snapshot."""
     # Read the file once: the hash and the text must come from the same bytes.
     file_bytes = path.read_bytes()
-    document = docx.Document(io.BytesIO(file_bytes))
+    try:
+        document = docx.Document(io.BytesIO(file_bytes))
+    # A .docx is a zip archive with fixed parts inside. Not a zip at all (a renamed or cut file)
+    # gives BadZipFile; a zip without those parts gives KeyError. Both are bad input, not a bug,
+    # so the CLI shows one line instead of a traceback.
+    except (zipfile.BadZipFile, KeyError) as error:
+        raise ValueError(f"{path.name} is not a valid .docx file: {error}") from error
 
     blocks: list[str] = []
     anchors: list[Anchor] = []

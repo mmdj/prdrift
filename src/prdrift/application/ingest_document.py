@@ -9,7 +9,6 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from prdrift import config
 from prdrift.adapters.documents.docx_reader import read_docx_snapshot
 from prdrift.adapters.documents.markdown_reader import read_markdown_snapshot
 from prdrift.adapters.storage.local_files import (
@@ -48,10 +47,14 @@ class IngestResult(BaseModel):
 def ingest_document(
     path: Path,
     llm_client: LLMClient,
+    data_dir: Path,
     prompt_version: str = PROMPT_VERSION,
-    data_dir: Path = config.DATA_DIR,
 ) -> IngestResult:
-    """Read the document into a snapshot and extract its requirements, reusing stored results."""
+    """Read the document into a snapshot and extract its requirements, reusing stored results.
+
+    data_dir has no default: a default would be fixed when this module is imported, so a test that
+    forgot it would write into the real data/ folder (tests/conftest.py cannot replace it).
+    """
     # Fail fast, before any work, on a format we cannot read.
     read_snapshot = SNAPSHOT_READERS.get(path.suffix.lower())
     if read_snapshot is None:
