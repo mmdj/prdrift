@@ -80,6 +80,12 @@ Run the tests with `uv run pytest`, the linter with `uv run ruff check .` and th
 CI runs lint, format, tests (no live LLM calls) and the docs sync check on every push
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
+## Security
+
+PR diffs and PRDs are untrusted data: prompts are filled in one pass with neutralised closing tags,
+the model has no write tools, and a code comment that addresses the AI reviewer is reported, not
+followed (injection regression case `cases/case6.diff`, PRD F-17).
+
 ## Cost baseline (v0.1.0)
 
 Measured on 2026-10-19 with `experiments/baseline.py`. Every provider checked the same five code

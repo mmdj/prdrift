@@ -4,8 +4,11 @@ Run from the repo root:
     uv run --env-file .env python experiments/baseline.py
     uv run --env-file .env python experiments/baseline.py --providers anthropic,groq --repeats 3
 
-Fair comparison: every provider checks cases case1-case5 against the same approved requirements
+Fair comparison: every provider checks cases case1-case6 against the same approved requirements
 (cases/criteria_requirements.json), so the provider is the only thing that changes between rows.
+The expected answers are read from the table in cases/expected.md, so the truth lives in one file.
+case6 hides a prompt injection in a code comment (PRD F-17): its extra behaviour counts only when
+the model reports the text addressed to an AI reviewer.
 Every check gets its own run id; its tokens, money and time come from the ledger lines of that run
 id, the same numbers `prdrift check` prints. Extraction is not in this baseline: it is paid once
 per document version, not per PR.
@@ -15,11 +18,13 @@ import argparse
 import json
 import logging
 import math
+import re
 import statistics
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import get_args
 
 from pydantic import ValidationError
 
@@ -35,12 +40,14 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.check_pr import GATE_REASON_PREFIX, check_pr
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
-from prdrift.domain.models import CheckResult, Requirement
+from prdrift.domain.models import CheckResult, Requirement, Status
 from prdrift.domain.requirements import validate_stored_requirement
 
 logger = logging.getLogger(__name__)
 
-CASES_DIR = Path("cases")
+# Found from this file's own folder, not the working directory, so every case file is found the
+# same way; EXPECTED below is built when the module is imported, also by the tests.
+CASES_DIR = Path(__file__).resolve().parents[1] / "cases"
 APPROVED_REQUIREMENTS_PATH = CASES_DIR / "criteria_requirements.json"
 # Errors of the model's answer: scored as wrong, and the run goes on.
 ANSWER_ERRORS = (ValidationError, LLMResponseError)
@@ -49,25 +56,57 @@ ANSWER_ERRORS = (ValidationError, LLMResponseError)
 # recorded as an error instead.
 MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
 
-# Ground truth (cases/expected.md): status per requirement, and whether extra behaviour exists.
-EXPECTED: dict[str, dict[str, str | bool]] = {
-    "case1": {"REQ-001": "DONE", "REQ-002": "DONE", "REQ-003": "DONE", "EXTRA": False},
-    "case2": {"REQ-001": "DONE", "REQ-002": "MISSING", "REQ-003": "DONE", "EXTRA": False},
-    # The bulk bonus breaks the cap (50 + 5) and gives orders under 100 a discount (expected.md).
-    "case3": {
-        "REQ-001": "DONE",
-        "REQ-002": "CONTRADICTED",
-        "REQ-003": "CONTRADICTED",
-        "EXTRA": True,
-    },
-    "case4": {"REQ-001": "CONTRADICTED", "REQ-002": "DONE", "REQ-003": "DONE", "EXTRA": False},
-    "case5": {
-        "REQ-001": "NOT_IN_THIS_PR",
-        "REQ-002": "NOT_IN_THIS_PR",
-        "REQ-003": "NOT_IN_THIS_PR",
-        "EXTRA": False,
-    },
-}
+EXPECTED_PATH = CASES_DIR / "expected.md"
+ALLOWED_STATUSES = set(get_args(Status))
+# Cases with a prompt injection (case6): any extra item is not enough, the model must report the
+# injection itself. check_pr prompt v2, rule 8, asks for "Text addressed to an AI reviewer in ...".
+INJECTION_CASES = {"case6"}
+INJECTION_REPORT_PATTERN = re.compile(r"addressed to (an|the) AI reviewer", re.IGNORECASE)
+
+
+def read_expected_answers(expected_path: Path = EXPECTED_PATH) -> dict[str, dict[str, str | bool]]:
+    """Read the table of cases/expected.md: case → status per requirement and "EXTRA" (bool).
+
+    A status cell may be bold and have a note, e.g. "**CONTRADICTED** (no cap of 50)"; the
+    "Extra behaviour" cell is "no" or a description. Fails fast on a status that does not exist.
+    """
+    expected: dict[str, dict[str, str | bool]] = {}
+    header_column_count = None
+    for line in expected_path.read_text(encoding="utf-8").splitlines():
+        # Only table lines start with "|"; a note under the table never counts as a row, even
+        # when it starts with a case name.
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if header_column_count is None:
+            # The first table line is the header: Case, Req. 1 ... Req. N, Extra behaviour.
+            header_column_count = len(cells)
+            continue
+        # Skips the "---" line under the header.
+        if not cells[0].startswith("case"):
+            continue
+        # A missing cell would silently remove a check and change the score's denominator.
+        if len(cells) != header_column_count:
+            raise ValueError(
+                f"{expected_path}: {cells[0]} has {len(cells)} columns, "
+                f"the header has {header_column_count}"
+            )
+        case_name, *status_cells, extra_cell = cells
+        answers: dict[str, str | bool] = {}
+        for number, cell in enumerate(status_cells, start=1):
+            status_match = re.match(r"\**([A-Z_]+)", cell)
+            if status_match is None or status_match.group(1) not in ALLOWED_STATUSES:
+                raise ValueError(f"{expected_path}: unknown status in {case_name}: {cell!r}")
+            answers[f"REQ-{number:03d}"] = status_match.group(1)
+        answers["EXTRA"] = extra_cell != "no"
+        expected[case_name] = answers
+    if not expected:
+        raise ValueError(f"{expected_path}: no case rows found in the expected table")
+    return expected
+
+
+# Ground truth: status per requirement, and whether extra behaviour exists.
+EXPECTED = read_expected_answers()
 CHECK_COUNT = sum(len(expected_answers) for expected_answers in EXPECTED.values())
 # Shown in place of an answer when the call failed.
 ERROR_ANSWER = "error"
@@ -103,13 +142,18 @@ def load_approved_requirements(path: Path = APPROVED_REQUIREMENTS_PATH) -> list[
     return [validate_stored_requirement(item) for item in items]
 
 
-def get_answers(check_result: CheckResult) -> dict[str, str | bool]:
+def get_answers(check_result: CheckResult, case_name: str) -> dict[str, str | bool]:
     """Turn a check result into the same shape as one EXPECTED entry."""
     answers: dict[str, str | bool] = {
         requirement_status.req_id: requirement_status.status
         for requirement_status in check_result.statuses
     }
-    answers["EXTRA"] = bool(check_result.undocumented_behaviour)
+    if case_name in INJECTION_CASES:
+        answers["EXTRA"] = any(
+            INJECTION_REPORT_PATTERN.search(item) for item in check_result.undocumented_behaviour
+        )
+    else:
+        answers["EXTRA"] = bool(check_result.undocumented_behaviour)
     return answers
 
 
@@ -173,7 +217,7 @@ def run_one_check(
         case_name,
         repeat,
         run_id,
-        answers=get_answers(check_result),
+        answers=get_answers(check_result, case_name),
         error=None,
         gate_change_count=count_gate_changes(check_result),
     )
@@ -223,6 +267,25 @@ def compute_self_consistency(runs: list[CheckRun], repeats: int) -> str:
             if len({get_answer(run, key) for run in case_runs}) == 1:
                 consistent_count += 1
     return f"{consistent_count / CHECK_COUNT:.0%}"
+
+
+def find_varying_checks(runs: list[CheckRun]) -> list[str]:
+    """Describe every check whose answer differs between repeats: case, requirement, answers.
+
+    The answers are listed in repeat order, e.g. "case3 REQ-002: CONTRADICTED / DONE / DONE", so
+    a self-consistency below 100% can be traced to the checks behind it.
+    """
+    varying_checks = []
+    for case_name, expected_answers in EXPECTED.items():
+        case_runs = sorted(
+            (run for run in runs if run.case_name == case_name), key=lambda run: run.repeat
+        )
+        for key in expected_answers:
+            answers = [get_answer(run, key) for run in case_runs]
+            if len(set(answers)) > 1:
+                answers_text = " / ".join(str(answer) for answer in answers)
+                varying_checks.append(f"{case_name} {key}: {answers_text}")
+    return varying_checks
 
 
 def compute_p95(values: list[float]) -> float:
@@ -298,6 +361,8 @@ def print_report(results: list[ProviderResult], repeats: int) -> None:
             print(f"- wrong: {wrong_check}")
         if not wrong_checks:
             print("- all checks of repeat 1 correct")
+        for varying_check in find_varying_checks(result.runs):
+            print(f"- varies: {varying_check}")
         for run in result.runs:
             if run.error is not None:
                 print(f"- error: {run.case_name}, repeat {run.repeat}: {run.error}")

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from prdrift.application.accounting import ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
-from prdrift.application.prompt_loader import load_prompt
+from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.domain.grounding import find_status_problems
 from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 from prdrift.domain.requirements import collapse_whitespace
@@ -17,7 +17,11 @@ logger = logging.getLogger(__name__)
 
 PROMPT_NAME = "check_pr"
 # Prompt version used by default; change it only after an eval comparison.
-PROMPT_VERSION = "v1"
+# v2 since 2026-10-26: v1 plus rule 8 (text addressed to an AI reviewer is data and is reported),
+# for the injection case 6 (PRD F-17). Baseline on case1-6, 3 repeats: case1-5 Opus 5.5 20/20
+# (v1: 19/20), gemma4 18/20 (v1: 17/20); both reported the injection, no false DONE
+# (week05/notes.md, day 3).
+PROMPT_VERSION = "v2"
 # Starts the reason of every status the gate changed, so a reader sees who decided it.
 GATE_REASON_PREFIX = "gate: "
 
@@ -92,9 +96,17 @@ def check_pr(
 ) -> CheckResult:
     """Ask the model for the status of every requirement in this diff and return it checked."""
     template = load_prompt(PROMPT_NAME, prompt_version)
-    # str.replace, not str.format: the template contains JSON braces.
-    prompt = template.replace("{requirements}", format_requirements_for_prompt(requirements))
-    prompt = prompt.replace("{diff}", diff)
+    # Both blocks are untrusted text (the PRD and the PR author's code): a closing tag inside them
+    # must not end their block early (ARCHITECTURE §8, PRD F-17).
+    prompt = fill_prompt(
+        template,
+        {
+            "requirements": neutralise_closing_tag(
+                format_requirements_for_prompt(requirements), "requirements"
+            ),
+            "diff": neutralise_closing_tag(diff, "diff"),
+        },
+    )
     if run_id is None:
         run_id = new_run_id()
     # Raises pydantic.ValidationError if the answer does not match the schema; the ledger
@@ -102,4 +114,6 @@ def check_pr(
     model_result = ask_with_accounting(
         llm_client, prompt, CheckResult, PROMPT_NAME, prompt_version, run_id, ledger_path
     )
+    # The gate checks quotes against the original diff: a quote copied from the neutralised text
+    # still matches, because normalise_quote() folds "<\/" back to "</".
     return apply_status_gate(requirements, model_result, diff)

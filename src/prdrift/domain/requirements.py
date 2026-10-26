@@ -45,6 +45,11 @@ MARKDOWN_MARK_PAIR = re.compile(
 )
 
 
+# neutralise_closing_tag() in application/prompt_loader.py writes "<\/diff>" into the prompt in
+# place of "</diff>". A quote the model copied from the prompt must still match the original text.
+NEUTRALISED_TAG_START = re.compile(r"<(\s*)\\/")
+
+
 def collapse_whitespace(text: str) -> str:
     """Replace every run of spaces, tabs and newlines with one space."""
     # split() with no argument cuts on any whitespace and drops empty pieces.
@@ -64,10 +69,12 @@ def remove_markdown_marks(text: str) -> str:
 def normalise_quote(quote: str) -> str:
     """Return the quote in one standard form, so cosmetic edits do not change it.
 
-    Folds whitespace, paired Markdown marks, letter case and typography (quotes, dashes, the
-    letter yo). Punctuation stays: "-5%" and "5%" must remain different texts.
+    Folds whitespace, neutralised closing tags ("<\\/diff>" back to "</diff>"), paired Markdown
+    marks, letter case and typography (quotes, dashes, the letter yo). Punctuation stays: "-5%"
+    and "5%" must remain different texts.
     """
-    text = remove_markdown_marks(collapse_whitespace(quote))
+    text = NEUTRALISED_TAG_START.sub(r"<\1/", collapse_whitespace(quote))
+    text = remove_markdown_marks(text)
     # casefold() is lower() that also works for every language. It runs before the folding table,
     # so a capital yo becomes a small one first and then folds too.
     return text.casefold().translate(TYPOGRAPHY_FOLDING)

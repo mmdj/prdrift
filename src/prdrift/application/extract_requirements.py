@@ -7,7 +7,7 @@ from pathlib import Path
 
 from prdrift.application.accounting import ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
-from prdrift.application.prompt_loader import load_prompt
+from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.domain.models import ExtractionResult, Requirement
 from prdrift.domain.requirements import assign_requirement_ids
 
@@ -30,8 +30,9 @@ def extract_requirements(
 ) -> list[Requirement]:
     """Ask the model for the requirements in the PRD; return them validated and numbered."""
     template = load_prompt(PROMPT_NAME, prompt_version)
-    # str.replace, not str.format: the template contains JSON braces.
-    prompt = template.replace("{document}", prd_markdown)
+    # The PRD is untrusted text: a "</document>" inside it must not end its block early. Quotes the
+    # model copies from the neutralised text still match the snapshot (normalise_quote()).
+    prompt = fill_prompt(template, {"document": neutralise_closing_tag(prd_markdown, "document")})
     if run_id is None:
         run_id = new_run_id()
     # Raises pydantic.ValidationError if the answer does not match the schema; the ledger

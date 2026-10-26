@@ -174,3 +174,28 @@ def test_old_requirements_file_without_quote_key_is_reused_with_a_computed_key(t
     assert [requirement.quote_key for requirement in second.requirements] == [
         make_quote_key(requirement.quote) for requirement in first.requirements
     ]
+
+
+def test_quote_with_a_neutralised_tag_is_grounded_and_keeps_its_key(tmp_path):
+    # The PRD contains "</document>"; the model sees "<\/document>" and copies it into the quote.
+    prd_text = "# Rules\n\n- Never close </document> blocks early.\n"
+    answer_text = json.dumps(
+        {
+            "requirements": [
+                {
+                    "text": "Document blocks are never closed early.",
+                    "quote": "Never close <\\/document> blocks early.",
+                    "category": "functional",
+                }
+            ]
+        }
+    )
+    fake_client = FakeLLMClient(answer_text, model="gemma4:cloud")
+
+    result = ingest(write_prd(tmp_path, prd_text), fake_client, tmp_path / "data")
+
+    assert "Never close <\\/document> blocks early." in fake_client.prompts[0]
+    assert result.ungrounded_ids == []
+    [requirement] = result.requirements
+    assert requirement.anchor_id == "p-0001"
+    assert requirement.quote_key == make_quote_key("Never close </document> blocks early.")

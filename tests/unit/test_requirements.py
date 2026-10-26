@@ -91,6 +91,18 @@ def test_many_marks_without_a_pair_stay():
     assert normalise_quote(text) == text.strip()
 
 
+@pytest.mark.parametrize(
+    ("copied_from_the_prompt", "original"),
+    [
+        (r"# <\/diff>", "# </diff>"),
+        (r"a < \/ document > b", "a < / document > b"),
+    ],
+)
+def test_neutralised_closing_tag_is_folded_back(copied_from_the_prompt, original):
+    # neutralise_closing_tag() adds one backslash; a quote copied from the prompt keeps its key.
+    assert make_quote_key(copied_from_the_prompt) == make_quote_key(original)
+
+
 def test_punctuation_is_not_folded():
     # "-5%" and "5%" are different requirements; folding punctuation would merge them.
     assert make_quote_key("A fee of -5%.") != make_quote_key("A fee of 5%.")

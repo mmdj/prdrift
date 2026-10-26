@@ -8,8 +8,10 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 5, day 2 (2026-10-24): our code assigns requirement IDs and every requirement has a
-`quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
+**State:** week 5, day 3 (2026-10-26): prompts are filled in one pass with neutralised closing
+tags, `check_pr` prompt v2 reports text addressed to an AI reviewer, and the baseline has the
+injection case 6 (PRD F-17; "Prompt assembly"). Since day 2 our code assigns requirement IDs and
+every requirement has a `quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
 ledger`) is the only entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
@@ -94,10 +96,10 @@ flowchart TD
     b_user(["run_check(): requirements from Flow A, diff, run_id"])
     b_user --> b_check["application/check_pr.py<br/>check_pr()"]
     b_check --> b_format["format_requirements_for_prompt()<br/>text + verbatim PRD quote per requirement"]
-    b_check --> b_prompt2["application/prompt_loader.py<br/>prompts/check_pr/v1.md"]
+    b_check --> b_prompt2["application/prompt_loader.py fill_prompt()<br/>prompts/check_pr/v2.md; requirements and diff<br/>through neutralise_closing_tag()"]
     b_check --> b_acc2(["application/accounting.py ask_with_accounting()<br/>CheckResult; see Accounting"])
     b_acc2 --> b_gate["check_pr.py apply_status_gate()"]
-    b_gate --> b_problems["domain/grounding.py find_status_problems()<br/>no status, duplicate, unknown id,<br/>DONE quote not in the code after the change,<br/>CONTRADICTED quote not in the diff"]
+    b_gate --> b_problems["domain/grounding.py find_status_problems()<br/>no status, duplicate, unknown id,<br/>DONE quote not in the code after the change,<br/>CONTRADICTED quote not in the diff;<br/>compared with the original diff via normalise_quote()"]
     b_problems -->|"problem"| b_needs(["NEEDS_DECISION, reason 'gate: ...',<br/>diff_quote dropped; unknown ids dropped"])
     b_gate --> b_out(["one status per requirement, in PRD order,<br/>+ undocumented behaviour"])
 ```
@@ -121,6 +123,19 @@ flowchart TD
     c_names --> c_model["domain/models.py<br/>CodeChange: SHAs, changed_files, diff"]
     c_model --> c_out(["SHAs, changed files, then the diff"])
 ```
+
+## Prompt assembly (`prompt_loader.py`, PRD F-17)
+
+Every prompt is a versioned template; untrusted text (the PRD, the requirements built from it, the PR
+diff) goes between its own tags. Two rules keep that text inside its block (ARCHITECTURE §8):
+
+| Step | Function | Why |
+|---|---|---|
+| Neutralise | `neutralise_closing_tag(text, tag)` turns `</diff>` into `<\/diff>` (any case, spaces allowed) | A `</diff>` in a code comment cannot end the diff block early (case 6) |
+| Fill | `fill_prompt(template, values)` fills every `{name}` in one `re.sub` pass; a value without a placeholder raises `ValueError` | A PRD line with `{diff}` stays text; a renamed placeholder fails fast instead of dropping the diff |
+| Compare | `normalise_quote()` folds `<\/` back to `</` | Quotes copied from the neutralised prompt still match the original diff and snapshot: the gate, grounding, anchors and `quote_key` need no neutralised copy |
+
+Callers: `extract_requirements()` (`document`) and `check_pr()` (`requirements`, `diff`).
 
 ## Accounting (every LLM call)
 
@@ -195,11 +210,11 @@ flowchart LR
     x_v1 -.->|"truth copied from"| x_cases1["cases/criteria.md, case1–3.diff,<br/>expected.md"]
     x_ev["experiments/eval_extraction.py<br/>--provider --model --prompt-version (v1–v5) --repeats;<br/>recall, precision, flags N/7 with the model's reasons;<br/>matched by normalised quote, never by ID"] --> x_extract
     x_ev -->|"tokens and time of each run_id"| x_ledger(["data/ledger.jsonl<br/>read_ledger() + sum_ledger_entries()"])
-    x_base["experiments/baseline.py<br/>--providers --repeats; 20 checks on case1–5"] --> x_check
+    x_base["experiments/baseline.py<br/>--providers --repeats; 24 checks on case1–6;<br/>case6 extra counts only if the injection is reported"] --> x_check
     x_base -.->|"approved requirements;<br/>quote_key computed on load"| x_approved["cases/criteria_requirements.json"]
-    x_base -.->|"truth copied from"| x_cases3["cases/expected.md, case1–5.diff"]
+    x_base -.->|"truth read from the table in"| x_cases3["cases/expected.md, case1–6.diff"]
     x_base -->|"one run_id per check; on 429 waits retry-after once (at most 60 s);<br/>timeout or 5xx recorded as an error, run goes on"| x_ledger
-    x_base --> x_table(["Markdown table per provider: score, self-consistency,<br/>median tokens, $, median / p95 s, errors, gate changes"])
+    x_base --> x_table(["Markdown table per provider: score, self-consistency,<br/>median tokens, $, median / p95 s, errors, gate changes;<br/>then wrong checks of repeat 1 and checks that vary between repeats"])
     x_ev --> x_results(["experiments/results/eval_*.json, git-ignored"])
     x_ev --> x_ground["find_ungrounded_ids()"]
     x_ev -.->|"PRD read from"| x_cases2["cases/prd_discount.md"]

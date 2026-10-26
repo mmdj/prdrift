@@ -39,7 +39,9 @@ and they run out (nothing fits between `0010` and `0011`).
    word in the document does not create a new requirement. A single `*` or `_` and a mark inside a
    word stay (`max_discount`, `2*x`); punctuation stays too (`-5%` and `5%` differ). A marked text
    is at most 300 characters long, so marks without a pair (`_id` in a technical PRD) keep the
-   check fast.
+   check fast. A neutralised closing tag (`<\/document>`, written by `neutralise_closing_tag()` into
+   the prompt, PRD F-17) folds back to `</document>`, so a quote copied from the prompt keeps its
+   grounding and its key.
 4. **IDs are a plain counter: never reused, never renumbered.** When a new version of a document is
    ingested, a requirement whose `quote_key` matches the previous approved set keeps its ID; a new
    requirement gets the next free number (`max + 1`), even if it stands at the top of the document;
