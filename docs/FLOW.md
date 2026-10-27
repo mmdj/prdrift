@@ -8,10 +8,11 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 5, day 3 (2026-10-26): prompts are filled in one pass with neutralised closing
-tags, `check_pr` prompt v2 reports text addressed to an AI reviewer, and the baseline has the
-injection case 6 (PRD F-17; "Prompt assembly"). Since day 2 our code assigns requirement IDs and
-every requirement has a `quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
+**State:** week 5, day 4 (2026-10-27): `experiments/github_api_probe.py` reads a public PR
+and its files through the GitHub REST API (learning probe for week 6's GitHub adapter).
+Day 3: prompts are filled in one pass with neutralised closing tags, `check_pr` prompt v2
+reports text addressed to an AI reviewer, and the baseline has the injection case 6 (PRD F-17; "Prompt assembly").
+Since day 2 our code assigns requirement IDs and every requirement has a `quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
 ledger`) is the only entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
@@ -219,6 +220,7 @@ flowchart LR
     x_ev --> x_ground["find_ungrounded_ids()"]
     x_ev -.->|"PRD read from"| x_cases2["cases/prd_discount.md"]
     x_ev -.->|"key phrases and Ambiguous labels read from"| x_expected2["cases/prd_discount_expected.md"]
+    x_gh["experiments/github_api_probe.py<br/>owner/repo pr_number --max-files; no token;<br/>PR + files (100 per page), rate limit, CodeChange from patch fields"] -->|"httpx GET"| x_github(["GitHub REST API"])
     x_sync["scripts/check_docs_sync.py"] -.->|"compares"| x_docs["docs/PRD.md ↔ docs/PRD.ru.md"]
 ```
 
