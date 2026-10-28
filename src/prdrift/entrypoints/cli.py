@@ -28,6 +28,7 @@ from prdrift.application.accounting import (
     new_run_id,
     read_ledger,
     sum_ledger_entries,
+    sum_run_entries,
 )
 from prdrift.application.check_pr import check_pr
 from prdrift.application.ingest_document import ingest_document
@@ -202,13 +203,13 @@ def run_check(arguments: argparse.Namespace) -> None:
     if not check_result.undocumented_behaviour:
         print("  none")
 
-    run_entries = [entry for entry in read_ledger(ledger_path) if entry.run_id == run_id]
-    if not run_entries:
+    run_totals = sum_run_entries(run_id, ledger_path)
+    if run_totals is None:
         # The ledger write failed and accounting.py logged the lost line. The check itself
         # worked, so this is not a failed run: say what is missing and exit with 0.
         print(f"run {run_id}: cost unknown (ledger line lost, see the error log)")
         return
-    print(format_run_summary(run_id, sum_ledger_entries(run_entries)))
+    print(format_run_summary(run_id, run_totals))
 
 
 def run_ledger(arguments: argparse.Namespace) -> None:

@@ -6,7 +6,7 @@ PRDrift checks a pull request against the requirements of its PRD. It reads the 
 Markdown), extracts the requirements with an LLM, and tells you for each requirement whether the
 code change does it, misses it or breaks it. It also lists behaviour that the PRD does not describe.
 
-Status: `v0.1.0` (milestone M1), a command-line prototype. Product requirements:
+Status: `v0.1.0` (milestone M1), a command-line prototype with a first HTTP API. Product requirements:
 [`docs/PRD.md`](docs/PRD.md); architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Quick start
@@ -71,6 +71,28 @@ Ollama.
    ```text
    anthropic | claude-opus-5-5 | 42 calls, 0 failed | 78019 in / 12514 out tokens | cost $0.5624 | median 3.3 s
    ```
+
+## Run the API
+
+The same check is available over HTTP. Start the server:
+
+```bash
+uv run --env-file .env uvicorn prdrift.entrypoints.api.app:app
+```
+
+The API has no authentication yet (planned for milestone M6), so anyone who reaches the port spends
+your LLM money: keep it on 127.0.0.1 (uvicorn's default) and never start it with `--host 0.0.0.0`.
+A bad `PRDRIFT_LLM_PROVIDER` or `PRDRIFT_LLM_TIMEOUT_SECONDS` stops the server at startup.
+
+Then open <http://127.0.0.1:8000/docs> for the interactive documentation. `GET /health` returns the
+version; `POST /v1/checks` takes the requirements (as `prdrift ingest` stores them; the server
+computes `quote_key` itself) and the diff as text, never as file paths, and returns the statuses,
+the run id, tokens and cost. Everything in a request goes into a paid prompt, so its size is
+limited: at most 300 requirements and 100 000 characters of requirement text in all, and a diff of
+at most 200 000 characters. Errors: 422 for a bad request (empty or too large requirements, a repeated
+`req_id`, a diff over the limit, an unknown provider), 502 when the provider fails or its answer is
+unusable, 503 when the server has no API key for the requested provider, 504 when the provider does
+not answer in time, 500 for anything else (details only in the server log).
 
 ## Development
 

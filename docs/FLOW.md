@@ -6,14 +6,19 @@ added, removed, renamed or rewired.
 
 Diagram rules (some Markdown viewers render all diagrams of a file on one page and silently drop
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
-`e_`, `g_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
+`e_`, `g_`, `h_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 5, day 4 (2026-10-27): `experiments/github_api_probe.py` reads a public PR
+**State:** week 5, 2026-10-28: second entry point, the HTTP API `entrypoints/api/app.py`
+(`GET /health`, `POST /v1/checks`; see "Entry point — HTTP API"; the server computes `quote_key`
+and limits the request size, because all of it goes into a paid prompt; a bad provider or timeout in
+`.env` stops the server at startup, a provider without its key gives 503); it and the CLI sum a run's
+cost with `accounting.sum_run_entries()`; `read_ledger()` skips a broken ledger line with a warning.
+Day 4 (2026-10-27): `experiments/github_api_probe.py` reads a public PR
 and its files through the GitHub REST API (learning probe for week 6's GitHub adapter).
 Day 3: prompts are filled in one pass with neutralised closing tags, `check_pr` prompt v2
 reports text addressed to an AI reviewer, and the baseline has the injection case 6 (PRD F-17; "Prompt assembly").
 Since day 2 our code assigns requirement IDs and every requirement has a `quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
-ledger`) is the only entry point; `check` reads stored requirements (Flow A) and a diff from a file
+ledger`) is the command-line entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
 `data/ledger.jsonl` (see "Accounting"); four providers (`ollama`, `ollama-openai`, `groq`,
@@ -36,7 +41,7 @@ flowchart TD
     e_parse -->|"ingest {prd}"| e_ingest["run_ingest(): Flow A"]
     e_parse -->|"check {prd} --diff FILE, or --repo --base --head"| e_check["run_check(): diff first (Flow C or file),<br/>then Flow A (cached), then Flow B with a new run_id"]
     e_parse -->|"ledger"| e_ledger["run_ledger(): read_ledger()<br/>grouped by provider + model"]
-    e_check --> e_sum["accounting.py sum_ledger_entries()<br/>ledger lines of this run_id;<br/>first line says requirements new or reused"]
+    e_check --> e_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id;<br/>first line says requirements new or reused"]
     e_check -->|"no ledger line: write failed"| e_lost(["cost unknown; exit 0"])
     e_ledger --> e_sum
     e_ingest --> e_ok(["stdout: results; exit 0"])
@@ -45,6 +50,31 @@ flowchart TD
     e_ingest -->|"same errors"| e_fail
     e_check -->|"LLMTimeoutError"| e_timeout(["exit 1: provider/model did not answer in N s;<br/>try again later or use --provider: ready providers<br/>(key set) with another model, factory.list_ready_providers()"])
     e_ingest -->|"LLMTimeoutError"| e_timeout
+```
+
+## Entry point — HTTP API (`entrypoints/api/app.py`)
+
+`uv run uvicorn prdrift.entrypoints.api.app:app` serves a FastAPI app (`/docs` for the OpenAPI
+page). The request carries requirements and diff as text, never a file path (path traversal), so
+Flow A and Flow C are not called: the caller sends requirements that `prdrift ingest` stored.
+At startup, `lifespan()` builds the default client once (`make_llm_client(PRDRIFT_LLM_PROVIDER)`):
+an unknown provider, a bad timeout or a missing key for the default provider stops the server
+before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    h_user(["HTTP client"])
+    h_user -->|"GET /health"| h_health(["200: status ok + package version"])
+    h_user -->|"POST /v1/checks"| h_body["CheckRequest (pydantic):<br/>1-300 RequirementInput (no quote_key; text, quote,<br/>reason length limits; 100 000 chars in all),<br/>diff 1-200 000 chars, provider in DEFAULT_MODELS or null,<br/>req_id unique"]
+    h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])
+    h_body -->|"provider not in list_ready_providers():<br/>no API key on this server"| h_503(["503 'provider X is not configured<br/>on this server' + run_id"])
+    h_body --> h_route["create_check(): new run_id,<br/>to_requirement(): quote_key computed on the server<br/>(a sent one is ignored),<br/>make_llm_client(provider or PRDRIFT_LLM_PROVIDER),<br/>check_pr(): Flow B"]
+    h_route --> h_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id"]
+    h_sum --> h_ok(["200 CheckResponse: run_id, statuses,<br/>undocumented behaviour, tokens, cost_usd<br/>(null tokens when the ledger line was lost)"])
+    h_route -->|"LLMTimeoutError"| h_504(["504 + run_id"])
+    h_route -->|"LLMResponseError, LLMProviderError,<br/>answer breaks CheckResult"| h_502(["502 + run_id"])
+    h_route -->|"anything else"| h_500(["500 'internal error, see the server log' + run_id;<br/>full error only in the log"])
 ```
 
 ## Flow A — ingest a document (`ingest_document.py`)
@@ -156,7 +186,7 @@ flowchart TD
     g_validate -->|"ValidationError"| g_line
     g_validate -->|"valid"| g_line["application/accounting.py LedgerEntry<br/>tokens, cache tokens, ms, cost_usd, ok, error_type,<br/>model_version, input_hash, tenant_id, stop_reason"]
     g_line --> g_cost["domain/cost.py<br/>compute_cost_usd(): None for free providers"]
-    g_line --> g_file(["data/ledger.jsonl, one JSON line per call;<br/>read_ledger() reads it back"])
+    g_line --> g_file(["data/ledger.jsonl, one JSON line per call;<br/>read_ledger() reads it back,<br/>skips a broken line with a WARNING"])
     g_line -->|"write fails: OSError"| g_lost(["ERROR log with the whole line;<br/>the answer or the original error still goes on"])
     g_file -->|"failed call"| g_raise(["the same exception reaches the caller"])
     g_file -->|"ok"| g_result(["validated ExtractionResult or CheckResult"])
@@ -230,7 +260,7 @@ flowchart LR
 |---|---|
 | `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
-| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`; `data/ledger.jsonl` |
+| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`, `sum_run_entries()` (one run, shared by CLI and API); `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; the model's schema is `ExtractedRequirement`, so `req_id`, `quote_key` and `anchor_id` (filled by our code) are hidden from it |
 | `src/prdrift/domain/requirements.py` | `normalise_quote()` (whitespace, case, typography, paired Markdown marks; shared by the quote key and grounding), `collapse_whitespace()`, `make_quote_key()`, `assign_requirement_ids()`, `validate_stored_requirement()` |
@@ -238,4 +268,5 @@ flowchart LR
 | `tests/conftest.py` | autouse fixture: the default ledger and `config.DATA_DIR` point into each test's `tmp_path` |
 | `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json` (checked with `ast`) |
 | `tests/unit/test_cli.py` | `prdrift check` / `ledger` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
+| `tests/unit/test_api.py` | `/health` and `/v1/checks` through FastAPI's `TestClient` with a fake client: 200, 422 (incl. size limits, duplicate `req_id`), 502, 503, 504, 500 without the error text; a sent `quote_key` is replaced by the server's; startup fails on a bad provider or timeout |
 | `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |

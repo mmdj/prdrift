@@ -3,7 +3,12 @@ import json
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from prdrift.application.accounting import ask_with_accounting, new_run_id, read_ledger
+from prdrift.application.accounting import (
+    ask_with_accounting,
+    new_run_id,
+    read_ledger,
+    sum_run_entries,
+)
 from prdrift.application.llm_client import LLMAnswer, LLMProviderError, LLMResponseError
 from prdrift.domain.snapshot import compute_sha256
 from tests.fakes import FakeLLMClient
@@ -221,3 +226,33 @@ def test_default_ledger_in_tests_is_a_temporary_file(tmp_path):
     ask_with_accounting(make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1")
 
     assert len(read_ledger(tmp_path / "default_ledger.jsonl")) == 1
+
+
+def test_sum_run_entries_adds_only_the_lines_of_that_run(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    fake_client = FakeLLMClient('{"items": ["a"]}', input_tokens=10, output_tokens=2)
+    ask(fake_client, ledger_path, run_id="run-1")
+    ask(fake_client, ledger_path, run_id="run-1")
+    ask(fake_client, ledger_path, run_id="run-2")
+
+    totals = sum_run_entries("run-1", ledger_path)
+
+    assert (totals.call_count, totals.input_tokens, totals.output_tokens) == (2, 20, 4)
+
+
+def test_sum_run_entries_is_none_for_a_run_without_lines(tmp_path):
+    assert sum_run_entries("lost-run", tmp_path / "ledger.jsonl") is None
+
+
+def test_broken_ledger_line_is_skipped_with_a_warning(tmp_path, caplog):
+    ledger_path = tmp_path / "ledger.jsonl"
+    ask(FakeLLMClient('{"items": ["a"]}'), ledger_path, run_id="before")
+    # A line cut in the middle of a write, as a killed program leaves it.
+    with ledger_path.open("a", encoding="utf-8") as ledger_file:
+        ledger_file.write('{"timestamp": "2026-10-28T\n')
+    ask(FakeLLMClient('{"items": ["a"]}'), ledger_path, run_id="after")
+
+    entries = read_ledger(ledger_path)
+
+    assert [entry.run_id for entry in entries] == ["before", "after"]
+    assert "line 2 is broken, skipped" in caplog.text

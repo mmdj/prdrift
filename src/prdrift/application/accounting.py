@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from prdrift.application.llm_client import LLMAnswer, LLMClient, LLMResponseError
 from prdrift.config import DATA_DIR
@@ -153,13 +153,23 @@ def append_ledger_entry(entry: LedgerEntry, ledger_path: Path | None = None) -> 
 
 
 def read_ledger(ledger_path: Path | None = None) -> list[LedgerEntry]:
-    """Return all ledger entries in file order; an empty list when there is no ledger yet."""
+    """Return all valid ledger entries in file order; skip a broken line with a warning."""
     if ledger_path is None:
         ledger_path = LEDGER_PATH
     if not ledger_path.is_file():
         return []
-    lines = ledger_path.read_text(encoding="utf-8").splitlines()
-    return [LedgerEntry.model_validate_json(line) for line in lines if line.strip()]
+    entries = []
+    for line_number, line in enumerate(ledger_path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            entries.append(LedgerEntry.model_validate_json(line))
+        except ValidationError:
+            # A program killed in the middle of a write leaves a cut last line, and a hand edit
+            # can break any line. One bad line must not hide all the others, or fail a check
+            # whose LLM call is already paid.
+            logger.warning("ledger %s: line %d is broken, skipped", ledger_path, line_number)
+    return entries
 
 
 class LedgerTotals(BaseModel):
@@ -192,3 +202,11 @@ def sum_ledger_entries(entries: list[LedgerEntry]) -> LedgerTotals:
         # Median, not mean: one slow "cold start" call would pull the mean far up.
         median_duration_ms=statistics.median(durations),
     )
+
+
+def sum_run_entries(run_id: str, ledger_path: Path | None = None) -> LedgerTotals | None:
+    """Add up the ledger lines of one run; None when the run has no line (the write failed)."""
+    run_entries = [entry for entry in read_ledger(ledger_path) if entry.run_id == run_id]
+    if not run_entries:
+        return None
+    return sum_ledger_entries(run_entries)
