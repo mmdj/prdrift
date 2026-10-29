@@ -103,30 +103,15 @@ def ask_with_accounting[ModelT: BaseModel](
         raise
     finally:
         # Runs on success and on failure, after the return value or the exception is ready.
-        duration_ms = round((time.perf_counter() - start_time) * 1000)
-        input_tokens = answer.input_tokens if answer else None
-        output_tokens = answer.output_tokens if answer else None
-        entry = LedgerEntry(
-            timestamp=datetime.now(UTC).isoformat(),
-            run_id=run_id,
-            tenant_id=LOCAL_TENANT_ID,
-            provider=llm_client.provider,
-            model=llm_client.model,
-            model_version=answer.model_version if answer else None,
+        entry = make_ledger_entry(
+            llm_client=llm_client,
+            prompt=prompt,
             prompt_name=prompt_name,
             prompt_version=prompt_version,
-            input_hash=compute_sha256(prompt.encode("utf-8")),
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cache_read_input_tokens=answer.cache_read_input_tokens if answer else None,
-            cache_write_input_tokens=answer.cache_write_input_tokens if answer else None,
-            duration_ms=duration_ms,
-            cost_usd=compute_cost_usd(
-                llm_client.provider, llm_client.model, input_tokens, output_tokens
-            ),
-            stop_reason=answer.stop_reason if answer else None,
-            ok=error is None,
-            error_type=type(error).__name__ if error else None,
+            run_id=run_id,
+            answer=answer,
+            error=error,
+            duration_ms=round((time.perf_counter() - start_time) * 1000),
         )
         # Only paid calls: a free provider (Groq) may report cache tokens, but costs nothing anyway.
         has_cache_tokens = bool(entry.cache_read_input_tokens or entry.cache_write_input_tokens)
@@ -141,6 +126,46 @@ def ask_with_accounting[ModelT: BaseModel](
             # The call is already paid: losing its answer (or its real error) would make us pay
             # twice. So the run goes on, and the whole line goes to the log, where the fact survives.
             logger.exception("ledger write failed; lost ledger line: %s", entry.model_dump_json())
+
+
+def make_ledger_entry(
+    # "*": every argument must be passed by name, so two strings such as prompt_name and
+    # prompt_version can never swap places by accident.
+    *,
+    llm_client: LLMClient,
+    prompt: str,
+    prompt_name: str,
+    prompt_version: str,
+    run_id: str,
+    answer: LLMAnswer | None,
+    error: BaseException | None,
+    duration_ms: int,
+) -> LedgerEntry:
+    """Return the ledger line of one call; answer is None when no answer came back at all."""
+    input_tokens = answer.input_tokens if answer else None
+    output_tokens = answer.output_tokens if answer else None
+    return LedgerEntry(
+        timestamp=datetime.now(UTC).isoformat(),
+        run_id=run_id,
+        tenant_id=LOCAL_TENANT_ID,
+        provider=llm_client.provider,
+        model=llm_client.model,
+        model_version=answer.model_version if answer else None,
+        prompt_name=prompt_name,
+        prompt_version=prompt_version,
+        input_hash=compute_sha256(prompt.encode("utf-8")),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_input_tokens=answer.cache_read_input_tokens if answer else None,
+        cache_write_input_tokens=answer.cache_write_input_tokens if answer else None,
+        duration_ms=duration_ms,
+        cost_usd=compute_cost_usd(
+            llm_client.provider, llm_client.model, input_tokens, output_tokens
+        ),
+        stop_reason=answer.stop_reason if answer else None,
+        ok=error is None,
+        error_type=type(error).__name__ if error else None,
+    )
 
 
 def append_ledger_entry(entry: LedgerEntry, ledger_path: Path | None = None) -> None:
@@ -159,7 +184,8 @@ def read_ledger(ledger_path: Path | None = None) -> list[LedgerEntry]:
     if not ledger_path.is_file():
         return []
     entries = []
-    for line_number, line in enumerate(ledger_path.read_text(encoding="utf-8").splitlines(), 1):
+    lines = ledger_path.read_text(encoding="utf-8").splitlines()
+    for line_number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:

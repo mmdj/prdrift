@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 
 from prdrift.domain.models import Anchor, Snapshot
-from prdrift.domain.snapshot import compute_sha256
+from prdrift.domain.snapshot import add_open_heading, compute_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def read_markdown_snapshot(path: Path) -> Snapshot:
     markdown = text.replace("\r\n", "\n").replace("\r", "\n")
 
     anchors: list[Anchor] = []
-    # Open headings as (level, text), from the top down, the same way as in the docx reader.
+    # Open headings as (level, text), from the top down (see add_open_heading()).
     open_headings: list[tuple[int, str]] = []
     # splitlines(), not split("\n"): find_anchor_for_quote cuts lines the same way, so snapshot_line
     # stays right even with rare separators such as U+2028 from text pasted out of Word.
@@ -41,14 +41,8 @@ def read_markdown_snapshot(path: Path) -> Snapshot:
             continue
         heading_level = get_heading_level(stripped_line)
         if heading_level is not None:
-            # A new heading closes every open heading at its level and below.
-            open_headings = [
-                (level, heading_text)
-                for level, heading_text in open_headings
-                if level < heading_level
-            ]
             heading_text = stripped_line.lstrip("#").strip()
-            open_headings.append((heading_level, heading_text))
+            open_headings = add_open_heading(open_headings, heading_level, heading_text)
         # Headings, list items and paragraph lines all get an anchor: a quote is found per line.
         block_number = len(anchors)
         anchors.append(

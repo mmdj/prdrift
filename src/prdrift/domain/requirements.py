@@ -58,12 +58,12 @@ def collapse_whitespace(text: str) -> str:
 
 def remove_markdown_marks(text: str) -> str:
     """Remove paired Markdown emphasis and code marks; single "*" and "_" stay."""
-    removed_count = 1
     # Nested marks such as ***text*** need a second pass: one pass removes only the outer pair.
     # The loop ends because every removal makes the text shorter.
-    while removed_count:
+    while True:
         text, removed_count = MARKDOWN_MARK_PAIR.subn(r"\2", text)
-    return text
+        if removed_count == 0:
+            return text
 
 
 def normalise_quote(quote: str) -> str:

@@ -148,10 +148,11 @@ class OpenAICompatibleClient(LLMClient):
         duration_ms = round((time.perf_counter() - start_time) * 1000)
         choice = response.choices[0]
         # usage can be missing on some OpenAI-compatible servers.
-        input_tokens = response.usage.prompt_tokens if response.usage else None
-        output_tokens = response.usage.completion_tokens if response.usage else None
+        usage = response.usage
+        input_tokens = usage.prompt_tokens if usage else None
+        output_tokens = usage.completion_tokens if usage else None
         # Prompt-cache counts, when the server reports them (OpenAI does; Groq and Ollama may not).
-        prompt_details = response.usage.prompt_tokens_details if response.usage else None
+        prompt_details = usage.prompt_tokens_details if usage else None
         # content can be None (empty answer); "" then fails validation with a clear error.
         answer_text = choice.message.content or ""
         answer = LLMAnswer(

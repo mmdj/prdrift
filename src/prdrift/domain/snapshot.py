@@ -1,4 +1,4 @@
-"""Snapshot helpers: content hash and quote → anchor lookup.
+"""Snapshot helpers: content hash, heading path and quote → anchor lookup.
 
 Pure functions, no I/O.
 """
@@ -12,6 +12,20 @@ from prdrift.domain.models import Anchor, Snapshot
 def compute_sha256(data: bytes) -> str:
     """Return the SHA-256 fingerprint of the data as a 64-character hex string."""
     return hashlib.sha256(data).hexdigest()
+
+
+def add_open_heading(
+    open_headings: list[tuple[int, str]], level: int, text: str
+) -> list[tuple[int, str]]:
+    """Return the open headings after a new heading: it closes every heading at its level and below.
+
+    Open headings are (level, text) pairs from the top down. Levels are stored, not list positions,
+    because a document may start at level 2 or skip a level.
+    """
+    still_open = [
+        (open_level, open_text) for open_level, open_text in open_headings if open_level < level
+    ]
+    return [*still_open, (level, text)]
 
 
 def find_anchor_for_quote(snapshot: Snapshot, quote: str) -> Anchor | None:

@@ -96,14 +96,13 @@ def check_pr(
 ) -> CheckResult:
     """Ask the model for the status of every requirement in this diff and return it checked."""
     template = load_prompt(PROMPT_NAME, prompt_version)
+    requirements_text = format_requirements_for_prompt(requirements)
     # Both blocks are untrusted text (the PRD and the PR author's code): a closing tag inside them
     # must not end their block early (ARCHITECTURE §8, PRD F-17).
     prompt = fill_prompt(
         template,
         {
-            "requirements": neutralise_closing_tag(
-                format_requirements_for_prompt(requirements), "requirements"
-            ),
+            "requirements": neutralise_closing_tag(requirements_text, "requirements"),
             "diff": neutralise_closing_tag(diff, "diff"),
         },
     )

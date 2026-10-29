@@ -33,7 +33,7 @@ from prdrift.application.accounting import (
 from prdrift.application.check_pr import check_pr
 from prdrift.application.ingest_document import ingest_document
 from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
-from prdrift.domain.models import Requirement
+from prdrift.domain.models import CheckResult, Requirement
 from prdrift.domain.requirements import collapse_whitespace
 
 logger = logging.getLogger(__name__)
@@ -169,6 +169,21 @@ def read_diff(arguments: argparse.Namespace) -> str:
     return get_code_change(arguments.repo, arguments.base, arguments.head).diff
 
 
+def print_check_result(check_result: CheckResult) -> None:
+    """Print one line per requirement status, then the undocumented behaviour."""
+    for requirement_status in check_result.statuses:
+        diff_quote = requirement_status.diff_quote or "-"
+        print(
+            f"{requirement_status.req_id} | {requirement_status.status} | "
+            f"{requirement_status.reason} | {diff_quote}"
+        )
+    print("Undocumented behaviour:")
+    for behaviour in check_result.undocumented_behaviour:
+        print(f"  - {behaviour}")
+    if not check_result.undocumented_behaviour:
+        print("  none")
+
+
 def run_check(arguments: argparse.Namespace) -> None:
     """Check one diff against the PRD's stored requirements and print statuses and cost."""
     llm_client = make_llm_client(arguments.provider, arguments.model)
@@ -191,17 +206,7 @@ def run_check(arguments: argparse.Namespace) -> None:
         print("requirements: reused")
     else:
         print("requirements: new (extracted now; its cost is in the ledger, not in this run)")
-    for requirement_status in check_result.statuses:
-        diff_quote = requirement_status.diff_quote or "-"
-        print(
-            f"{requirement_status.req_id} | {requirement_status.status} | "
-            f"{requirement_status.reason} | {diff_quote}"
-        )
-    print("Undocumented behaviour:")
-    for behaviour in check_result.undocumented_behaviour:
-        print(f"  - {behaviour}")
-    if not check_result.undocumented_behaviour:
-        print("  none")
+    print_check_result(check_result)
 
     run_totals = sum_run_entries(run_id, ledger_path)
     if run_totals is None:

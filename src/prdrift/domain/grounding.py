@@ -3,7 +3,7 @@
 Pure functions, no I/O. This is the cheap, deterministic check that catches invented quotes.
 """
 
-from prdrift.domain.models import CheckResult, Requirement
+from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 from prdrift.domain.requirements import normalise_quote
 
 # Statuses that claim something about the code; such a claim needs a quote from the diff.
@@ -54,6 +54,24 @@ def remove_deleted_lines(diff: str) -> str:
     return "\n".join(line for line in diff.splitlines() if not line.startswith("-"))
 
 
+def find_quote_problem(
+    requirement_status: RequirementStatus, whole_diff_code: str, code_after_change: str
+) -> str | None:
+    """Return why a DONE or CONTRADICTED quote does not prove its status, or None if it does."""
+    status = requirement_status.status
+    # A DONE or CONTRADICTED claim is a claim about code, so the code must be in the diff.
+    if not requirement_status.diff_quote:
+        return f"{status} without a diff_quote"
+    if status == "DONE":
+        # Deleted code cannot prove that something is done.
+        if not is_quote_in_source(requirement_status.diff_quote, code_after_change):
+            return "DONE quote not found in the code after the change"
+        return None
+    if not is_quote_in_source(requirement_status.diff_quote, whole_diff_code):
+        return f"{status} quote not found in the diff"
+    return None
+
+
 def find_status_problems(
     requirements: list[Requirement], check_result: CheckResult, diff: str
 ) -> dict[str, str]:
@@ -80,15 +98,11 @@ def find_status_problems(
         elif req_id in seen_ids:
             problems[req_id] = "more than one status for this requirement"
         elif requirement_status.status in STATUSES_THAT_NEED_A_QUOTE:
-            # A DONE or CONTRADICTED claim is a claim about code, so the code must be in the diff.
-            if not requirement_status.diff_quote:
-                problems[req_id] = f"{requirement_status.status} without a diff_quote"
-            elif requirement_status.status == "DONE":
-                # Deleted code cannot prove that something is done.
-                if not is_quote_in_source(requirement_status.diff_quote, code_after_change):
-                    problems[req_id] = "DONE quote not found in the code after the change"
-            elif not is_quote_in_source(requirement_status.diff_quote, whole_diff_code):
-                problems[req_id] = f"{requirement_status.status} quote not found in the diff"
+            quote_problem = find_quote_problem(
+                requirement_status, whole_diff_code, code_after_change
+            )
+            if quote_problem is not None:
+                problems[req_id] = quote_problem
         seen_ids.add(req_id)
 
     for requirement in requirements:

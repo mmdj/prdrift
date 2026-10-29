@@ -1,3 +1,5 @@
+import pytest
+
 from prdrift.domain.grounding import (
     find_status_problems,
     find_ungrounded_ids,
@@ -134,12 +136,13 @@ def test_status_for_unknown_requirement_is_a_problem():
     }
 
 
-def test_done_without_quote_is_a_problem():
+@pytest.mark.parametrize("status", ["DONE", "CONTRADICTED"])
+def test_status_about_code_without_quote_is_a_problem(status):
     check_result = make_check_result(
-        RequirementStatus(req_id="REQ-001", status="DONE", reason="looks done")
+        RequirementStatus(req_id="REQ-001", status=status, reason="no proof given")
     )
     assert find_status_problems([make_requirement("REQ-001")], check_result, DIFF) == {
-        "REQ-001": "DONE without a diff_quote"
+        "REQ-001": f"{status} without a diff_quote"
     }
 
 

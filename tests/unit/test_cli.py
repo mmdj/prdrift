@@ -86,6 +86,27 @@ def test_check_with_diff_file_prints_statuses_and_exits_0(tmp_path, monkeypatch,
     assert "cost n/a (free provider)" in output
 
 
+def test_check_prints_each_undocumented_behaviour(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    check_answer = json.loads(CHECK_ANSWER)
+    check_answer["undocumented_behaviour"] = [
+        "Staff accounts get the discount too.",
+        "Orders over 1000 get free delivery.",
+    ]
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER, json.dumps(check_answer)]))
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert (
+        "Undocumented behaviour:\n"
+        "  - Staff accounts get the discount too.\n"
+        "  - Orders over 1000 get free delivery.\n"
+    ) in output
+    assert "  none" not in output
+
+
 def test_repo_without_head_is_a_usage_error(tmp_path, capsys):
     prd_path, _ = write_inputs(tmp_path)
 

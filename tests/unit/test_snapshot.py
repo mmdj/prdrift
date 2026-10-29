@@ -1,5 +1,5 @@
 from prdrift.domain.models import Anchor, Snapshot
-from prdrift.domain.snapshot import compute_sha256, find_anchor_for_quote
+from prdrift.domain.snapshot import add_open_heading, compute_sha256, find_anchor_for_quote
 
 MARKDOWN = "# Requirements\n\nOrders with a total of 100 or more get a 10% discount.\n"
 
@@ -45,3 +45,18 @@ def test_quote_split_by_extra_spaces_is_found():
 
 def test_paraphrase_has_no_anchor():
     assert find_anchor_for_quote(make_snapshot(), "Orders above 100 get 10% off.") is None
+
+
+def test_new_heading_closes_headings_at_its_level_and_below():
+    open_headings = [(1, "Discounts"), (2, "Rules"), (3, "Limits")]
+    assert add_open_heading(open_headings, 2, "Exceptions") == [(1, "Discounts"), (2, "Exceptions")]
+
+
+def test_deeper_heading_keeps_open_headings():
+    assert add_open_heading([(1, "Discounts")], 3, "Limits") == [(1, "Discounts"), (3, "Limits")]
+
+
+def test_add_open_heading_does_not_change_the_given_list():
+    open_headings = [(1, "Discounts")]
+    add_open_heading(open_headings, 1, "Payments")
+    assert open_headings == [(1, "Discounts")]

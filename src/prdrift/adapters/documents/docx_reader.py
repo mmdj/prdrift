@@ -15,7 +15,7 @@ from docx.text.paragraph import Paragraph
 from prdrift.config import configure_logging
 from prdrift.domain.models import Anchor, DocComment, Snapshot
 from prdrift.domain.requirements import collapse_whitespace
-from prdrift.domain.snapshot import compute_sha256
+from prdrift.domain.snapshot import add_open_heading, compute_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -138,8 +138,7 @@ def read_docx_snapshot(path: Path) -> Snapshot:
     blocks: list[str] = []
     anchors: list[Anchor] = []
     anchor_id_by_comment_id: dict[str, str] = {}
-    # Open headings as (level, text), from the top down. Levels are stored, not list positions,
-    # because a document may start at Heading 2 or skip a level.
+    # Open headings as (level, text), from the top down (see add_open_heading()).
     open_headings: list[tuple[int, str]] = []
     # Counts every paragraph of the body, table cells included, written to the snapshot or not.
     paragraph_index = 0
@@ -171,13 +170,7 @@ def read_docx_snapshot(path: Path) -> Snapshot:
                 continue
             heading_level = get_heading_level(item)
             if heading_level is not None:
-                # A new heading closes every open heading at its level and below.
-                open_headings = [
-                    (level, heading_text)
-                    for level, heading_text in open_headings
-                    if level < heading_level
-                ]
-                open_headings.append((heading_level, text))
+                open_headings = add_open_heading(open_headings, heading_level, text)
                 add_block("#" * heading_level + " " + text, current_index, comment_ids)
             elif is_list_item(item):
                 # "•Item" → "Item"; a paragraph made only of a bullet sign keeps its text.
