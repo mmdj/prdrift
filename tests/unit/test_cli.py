@@ -332,3 +332,40 @@ def test_timeout_hint_without_alternatives_says_only_try_again_later(monkeypatch
         "ollama/gemma4:cloud did not answer in 61 s; the provider may be overloaded, "
         "try again later"
     )
+
+
+def test_config_prints_the_defaults_when_there_is_no_file(tmp_path, capsys):
+    exit_code = cli.main(["config", "--file", str(tmp_path / ".prdrift.yml")])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "budget_usd_per_pr: 0.05" in output
+    assert "- security" in output
+
+
+def test_config_with_a_broken_file_exits_1_with_one_line_per_problem(tmp_path, capsys):
+    config_path = tmp_path / ".prdrift.yml"
+    config_path.write_text("ignore_paths: [docs/**]\nbudget_usd_per_pr: 0\n", encoding="utf-8")
+
+    exit_code = cli.main(["config", "--file", str(config_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert captured.err.startswith("error: .prdrift.yml is not a valid PRDrift config:\n")
+    assert "  budget_usd_per_pr: " in captured.err
+    assert "  ignore_paths: Extra inputs are not permitted" in captured.err
+
+
+def test_config_prints_a_hebrew_path_as_it_is(tmp_path, capsys):
+    config_path = tmp_path / ".prdrift.yml"
+    # A Hebrew file name, written as escapes so the test source stays ASCII.
+    hebrew_path = "docs/\u05de\u05e1\u05de\u05da.md"
+    config_path.write_text(
+        f"documents:\n  - prd: {hebrew_path}\n    paths: [src/**]\n", encoding="utf-8"
+    )
+
+    exit_code = cli.main(["config", "--file", str(config_path)])
+
+    assert exit_code == 0
+    assert f"- prd: {hebrew_path}" in capsys.readouterr().out

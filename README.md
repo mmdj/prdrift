@@ -72,6 +72,22 @@ Ollama.
    anthropic | claude-opus-5-5 | 42 calls, 0 failed | 78019 in / 12514 out tokens | cost $0.5624 | median 3.3 s
    ```
 
+## Repository config
+
+A repository can keep its PRDrift settings in `.prdrift.yml` in its root folder: which source PRD
+covers which code, ignored paths, critical categories, the budget per PR check and the triggers
+(PRD F-13). Every field is optional; [`cases/prdrift.yml`](cases/prdrift.yml) is a commented
+example. Check a file and see the settings with the defaults filled in:
+
+```bash
+uv run prdrift config --file cases/prdrift.yml
+```
+
+The file is untrusted input from the client's repository: it is read with `yaml.safe_load`;
+aliases, duplicate keys and deep nesting are refused; unknown fields fail (a typo like
+`ignore_paths` is reported, not ignored); paths must stay inside the repository; secrets never go
+there (they stay in `.env`). A broken file gives one line per problem and exit code 1.
+
 ## Run the API
 
 The same check is available over HTTP. Start the server:

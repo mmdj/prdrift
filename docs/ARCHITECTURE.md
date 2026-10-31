@@ -149,8 +149,8 @@ prdrift/
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
 │   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
 │   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
-│   └── config.py                   # os.environ settings (run mode, provider, timeout; ADR-0013) and
-│                                   #   DATA_DIR; pydantic-settings when .prdrift.yml arrives (wk 5–6)
+│   └── config.py                   # os.environ settings (run mode, provider, timeout; ADR-0013),
+│                                   #   DATA_DIR; .prdrift.yml → RepositoryConfig (PyYAML + Pydantic)
 ├── evals/                          # generator.py, cases/, run_evals.py, reports/
 ├── tests/                          # conftest.py (data/ → tmp_path), fakes.py (FakeLLMClient),
 │                                   #   unit/, contract/, integration/ (real git, later Postgres)

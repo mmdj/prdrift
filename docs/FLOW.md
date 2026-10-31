@@ -8,7 +8,9 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `h_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 5, 2026-10-28: second entry point, the HTTP API `entrypoints/api/app.py`
+**State:** week 5, 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
+`config.RepositoryConfig` with `load_repository_config()` and prints the effective settings; nothing
+uses them yet (the webhook flow of week 6 will). 2026-10-28: second entry point, the HTTP API `entrypoints/api/app.py`
 (`GET /health`, `POST /v1/checks`; see "Entry point — HTTP API"; the server computes `quote_key`
 and limits the request size, because all of it goes into a paid prompt; a bad provider or timeout in
 `.env` stops the server at startup, a provider without its key gives 503); it and the CLI sum a run's
@@ -18,7 +20,7 @@ and its files through the GitHub REST API (learning probe for week 6's GitHub ad
 Day 3: prompts are filled in one pass with neutralised closing tags, `check_pr` prompt v2
 reports text addressed to an AI reviewer, and the baseline has the injection case 6 (PRD F-17; "Prompt assembly").
 Since day 2 our code assigns requirement IDs and every requirement has a `quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | check |
-ledger`) is the command-line entry point; `check` reads stored requirements (Flow A) and a diff from a file
+ledger | config`) is the command-line entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
 `data/ledger.jsonl` (see "Accounting"); four providers (`ollama`, `ollama-openai`, `groq`,
@@ -35,7 +37,7 @@ parses the command line and turns expected errors into one stderr line.
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    e_user(["uv run prdrift ingest, check or ledger"])
+    e_user(["uv run prdrift ingest, check, ledger or config"])
     e_user --> e_parse["entrypoints/cli.py main()<br/>argparse + check_arguments()"]
     e_parse -->|"wrong command line, missing file,<br/>--repo without --base / --head"| e_usage(["exit 2, usage on stderr"])
     e_parse -->|"ingest {prd}"| e_ingest["run_ingest(): Flow A"]
@@ -44,6 +46,9 @@ flowchart TD
     e_check --> e_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id;<br/>first line says requirements new or reused"]
     e_check -->|"no ledger line: write failed"| e_lost(["cost unknown; exit 0"])
     e_ledger --> e_sum
+    e_parse -->|"config --file PATH<br/>(default .prdrift.yml)"| e_config["run_config(): config.load_repository_config()<br/>no file or empty file → defaults; max 64 KB;<br/>events: no aliases, at most 10 levels;<br/>compose: no duplicate keys; then safe_load,<br/>unknown fields fail"]
+    e_config -->|"valid"| e_config_ok(["stdout: settings as YAML, defaults filled in; exit 0"])
+    e_config -->|"RepositoryConfigError"| e_config_fail(["exit 1, stderr: file + line,<br/>or one line per broken field"])
     e_ingest --> e_ok(["stdout: results; exit 0"])
     e_sum --> e_ok
     e_check -->|"GitCommandError, LLMResponseError, LLMProviderError,<br/>ValidationError, ValueError"| e_fail(["exit 1, one line on stderr;<br/>traceback only in DEBUG logs"])
@@ -258,7 +263,7 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `load_repository_config()`, `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`, `sum_run_entries()` (one run, shared by CLI and API); `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
@@ -266,7 +271,7 @@ flowchart LR
 | `src/prdrift/domain/requirements.py` | `normalise_quote()` (whitespace, case, typography, paired Markdown marks; shared by the quote key and grounding), `collapse_whitespace()`, `make_quote_key()`, `assign_requirement_ids()`, `validate_stored_requirement()` |
 | `tests/unit/test_*.py` | One test file per module above; no test calls a real model |
 | `tests/conftest.py` | autouse fixture: the default ledger and `config.DATA_DIR` point into each test's `tmp_path` |
-| `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json` (checked with `ast`) |
-| `tests/unit/test_cli.py` | `prdrift check` / `ledger` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
+| `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json`; rule 4: no `yaml.load` and its unsafe relatives in `src/` (both checked with `ast`) |
+| `tests/unit/test_cli.py` | `prdrift check` / `ledger` / `config` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
 | `tests/unit/test_api.py` | `/health` and `/v1/checks` through FastAPI's `TestClient` with a fake client: 200, 422 (incl. size limits, duplicate `req_id`), 502, 503, 504, 500 without the error text; a sent `quote_key` is replaced by the server's; startup fails on a bad provider or timeout |
 | `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |

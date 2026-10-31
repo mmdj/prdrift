@@ -34,3 +34,49 @@ def test_only_the_accounting_wrapper_calls_an_llm_client():
 def test_the_wrapper_itself_is_found_by_the_check():
     # Guards the test above: if the search broke, it would pass on any code.
     assert find_ask_for_json_calls(ACCOUNTING_MODULE) != []
+
+
+# PyYAML functions that can build any Python object from the file, and so run code from it.
+UNSAFE_YAML_FUNCTIONS = {"load", "load_all", "full_load", "full_load_all", "unsafe_load"}
+
+
+def find_unsafe_yaml_uses(path: Path) -> list[int]:
+    """Return the line numbers of 'yaml.load(...)'-like uses and 'from yaml import load'."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    line_numbers = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "yaml"
+            and node.attr in UNSAFE_YAML_FUNCTIONS
+        ):
+            line_numbers.append(node.lineno)
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "yaml"
+            and any(alias.name in UNSAFE_YAML_FUNCTIONS for alias in node.names)
+        ):
+            line_numbers.append(node.lineno)
+    # ast.walk visits the tree level by level, not line by line.
+    return sorted(line_numbers)
+
+
+def test_yaml_is_read_only_with_safe_load():
+    # .prdrift.yml comes from the client's repository (rule 4): yaml.load could run its code.
+    unsafe_uses = []
+    for path in sorted(SOURCE_DIR.rglob("*.py")):
+        for line_number in find_unsafe_yaml_uses(path):
+            unsafe_uses.append(f"{path.relative_to(SOURCE_DIR)}:{line_number}")
+
+    assert unsafe_uses == []
+
+
+def test_the_unsafe_yaml_check_finds_yaml_load(tmp_path):
+    # Guards the test above: if the search broke, it would pass on any code.
+    sample_path = tmp_path / "sample.py"
+    sample_path.write_text(
+        "import yaml\nyaml.load(text)\nfrom yaml import load\n", encoding="utf-8"
+    )
+
+    assert find_unsafe_yaml_uses(sample_path) == [2, 3]

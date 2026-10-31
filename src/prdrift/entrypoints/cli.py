@@ -5,6 +5,7 @@ Usage:
     prdrift check cases/criteria.md --diff cases/case3.diff
     prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
     prdrift ledger
+    prdrift config --file cases/prdrift.yml
 
 Exit codes: 0 success, 1 an error while working (git, the model's answer, bad input data),
 2 a wrong command line (argparse).
@@ -16,6 +17,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import yaml
 from pydantic import ValidationError
 
 from prdrift import config
@@ -41,7 +43,7 @@ logger = logging.getLogger(__name__)
 # Errors that mean "this run failed", not "the program has a bug": the user gets one line and
 # exit code 1. pydantic's ValidationError is a ValueError too; it is listed for the reader.
 # LLMProviderError (bad key, provider down, no answer in time) is the same kind of failure, so it
-# is here as well.
+# is here as well. config.RepositoryConfigError (a broken .prdrift.yml) is a ValueError too.
 EXPECTED_ERRORS = (
     GitCommandError,
     LLMResponseError,
@@ -75,6 +77,17 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--head", help="PR branch, with --repo")
 
     subcommands.add_parser("ledger", help="sum the LLM ledger per provider and model")
+
+    config_parser = subcommands.add_parser(
+        "config", help="show the repository settings with defaults filled in, or what is wrong"
+    )
+    config_parser.add_argument(
+        "--file",
+        type=Path,
+        # Relative, so it is read from the folder the command runs in: the repository root.
+        default=Path(config.REPOSITORY_CONFIG_FILE_NAME),
+        help=f"the settings file (default: {config.REPOSITORY_CONFIG_FILE_NAME})",
+    )
     return parser
 
 
@@ -238,6 +251,17 @@ def run_ledger(arguments: argparse.Namespace) -> None:
         )
 
 
+def run_config(arguments: argparse.Namespace) -> None:
+    """Print the effective repository settings as YAML, defaults included."""
+    repository_config = config.load_repository_config(arguments.file)
+    # sort_keys=False keeps the order of the fields in RepositoryConfig. allow_unicode=True prints
+    # a Hebrew or Cyrillic path as it is, not as מ codes; main() set stdout to UTF-8.
+    settings_yaml = yaml.safe_dump(
+        repository_config.model_dump(), sort_keys=False, allow_unicode=True
+    )
+    print(settings_yaml, end="")
+
+
 def list_alternatives(error: LLMTimeoutError) -> list[str]:
     """Return "provider (model)" for every ready provider that would call a different model.
 
@@ -261,9 +285,12 @@ def describe_timeout(error: LLMTimeoutError) -> str:
 
 
 def describe_error(error: Exception) -> str:
-    """Return a one-line message for an expected error."""
+    """Return a short message for an expected error: one line, or one line per config problem."""
     if isinstance(error, LLMTimeoutError):
         return describe_timeout(error)
+    if isinstance(error, config.RepositoryConfigError):
+        # Already says the file and the line or field; one line per problem, kept as it is.
+        return str(error)
     if isinstance(error, ValidationError):
         # pydantic's own message has one line per broken field; the count is enough here.
         return f"the model's answer does not match {error.title} ({error.error_count()} errors)"
@@ -271,7 +298,12 @@ def describe_error(error: Exception) -> str:
     return f"{type(error).__name__}: {collapse_whitespace(str(error))}"
 
 
-COMMANDS = {"ingest": run_ingest, "check": run_check, "ledger": run_ledger}
+COMMANDS = {
+    "ingest": run_ingest,
+    "check": run_check,
+    "ledger": run_ledger,
+    "config": run_config,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -288,7 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     # Exits with code 2 on a wrong command line, before any work.
     arguments = parser.parse_args(argv)
-    if arguments.command != "ledger":
+    # Only ingest and check take a PRD file to check before the work starts.
+    if arguments.command in ("ingest", "check"):
         check_arguments(parser, arguments)
 
     try:

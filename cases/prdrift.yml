@@ -1,0 +1,34 @@
+# Example .prdrift.yml for the shop sandbox (../drift-sandbox). In a real repository the file is
+# named .prdrift.yml and lives in the root folder. Every field is optional; a missing field takes
+# the default shown by "prdrift config".
+# Paths are relative to the repository root and may not contain "..".
+
+# Format version of this file. Only 1 exists today.
+version: 1
+
+# Which source PRD describes which code. A PR that touches "paths" is checked against "prd".
+documents:
+  - prd: cases/criteria.md   # path of the source PRD inside the repository
+    paths:                   # glob patterns of the code it covers (at least one)
+      - pricing.py
+
+# Files never sent to the model: documentation here, generated code or lock files elsewhere.
+ignored_paths:
+  - docs/**
+
+# Requirements in these categories are always critical. Allowed: functional, limit, ui, data,
+# security, other.
+critical_categories:
+  - limit
+  - security
+
+# Most money one PR check may cost, in US dollars: above 0, at most 5.
+budget_usd_per_pr: 0.05
+
+# When a check starts.
+triggers:
+  on_pull_request: true   # every opened or updated PR
+  comment_command: true   # the "/drift check" comment in a PR
+
+# No secrets here (API keys, tokens): this file is committed and readable by everyone with access
+# to the repository. Secrets go to the environment (.env).
