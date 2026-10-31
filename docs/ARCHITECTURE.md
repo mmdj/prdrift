@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
 **Version:** 2.6.1 · **Date:** 2026-10-24 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.7.0 (what and why) ·
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.8.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -101,7 +101,7 @@ prdrift/
 ├── pyproject.toml / uv.lock       # deps, ruff, mypy, pytest, import-linter
 ├── README.md · CLAUDE.md · .env.example
 ├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, FLOW.md (as built), adr/,
-│                                   #   scaling_notes.md
+│                                   #   scaling_notes.md, THREAT_MODEL.md (week 17)
 ├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
 │                                   #   detect_conflicts, draft_question, draft_subtask,
 │                                   #   draft_prd_edit, manual_test_cases, generate_tests
@@ -163,7 +163,7 @@ prdrift/
 ├── web/                            # Next.js (weeks 26–29)
 ├── infra/                          # SAM template, Dockerfiles, compose.yaml
 ├── experiments/                    # learning spikes, not imported by src/
-└── .github/workflows/              # ci.yml, evals.yml (manual), deploy.yml
+└── .github/workflows/              # ci.yml, evals.yml (smoke gate on PR, full set manual), deploy.yml
 ```
 
 **Dependency rule** (import-linter in CI from week 11; CI itself runs from week 5): `entrypoints → application → domain`;
@@ -341,7 +341,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | Tests | `pytest`: unit → contract (recorded fixtures, no live LLM) → integration (Postgres in Docker) | 3 (first unit tests), 11 (suite) |
 | Architecture rule | `import-linter` | 11 |
 | Pre-commit | `pre-commit` (ruff, docs sync check) | 11 |
-| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync per push (5); types and import-linter (8 / 11); evals on manual trigger; deploy (22) | 5 / 22 |
+| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync per push (5); types and import-linter (8 / 11); smoke eval gate on PRs that touch `prompts/` or `src/` (11), full evals on manual trigger; deploy (22) | 5 / 22 |
 | Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
 | Decisions | ADR per architectural decision | 2 |
 | Code conventions | ADR-0012: descriptive names, plain English, idiomatic Python, `logging` not `print` | 3 |

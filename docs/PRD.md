@@ -1,10 +1,10 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.7.0 -->
+<!-- doc-sync: canonical=EN version=2.8.0 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.7.0 |
+| **Version** | 2.8.0 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
 | **Last updated** | 2026-10-23 |
@@ -149,7 +149,7 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 | F-13 | Repository config file | M2 | `.prdrift.yml`: tracker, source PRD mapping, triggers, ignored paths, budgets, critical categories |
 | F-14 | PR comment | M2 → M7 | One comment per PR, updated in place; footer with cost and model. PAT on the sandbox repo (M2), GitHub App (M7) |
 | F-15 | Cost ledger and exact cache | M1 → M2 | Every LLM call recorded (provider, model, tokens, $, ms, versions); cache key includes tenant, snapshot hash, diff hash and all versions |
-| F-16 | Eval harness | M3 | Two levels: requirement extraction (recall/precision of planted requirements, quote validity) and PR drift detection; negative control; prompt-injection cases; Hebrew cases; report with $ and latency |
+| F-16 | Eval harness | M3 | Two levels: requirement extraction (recall/precision of planted requirements, quote validity) and PR drift detection; negative control; prompt-injection cases; Hebrew cases; report with $ and latency; **smoke eval gate in CI (M3):** a fixed subset of about 6 cases runs on every PR that changes `prompts/` or `src/`, on one pinned paid model with a $ cap per run; the merge is blocked when recall or precision falls below the stored baseline minus a tolerance |
 | F-17 | Prompt-injection containment | M2 → M6 | Source PRD, comments and PR content are data. From M2 (week 5, before the first PR comment): untrusted text is inserted into a prompt in one pass, a closing delimiter tag inside it is neutralised, and an injection regression case (case 6) must pass; the eval set gets injection cases at M3; agent tools are read-only; writes only from deterministic code after human decisions; guardrails layer at M6 |
 | F-18 | Demo UI | M4 | Streamlit: upload a docx or paste Markdown + a diff → requirements (approve) → statuses, cost |
 | F-45 | Living requirements checklist | M2 → M8 | Generated from the approved requirement set, latest statuses, decisions and manual ticks (ADR-0010): per item `REQ-ID`, plain-language line, verbatim quote + link to the original, `critical` / `ambiguous` flags, phase, status with evidence, open questions. Markdown via CLI and linked from the PR comment (M2); Streamlit view (M4); read by AI coding agents through MCP `get_requirements_checklist` (M5, F-37); dashboard with manual ticks (M8). A manual tick is "claimed, unverified" until a PR check finds evidence; a contradicting check flags it. Regenerated, never hand-edited |
@@ -241,7 +241,7 @@ Component view: [`ARCHITECTURE.md`](ARCHITECTURE.md) §3 and §6.
 | NFR-3 | Cost | Requirements extracted once per document version; median cost per PR check ≤ $0.05 after the cascade; hard cap per PR | Baseline M1, target M6 |
 | NFR-4 | Grounding | 100 % of published statuses and questions carry verified quotes from the source PRD and/or diff | M3 |
 | NFR-5 | Human control | 0 writes to source documents or trackers without a human decision, except comments and drafts marked as AI | M5 |
-| NFR-6 | Security | No secrets in the repository; webhook signature verified; least-privilege OAuth scopes; OWASP API Top 10 reviewed; no client code executed on our infrastructure; prompt assembly rules of F-17 | M2, review M6 |
+| NFR-6 | Security | No secrets in the repository; webhook signature verified; least-privilege OAuth scopes; OWASP API Top 10 and OWASP Top 10 for LLM Applications reviewed; STRIDE threat model in `docs/THREAT_MODEL.md` (M6); no client code executed on our infrastructure; prompt assembly rules of F-17 | M2, review M6 |
 | NFR-7 | Privacy | Raw diffs not persisted unless `retain_diff`; snapshots stored per tenant; tracing sends metadata only by default | M2 |
 | NFR-8 | Isolation | Every row, cache key and query scoped by `tenant_id`; cross-tenant integration test | M2 |
 | NFR-9 | Reliability | Retries with backoff, timeouts, dead-letter queue; a failed run publishes nothing | M6–M7 |
@@ -283,10 +283,10 @@ buffer — the gate never moves.
 | M0 | 1 | 2 (20–26.09.2026) | Spike: criteria + diff → local model → verdicts on 3 cases | — | Python, Ollama, git | `drift_v0.py` score; first commit |
 | M1 | 1 | 3–4 (27.09–10.10) | Requirement extraction from Markdown (wk 3); docx → snapshot + hash; git diff; 4 providers; ledger; CLI (wk 4) | F-01, F-02, F-03, F-07, F-08, F-09 (schema), F-15 | uv, pyproject, ruff, Pydantic, python-docx (own walker, OQ-8), pytest (unit tests from wk 3), OpenAI SDK, Groq, Anthropic API | `v0.1.0`; cost baseline |
 | M2 | 1 | 5–7 (25.10–14.11) | Service: webhook, triggers + `/drift check`, config file, linking, approval command, PR comment; DB with document versions and requirements | F-04, F-05, F-06, F-12, F-13, F-14, F-02 (DB) | FastAPI, BackgroundTasks, smee.io, PostgreSQL + pgvector (Docker), Alembic, GitHub Actions (CI) | `v0.2.0`; sandbox PR commented; CI green |
-| M3 | 1 | 8–11 (15.11–12.12) | Multilingual retrieval over code and PRD; text diagrams (Mermaid / PlantUML); noise filter; skip; two-level evals with Hebrew and injection cases; import-linter in CI | F-09, F-10, F-11, F-16, F-17, F-46 (text) | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest (contract tests, full suite in CI), pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
+| M3 | 1 | 8–11 (15.11–12.12) | Multilingual retrieval over code and PRD; text diagrams (Mermaid / PlantUML); noise filter; skip; two-level evals with Hebrew and injection cases; import-linter and smoke eval gate in CI | F-09, F-10, F-11, F-16, F-17, F-46 (text) | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest (contract tests, full suite in CI), pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
 | M4 | 1 | 12 (13–19.12) | Public portfolio v1 | F-18 | Streamlit | `v0.4.0`; public repo (its form decided by OQ-13), README with numbers, demo |
 | M5 | 2 | 13–15 (20.12.2026–09.01.2027) | Asana + comments (wk 13); human-in-the-loop graph, conflicts, clarification requests, decision log, decision actions, PRD version diff (wk 14); MCP, manual test cases + CSV (wk 15) | F-19 – F-26, F-37 (local) | LangChain tools, PydanticAI (comparison), LangGraph (interrupts), Asana API / MCP, MCP SDK | `v0.5.0`; PM loop works end to end on Asana |
-| M6 | 2 → 3 | 16–19 (10.01–06.02) | **Google platform spike on day 1 of wk 16** (scopes, Picker, token lifetime, write-back), then OAuth + Google Docs source (wk 16); observability + guardrails (wk 17); cascade (wk 18); Docker Compose + diagram transcription: draw.io / SVG and vision (F-46) + buffer for phase 2–3 overflow (wk 19) | F-27, F-28, F-30, F-32, F-17, F-46 | vision LLM, OAuth2 (Asana, Google), Google Docs / Drive API, JWT, Langfuse, Datadog, OpenTelemetry, Jev / Laya / Ollama System One (survey, ADR-0006), tenacity, prompt caching, Batch API, Docker Compose | `v0.6.0`; phase 2 complete; README "Cost" |
+| M6 | 2 → 3 | 16–19 (10.01–06.02) | **Google platform spike on day 1 of wk 16** (scopes, Picker, token lifetime, write-back), then OAuth + Google Docs source (wk 16); observability + guardrails + threat model (STRIDE, OWASP LLM Top 10) (wk 17); cascade (wk 18); Docker Compose + diagram transcription: draw.io / SVG and vision (F-46) + buffer for phase 2–3 overflow (wk 19) | F-27, F-28, F-30, F-32, F-17, F-46 | vision LLM, OAuth2 (Asana, Google), Google Docs / Drive API, JWT, Langfuse, Datadog, OpenTelemetry, Jev / Laya / Ollama System One (survey, ADR-0006), tenacity, prompt caching, Batch API, Docker Compose | `v0.6.0`; phase 2 complete; README "Cost" |
 | M7 | 3 | 20–23 (07.02–06.03) | AWS account created now, not earlier (ADR-0007) + PRD write-back (wk 20); AWS serverless + interim dashboard and reports (wk 21); Bedrock, MCP on AWS, CD (wk 22); GitHub App + Jira (wk 23) | F-29, F-33 (Streamlit), F-34, F-35, F-36, F-37, F-38, F-23 (PRD edit) | AWS IAM, ECS/App Runner, RDS, SQS, Lambda + API Gateway (SAM), DynamoDB, Secrets Manager, Bedrock, GitHub Actions CD, python-docx (tracked changes XML), Jira API / MCP | `v0.7.0`; public URL; installable App |
 | M8 | 3 | 24–30 (07.03–24.04) | Next.js dashboard: colour statuses, coverage, decision queue, approvals, reports | F-33, F-12 (button) | HTML/CSS, JavaScript, TypeScript, React, Next.js, Auth.js | `v1.0.0`; demo video |
 | — | L | 31+ | After the offer | F-31, F-39 – F-44 | — | — |
@@ -315,6 +315,8 @@ buffer — the gate never moves.
   Ilyon** — not code, tickets, wording, processes or system names.
 - **Report:** per level and category — recall, precision, FP per PR, $ and latency; committed to
   `evals/reports/`. Final numbers only on paid, pinned models.
+- **Regression gate:** the smoke subset (F-16) runs in CI on every PR that touches prompts or code;
+  the full set runs on manual trigger before a milestone tag.
 
 ---
 
@@ -437,3 +439,4 @@ buffer — the gate never moves.
 | 2.6.2 | 2026-10-19 | OQ-12 added: Confluence source vs Jira tracker — which first; decide in the weeks 12–16 discovery; plan unchanged until then |
 | 2.6.3 | 2026-10-22 | Docs follow the week-4 code: OQ-8 decided (own python-docx walker, not mammoth); M1 tools list pytest (used since week 3); M3 keeps pytest for contract tests and the full CI suite |
 | 2.7.0 | 2026-10-23 | Week-4 retro: the whole schedule moves 2 weeks (M2 25.10–14.11 … M8 07.03–24.04.2027). F-03: `REQ-ID` assigned by code as a counter, identity by quote hash (ADR-0014). CI moves to M2 / week 5 (NFR-12, M2 tools and exit, §17); import-linter stays M3. F-17 starts at M2: one-pass prompt assembly, neutralised closing tags, injection case 6 before the first PR comment (NFR-6, §12, R-8). OQ-13 open core vs public repo, decide at week 12 |
+| 2.8.0 | 2026-10-31 | Vacancy review (Aquant, Senior AI Engineer): smoke eval gate in CI at M3 (F-16, §12, M3); OWASP Top 10 for LLM Applications and a STRIDE threat model at M6 / week 17 (NFR-6, M6) |
