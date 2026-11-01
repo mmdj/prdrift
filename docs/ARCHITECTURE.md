@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.6.1 · **Date:** 2026-10-24 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.8.0 (what and why) ·
+**Version:** 2.7.0 · **Date:** 2026-11-01 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.9.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -81,7 +81,7 @@ flowchart TB
 
 | Container | Responsibility | Tech | First appears |
 |---|---|---|---|
-| `cli` | Local analysis, document ingestion, evals, local test generation and report | Python (Typer) | week 3–4 |
+| `cli` | Local analysis, document ingestion, evals, local test generation and report | Python (`argparse`) | week 3–4 |
 | `api` | REST for dashboard and MCP; webhook endpoint until week 21; PM answers from dashboard | FastAPI, Pydantic | week 5 |
 | `worker` | Runs the four flows (§6) | Python; in-process tasks → SQS consumer; LangGraph from week 14 | week 6 → 21 |
 | `ingress` | Verify signature, dedupe, enqueue, answer < 2 s | Lambda + API Gateway (SAM) | week 21 |
@@ -353,12 +353,12 @@ and after the call so a retry never duplicates a subtask or comment.
 | Weeks | Milestone | Lands in |
 |---|---|---|
 | 2 | M0 | `drift_v0.py` at repo root (spike; → `experiments/` in week 3) |
-| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`, `Finding`); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown (`application/extract_requirements.py`, `prompt_loader.py`, `adapters/llm/ollama_client.py`, `config.py`); `application/check_pr.py`; `domain/grounding.py` (quote check); first unit tests; `experiments/eval_extraction.py` |
+| 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`; `Finding` not built yet); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown (`application/extract_requirements.py`, `prompt_loader.py`, `adapters/llm/ollama_client.py`, `config.py`); `application/check_pr.py`; `domain/grounding.py` (quote check); first unit tests; `experiments/eval_extraction.py` |
 | 4 | M1 | `adapters/documents/docx_reader.py` + `markdown_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py` (`data/`); `application/ingest_document.py` (snapshot and requirements cache); `adapters/vcs/local_git.py`; `application/llm_client.py` (the port, ex `ports.py`, ADR-0013); `adapters/llm/*` + `factory.py` (4 providers); `application/accounting.py` (JSONL ledger) + `domain/cost.py` (prices); `entrypoints/cli.py`; `tests/conftest.py`, `tests/fakes.py`, `tests/integration/` (real git); `experiments/baseline.py` (cost baseline) |
 | 5 | M2 | `.github/workflows/ci.yml` (ruff, pytest, docs sync); `domain/requirements.py` (ID assignment, `quote_key`, ADR-0014) + `ExtractedRequirement` + new extraction prompt version; one-pass prompt filling with neutralised closing tags (`application/prompt_loader.py`) + `cases/case6.diff`; first FastAPI routes in `entrypoints/api/`; `.prdrift.yml` parsing |
-| 5–6 | M2 | `entrypoints/api/`; `application/ingest_webhook.py`; triggers + `/drift check`; `.prdrift.yml` parsing in `config.py`; linking; approval command; `adapters/vcs/github.py` PR comment; exact cache; `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment) |
-| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4) |
-| 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py` |
+| 6 | M2 | thin path without a database: `entrypoints/api/` webhook route (HMAC, delivery dedupe, `BackgroundTasks`, `Depends` / `APIRouter`); `application/ingest_webhook.py`; triggers + `/drift check`; linking via `.prdrift.yml` paths (read from the base branch); `adapters/vcs/github.py` (PR diff, one PR comment updated in place, PAT on a sandbox repo); exact cache in `data/`; database schema drafted on paper |
+| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4); webhook deliveries and the exact cache move to tables; approval command `/drift approve` (F-04): PR checks use approved sets only |
+| 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter, `domain/skip.py`; week 8: `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment, F-45) |
 | 10–11 | M3 | `evals/` (two levels, Hebrew, injection), contract tests + full suite in `tests/` (unit tests exist since week 3), import-linter in CI |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
 | 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |
