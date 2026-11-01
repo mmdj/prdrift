@@ -32,7 +32,8 @@ waits at most `PRDRIFT_LLM_TIMEOUT_SECONDS` (default 300 s; opening the connecti
 ## Entry point — `prdrift` (`entrypoints/cli.py`)
 
 `pyproject.toml` `[project.scripts]` maps `prdrift` to `cli.main()`. It configures logging once,
-parses the command line and turns expected errors into one stderr line.
+parses the command line and turns expected errors into one stderr line (a broken `.prdrift.yml`
+gives one line per problem).
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%

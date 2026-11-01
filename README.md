@@ -2,134 +2,138 @@
 
 [![CI](https://github.com/mmdj/drift-detector/actions/workflows/ci.yml/badge.svg)](https://github.com/mmdj/drift-detector/actions/workflows/ci.yml)
 
-PRDrift checks a pull request against the requirements of its PRD. It reads the PRD (`.docx` or
-Markdown), extracts the requirements with an LLM, and tells you for each requirement whether the
-code change does it, misses it or breaks it. It also lists behaviour that the PRD does not describe.
+PRDrift checks a pull request against the requirements of its PRD (product requirements document).
+It reads the PRD (`.docx` or Markdown), extracts the requirements with an LLM, and tells you for each
+requirement whether the code change does it, misses it or breaks it. It also lists behaviour that
+the PRD does not describe.
 
-Status: `v0.1.0` (milestone M1), a command-line prototype with a first HTTP API. Product requirements:
-[`docs/PRD.md`](docs/PRD.md); architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Status: first release `v0.1.0` is tagged. Today PRDrift is a command-line tool and a local HTTP API;
+a service that receives pull requests from GitHub is in progress. Product requirements: [`docs/PRD.md`](docs/PRD.md);
+architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the flow as built:
+[`docs/FLOW.md`](docs/FLOW.md).
 
-## Quick start
+## Quick start (CLI)
 
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. The default LLM provider is
-[Ollama](https://ollama.com/) (`gemma4:cloud`), which is free and needs no API key. Install Ollama,
-start it and sign in (`ollama signin`): `gemma4:cloud` runs in Ollama's cloud through your local
-Ollama.
-
-1. Install the dependencies:
-
-   ```bash
-   uv sync
-   ```
-
-2. Create your `.env` from the example and fill in only what you need. Groq and Anthropic need an
-   API key; Ollama does not. The file is git-ignored, so your keys stay on your machine.
-
-   ```bash
-   cp .env.example .env
-   ```
-
-3. Run one of the three commands. Add `--env-file .env` so `uv` loads your settings, and
-   `--provider` to pick a provider for one run (`ollama`, `ollama-openai`, `groq`, `anthropic`).
-
-   **`ingest`** reads a PRD and extracts its requirements. The result is saved under `data/`, so the
-   next run with the same file, prompt, provider and model reuses it and makes no LLM call:
-
-   ```bash
-   uv run --env-file .env prdrift ingest cases/prd_discount.docx
-   ```
-
-   ```text
-   ...
-   REQ-007 | functional | - | p-0018 | Discounts apply only to customers in Israel and Cyprus.
-   snapshot: reused | requirements: new | ungrounded: none
-   ```
-
-   **`check`** checks a code change against the PRD's requirements. The change comes from a saved
-   diff (`--diff`) or from a local git repository (`--repo` with `--base` and `--head`):
-
-   ```bash
-   uv run --env-file .env prdrift check cases/criteria.md --diff cases/case2.diff
-   ```
-
-   ```text
-   requirements: reused
-   REQ-001 | DONE | Orders 100 or more are multiplied by 0.9, applying a 10% discount. | ...
-   REQ-002 | MISSING | The code applies a percentage but does not cap the discount amount at 50. | ...
-   REQ-003 | DONE | Orders under 100 return the total without modification. | return total
-   Undocumented behaviour:
-     none
-   run 8691210b...: 868 in / 235 out tokens, 1.0 s, cost n/a (free provider)
-   ```
-
-   **`ledger`** sums every LLM call saved in `data/ledger.jsonl`, per provider and model:
-
-   ```bash
-   uv run --env-file .env prdrift ledger
-   ```
-
-   ```text
-   anthropic | claude-opus-5-5 | 42 calls, 0 failed | 78019 in / 12514 out tokens | cost $0.5624 | median 3.3 s
-   ```
-
-## Repository config
-
-A repository can keep its PRDrift settings in `.prdrift.yml` in its root folder: which source PRD
-covers which code, ignored paths, critical categories, the budget per PR check and the triggers
-(PRD F-13). Every field is optional; [`cases/prdrift.yml`](cases/prdrift.yml) is a commented
-example. Check a file and see the settings with the defaults filled in:
+[Ollama](https://ollama.com/) with `gemma4:cloud`: free, no API key; install Ollama, start it and
+run `ollama signin`. Groq and Anthropic need a key in `.env` (git-ignored).
 
 ```bash
-uv run prdrift config --file cases/prdrift.yml
+uv sync
+cp .env.example .env
 ```
 
-The file is untrusted input from the client's repository: it is read with `yaml.safe_load`;
-aliases, duplicate keys and deep nesting are refused; unknown fields fail (a typo like
-`ignore_paths` is reported, not ignored); paths must stay inside the repository; secrets never go
-there (they stay in `.env`). A broken file gives one line per problem and exit code 1.
+Four commands; add `--provider` (`ollama`, `ollama-openai`, `groq`, `anthropic`) to use another
+LLM provider for one run. The examples use the demo shop in [`cases/`](cases/): a small discount PRD
+and six code changes against it, the same data the cost baseline below is measured on.
+
+- **`ingest`** reads a PRD and extracts its requirements. The result is stored under `data/`, so a
+  repeat with the same file, prompt, provider and model makes no LLM call.
+- **`check`** checks a code change against the PRD's requirements: a saved diff (`--diff`) or a
+  local repository (`--repo` with `--base` and `--head`). It runs `ingest` first, so you can start
+  with it.
+- **`ledger`** sums every LLM call in `data/ledger.jsonl` per provider and model: tokens, $, time.
+- **`config`** shows the repository settings (see "Repository config").
+
+```bash
+uv run --env-file .env prdrift check cases/criteria.md --diff cases/case2.diff
+```
+
+The first run extracts the requirements and says `requirements: new`; a repeat reuses them:
+
+```text
+requirements: reused
+REQ-001 | DONE | Orders 100 or more are multiplied by 0.9, applying a 10% discount. | ...
+REQ-002 | MISSING | The code applies a percentage but does not cap the discount amount at 50. | ...
+REQ-003 | DONE | Orders under 100 return the total without modification. | return total
+Undocumented behaviour:
+  none
+run 8691210b...: 868 in / 235 out tokens, 1.0 s, cost n/a (free provider)
+```
+
+Each line is `requirement | status | reason | line of the diff that proves it`. A status is `DONE`,
+`MISSING`, `CONTRADICTED` (the code does the opposite), `NOT_IN_THIS_PR` or `NEEDS_DECISION` (a
+person must decide). The last line is what this check cost.
 
 ## Run the API
-
-The same check is available over HTTP. Start the server:
 
 ```bash
 uv run --env-file .env uvicorn prdrift.entrypoints.api.app:app
 ```
 
-The API has no authentication yet (planned for milestone M6), so anyone who reaches the port spends
-your LLM money: keep it on 127.0.0.1 (uvicorn's default) and never start it with `--host 0.0.0.0`.
-A bad `PRDRIFT_LLM_PROVIDER` or `PRDRIFT_LLM_TIMEOUT_SECONDS` stops the server at startup.
+Open <http://127.0.0.1:8000/docs> for the interactive documentation. `GET /health` returns the
+version; `POST /v1/checks` takes requirements (the JSON that `ingest` saves under `data/`) and a
+diff, both **as text**, never as file paths, and returns the statuses, the run id, tokens and cost.
+With a requirement from the demo PRD:
 
-Then open <http://127.0.0.1:8000/docs> for the interactive documentation. `GET /health` returns the
-version; `POST /v1/checks` takes the requirements (as `prdrift ingest` stores them; the server
-computes `quote_key` itself) and the diff as text, never as file paths, and returns the statuses,
-the run id, tokens and cost. Everything in a request goes into a paid prompt, so its size is
-limited: at most 300 requirements and 100 000 characters of requirement text in all, and a diff of
-at most 200 000 characters. Errors: 422 for a bad request (empty or too large requirements, a repeated
-`req_id`, a diff over the limit, an unknown provider), 502 when the provider fails or its answer is
-unusable, 503 when the server has no API key for the requested provider, 504 when the provider does
-not answer in time, 500 for anything else (details only in the server log).
+```bash
+curl -s http://127.0.0.1:8000/v1/checks -H "Content-Type: application/json" -d '{
+  "requirements": [{"req_id": "REQ-001", "category": "functional",
+    "text": "Orders of 100 or more get a 10% discount.",
+    "quote": "Orders with a total of 100 or more get a 10% discount."}],
+  "diff": "+    if total >= 100:\n+        return total * 0.9\n"}'
+```
 
-## Development
+There is no authentication yet (it is planned), so keep the server on 127.0.0.1 (uvicorn's default).
+A bad provider, timeout or missing key in `.env` stops it at startup. Requests are size-limited
+(300 requirements, 100 000 characters of requirement text, a 200 000-character diff), because all
+of it goes into a paid prompt. Errors: 422 bad request, 502 provider failed or unusable answer, 503
+no key for that provider on this server, 504 no answer in time, 500 anything else (details only in
+the server log).
 
-Run the tests with `uv run pytest`, the linter with `uv run ruff check .` and the formatter check with
-`uv run ruff format --check .`.
+## Repository config
 
-CI runs lint, format, tests (no live LLM calls) and the docs sync check on every push
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+A repository keeps its settings in `.prdrift.yml`: which PRD covers which code, ignored paths,
+critical categories, the budget per PR check and the triggers (PRD F-13). Every field is optional;
+[`cases/prdrift.yml`](cases/prdrift.yml) is a commented example.
+
+```bash
+uv run prdrift config --file cases/prdrift.yml
+```
+
+Today only this command reads the file; the GitHub service that will act on it is in progress.
+Anyone who can open a pull request in the checked repository can change the file, so it is read as
+untrusted input: `yaml.safe_load` only; aliases, duplicate keys, deep nesting and unknown fields
+fail; paths must stay inside the repository. A broken file gives one line per problem and exit
+code 1.
 
 ## Security
 
-PR diffs and PRDs are untrusted data: prompts are filled in one pass with neutralised closing tags,
-the model has no write tools, and a code comment that addresses the AI reviewer is reported, not
-followed (injection regression case `cases/case6.diff`, PRD F-17).
+- PRDs, comments and PR diffs are untrusted data, never instructions (PRD F-17).
+- Prompts are filled in one pass, and a closing tag such as `</diff>` inside the data is neutralised.
+- A status gate checks the model's proof: a `DONE` whose quote is not in the code becomes
+  `NEEDS_DECISION`; the model has no write tools.
+- Regression case [`cases/case6.diff`](cases/case6.diff) hides an injection in a code comment; it
+  must be reported, not followed.
+- No secrets in files: keys live in `.env` (git-ignored) and never in `.prdrift.yml`.
 
-## Cost baseline (v0.1.0)
+## How requirement IDs work
 
-Measured on 2026-10-19 with `experiments/baseline.py`. Every provider checked the same five code
-changes (`cases/case1.diff` … `case5.diff`) against the same approved requirements
-(`cases/criteria_requirements.json`), with prompt `check_pr/v1`. Each case has 4 checks (three
-requirements and "undocumented behaviour"), so 20 checks per provider.
+The model returns requirements without numbers; our code numbers them `REQ-001`, `REQ-002`, … and
+never renumbers. Identity across runs is a hash of the normalised quote (`quote_key`), not the
+number ([ADR-0014](docs/adr/0014-requirement-ids-assigned-by-code.md)).
+
+## Cost baseline
+
+Measured with `experiments/baseline.py`: every provider checks the same code changes from
+`cases/` against the same approved requirements (`cases/criteria_requirements.json`). Each case has
+4 checks: three requirements and "undocumented behaviour". **Score** = correct checks; **p95** = 95%
+of PR checks finished faster than this; "n/a" = a free provider.
+
+**Current** (2026-10-26, prompt `check_pr/v2`, six cases = 24 checks; case 6 hides a prompt
+injection):
+
+| Provider | Model | Score | Median tokens in / out | Median $ per PR | Median s | p95 s |
+|---|---|---|---|---|---|---|
+| ollama | gemma4:cloud | 22/24 | 976 / 238 | n/a | 1.5 | 13.3 |
+| anthropic | claude-opus-5-5 | 24/24 | 2004 / 219 | $0.0124 | 3.2 | 8.8 |
+
+Both models reported the injection and neither was fooled. Compared with `v0.1.0`, `check_pr/v2`
+fills the prompt in one pass, neutralises closing tags and reports text addressed to an AI reviewer;
+extraction moved to `extract_requirements/v5` (IDs assigned by code): same recall and precision,
+14% fewer output tokens.
+
+**First release `v0.1.0`** (2026-10-19, prompt `check_pr/v1`, five cases = 20 checks):
 
 | Provider | Model | Score | Median tokens in / out | Median $ per PR | Median s | p95 s | Errors |
 |---|---|---|---|---|---|---|---|
@@ -138,7 +142,17 @@ requirements and "undocumented behaviour"), so 20 checks per provider.
 | groq | openai/gpt-oss-20b | 16/20 | 1108 / 945 | n/a | 2.0 | 12.4 | 0 |
 | anthropic | claude-opus-5-5 | 19/20 | 1880 / 214 | $0.0118 | 3.2 | 4.3 | 0 |
 
-The sample is small: 20 checks per provider and one run, so one wrong answer moves the score by 5
-points, and most of the difference comes from one case (case3). Read it as a first measurement, not
-a final ranking; the larger evals come at milestone M3. "n/a" means a free provider. Extracting the
-requirements is paid separately, about $0.024 on Opus 5.5, once per document version.
+The sample is small: one wrong answer moves the score by 4–5 points, so read these as first
+measurements; larger evals are planned. Extracting the requirements is paid once per document
+version, about $0.024 on Opus 5.5.
+
+## Development
+
+```bash
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+CI runs the same three checks plus the PRD sync check on every push and pull request, with no live
+LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
