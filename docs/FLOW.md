@@ -8,7 +8,10 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `h_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 5, 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
+**State:** week 6, 2026-11-02: `POST /v1/webhooks/github` in the HTTP API checks the GitHub
+signature (HMAC-SHA256 with `PRDRIFT_GITHUB_WEBHOOK_SECRET`, `application/ingest_webhook.py`),
+parses `pull_request` and `issue_comment` payloads and answers accepted / ignored / pong; no check
+runs yet (day 4). Week 5, 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
 `config.RepositoryConfig` with `load_repository_config()` and prints the effective settings; nothing
 uses them yet (the webhook flow of week 6 will). 2026-10-28: second entry point, the HTTP API `entrypoints/api/app.py`
 (`GET /health`, `POST /v1/checks`; see "Entry point — HTTP API"; the server computes `quote_key`
@@ -65,13 +68,30 @@ page). The request carries requirements and diff as text, never a file path (pat
 Flow A and Flow C are not called: the caller sends requirements that `prdrift ingest` stored.
 At startup, `lifespan()` builds the default client once (`make_llm_client(PRDRIFT_LLM_PROVIDER)`):
 an unknown provider, a bad timeout or a missing key for the default provider stops the server
-before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only.
+before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only. The webhook route is
+signed instead: `application/ingest_webhook.py` holds `verify_github_signature()` and the payload
+models, because the Lambda ingress (week 21) will reuse them. It answers 202 to every delivery it
+does not act on, because GitHub counts any other code as a failed delivery.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
     h_user(["HTTP client"])
     h_user -->|"GET /health"| h_health(["200: status ok + package version"])
+    h_user -->|"POST /v1/webhooks/github"| h_hook["receive_github_webhook():<br/>PRDRIFT_GITHUB_WEBHOOK_SECRET set?"]
+    h_hook -->|"no secret"| h_hook_503(["503 'webhook is not configured'"])
+    h_hook --> h_hook_body["read_body_within_limit(): in chunks, max 2 MB"]
+    h_hook_body -->|"over 2 MB"| h_hook_413(["413, warning in the log<br/>with the delivery id"])
+    h_hook_body --> h_hook_sign["ingest_webhook.py verify_github_signature():<br/>X-Hub-Signature-256 = sha256 HMAC of the raw body,<br/>hmac.compare_digest, never raises"]
+    h_hook_sign -->|"missing or wrong"| h_hook_401(["401 'invalid signature'"])
+    h_hook_sign --> h_hook_json["json.loads(): a JSON object?"]
+    h_hook_json -->|"no"| h_hook_400(["400"])
+    h_hook_json -->|"X-GitHub-Event: ping"| h_hook_pong(["202 pong"])
+    h_hook_json -->|"pull_request or issue_comment"| h_hook_parse["PullRequestEvent / IssueCommentEvent<br/>(pydantic, extra fields ignored)"]
+    h_hook_parse -->|"fields we use are missing"| h_hook_400
+    h_hook_json -->|"other event"| h_hook_ignored(["202 ignored + reason"])
+    h_hook_parse -->|"PR action not opened, synchronize, reopened,<br/>ready_for_review; comment action not created;<br/>comment not on a PR"| h_hook_ignored
+    h_hook_parse --> h_hook_ok(["202 accepted + X-GitHub-Delivery id<br/>(no check yet: day 4)"])
     h_user -->|"POST /v1/checks"| h_body["CheckRequest (pydantic):<br/>1-300 RequirementInput (no quote_key; text, quote,<br/>reason length limits; 100 000 chars in all),<br/>diff 1-200 000 chars, provider in DEFAULT_MODELS or null,<br/>req_id unique"]
     h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])
     h_body -->|"provider not in list_ready_providers():<br/>no API key on this server"| h_503(["503 'provider X is not configured<br/>on this server' + run_id"])

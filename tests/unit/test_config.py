@@ -50,6 +50,17 @@ def test_bad_timeout_in_the_environment_does_not_break_import(monkeypatch):
         importlib.reload(config)
 
 
+def test_empty_webhook_secret_counts_as_not_set(monkeypatch):
+    # .env.example has "PRDRIFT_GITHUB_WEBHOOK_SECRET=": an empty key would let anyone sign.
+    monkeypatch.setenv("PRDRIFT_GITHUB_WEBHOOK_SECRET", "")
+    try:
+        reloaded_config = importlib.reload(config)
+        assert reloaded_config.GITHUB_WEBHOOK_SECRET is None
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
 # --- .prdrift.yml ---
 # config is used as "config.X" in every test below: the tests above reload the module, which
 # makes new classes, and an old class kept from "from ... import" would no longer match.

@@ -52,6 +52,11 @@ LLM_TIMEOUT_SECONDS_TEXT = os.environ.get(
     "PRDRIFT_LLM_TIMEOUT_SECONDS", str(DEFAULT_LLM_TIMEOUT_SECONDS)
 )
 
+# Shared secret of the GitHub webhook: GitHub signs every delivery with it, and the API rejects a
+# delivery whose signature does not match (PRD NFR-1). None when unset or empty: the webhook route
+# then answers 503 instead of accepting unsigned deliveries. Never log this value.
+GITHUB_WEBHOOK_SECRET = os.environ.get("PRDRIFT_GITHUB_WEBHOOK_SECRET") or None
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
