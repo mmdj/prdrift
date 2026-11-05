@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.9.0 -->
+<!-- doc-sync: canonical=EN version=2.10.1 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.9.0 |
+| **Version** | 2.10.1 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-10-23 |
+| **Last updated** | 2026-11-05 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -140,8 +140,8 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 | F-04 | Requirement-set approval | M2 → M4 | A human approves or edits the list per document version (`/drift approve` command or file at M2, Streamlit at M4, dashboard at M8). PR checks use only approved lists |
 | F-05 | Small-task fallback | M2 | Tasks without a source PRD: requirements extracted from task text, flagged "AI-extracted, not written by a human" |
 | F-06 | PR ↔ feature linking | M2 | PR → task via key or URL in title, branch or body; task → source PRD via link; or mapping in `.prdrift.yml` |
-| F-07 | Diff ingestion | M1 → M2 | Diff from the merge base of the target branch to the PR head (what GitHub shows as "Files changed"); target branch taken from the PR, not assumed `main`. Noise filter: lock files, generated code, whitespace (M3) |
-| F-08 | Per-requirement status | M1 → M3 | `DONE`, `CONTRADICTED`, `MISSING` (in scope of this PR per OQ-9, but absent), `NOT_IN_THIS_PR`, `DEFERRED(phase N)`, `NEEDS_DECISION`; plus `UNDOCUMENTED_BEHAVIOUR` findings. Coverage accumulates across the feature's PRs |
+| F-07 | Diff ingestion | M1 → M2 | Diff from the merge base of the target branch to the PR head (what GitHub shows as "Files changed"); target branch taken from the PR, not assumed `main`. Noise filter: lock files, generated code, whitespace (M3). **Large PRs (ADR-0015):** GitHub refuses a one-request diff above ~300 files or ~20 000 lines (`406`); M2 skips such a PR with a clear PR comment. From M3 the diff is assembled from the changed-file list: ignored paths (F-13) and noise are dropped first, then the per-file patches of the remaining files are joined; files left without a patch are named in the comment |
+| F-08 | Per-requirement status | M1 → M3 | `DONE`, `CONTRADICTED`, `MISSING` (in scope of this PR per OQ-9, but absent), `NOT_IN_THIS_PR`, `NOT_VERIFIED` (M3: the evidence may sit in files PRDrift did not read — ignored, filtered as noise or sent without a patch; the reason names those files; never reported as drift, ADR-0015), `DEFERRED(phase N)`, `NEEDS_DECISION`; plus `UNDOCUMENTED_BEHAVIOUR` findings. Coverage accumulates across the feature's PRs |
 | F-09 | Grounding and deterministic quality gate | M1 → M3 | Every claim quotes the source PRD and the diff verbatim; code verifies both quotes, paths and line ranges. Failed → escalate or `NEEDS_DECISION`, never published as fact |
 | F-10 | Retrieval over code and source PRD | M3 | Code chunked by functions, classes and methods **for any language** via tree-sitter (ADR-0008); sections of the snapshot; **multilingual** embeddings (Hebrew) in pgvector; hybrid BM25 + vector with RRF; reranker |
 | F-11 | Structural skip | M3 | Requirements whose files/symbols the diff does not touch → `NOT_IN_THIS_PR` with a reason; low confidence → analyse |
@@ -195,6 +195,7 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 | F-43 | Automated tests for non-Python repositories |
 | F-44 | Zero-egress mode: decision models (e.g. Laya or Ollama System One, open weights) run inside the client's perimeter (ADR-0006) |
 | F-31 | Automated tests on request: generated pytest files in `tests/drift_generated/`, never committed, run only on the developer's machine or in the client's CI, pass/fail report per `REQ-ID` from JUnit XML; a failure means "needs triage" (design kept in ADR-0005). Removed from the prototype by owner decision 2026-09-24 |
+| F-47 | Asset change summary for asset-driven repositories (Unity first): a deterministic parser (no LLM) turns serialized asset diffs (`.prefab`, scenes) into a short list — objects added or removed by name, component types, changed script fields with names and values — without transforms, animation curves and internal IDs; images contribute only their added or removed paths, never pixels. Lets requirements implemented only in assets get evidence instead of `NOT_VERIFIED` (ADR-0015). Build only when asset-driven clients appear: in a measured Unity PR, visible texts were ~0.05 % of the prefab diff (2026-11-05) |
 
 ---
 
@@ -210,7 +211,8 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 
 **B. PR check** (every trigger)
 1. PR → task → source PRD; approved requirement list loaded.
-2. Diff from the merge base loaded, noise filtered, cache checked.
+2. Changed files listed; ignored paths and noise dropped; the diff of the remaining files assembled
+   from the merge base (ADR-0015); cache checked.
 3. Untouched requirements → `NOT_IN_THIS_PR`; relevant code and PRD sections retrieved.
 4. Model returns statuses with quotes on both sides; the gate verifies them; uncertain items
    escalate once.
@@ -441,3 +443,5 @@ buffer — the gate never moves.
 | 2.7.0 | 2026-10-23 | Week-4 retro: the whole schedule moves 2 weeks (M2 25.10–14.11 … M8 07.03–24.04.2027). F-03: `REQ-ID` assigned by code as a counter, identity by quote hash (ADR-0014). CI moves to M2 / week 5 (NFR-12, M2 tools and exit, §17); import-linter stays M3. F-17 starts at M2: one-pass prompt assembly, neutralised closing tags, injection case 6 before the first PR comment (NFR-6, §12, R-8). OQ-13 open core vs public repo, decide at week 12 |
 | 2.8.0 | 2026-10-31 | Vacancy review (Aquant, Senior AI Engineer): smoke eval gate in CI at M3 (F-16, §12, M3); OWASP Top 10 for LLM Applications and a STRIDE threat model at M6 / week 17 (NFR-6, M6) |
 | 2.9.0 | 2026-11-01 | Week-5 retro: weeks 6–7 reordered inside M2 (week 6 — webhook → linking via `.prdrift.yml` → check → PR comment, no database; week 7 — database and the approval command); F-45 Markdown checklist moves from M2 to M3 / week 8 (F-45, M3). Milestone dates unchanged |
+| 2.10.0 | 2026-11-05 | Large PRs (ADR-0015): F-07 — M2 skips a PR whose one-request diff GitHub refuses (`406`) with a clear comment; from M3 the diff is assembled from the changed-file list after ignored paths and noise are dropped. F-08 — new status `NOT_VERIFIED` for requirements whose evidence may sit in files PRDrift did not read. Flow B step 2 updated. Schedule unchanged |
+| 2.10.1 | 2026-11-05 | F-47 added to §7.4 Later: asset change summary for asset-driven repositories (Unity first) — a deterministic parser of serialized asset diffs, image paths only; built only when such clients appear (ADR-0015) |
