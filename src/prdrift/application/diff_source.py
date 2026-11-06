@@ -1,0 +1,44 @@
+"""Where the application gets a PR's changes from: the DiffSource port and the code host errors.
+
+No SDK and no HTTP here (ARCHITECTURE §4). The first implementation is GitHub
+(adapters/vcs/github.py). adapters/vcs/local_git.py does not implement this port yet: it reads two
+branches of a folder, not a PR by number, and the CLI that calls it needs no switch between the two.
+
+The errors below belong to the code host as a whole, so the Publisher port raises them too.
+"""
+
+from abc import abstractmethod
+from datetime import datetime
+from typing import Protocol
+
+from prdrift.domain.models import CodeChange
+
+
+class CodeHostError(Exception):
+    """The code host (GitHub) refused or failed a request; the message is one line for a person."""
+
+
+class CodeHostSetupError(CodeHostError):
+    """Trying again will not help until someone fixes the setup: a wrong token, no access, no PR."""
+
+
+class CodeHostTemporaryError(CodeHostError):
+    """Trying again later can help: a rate limit, a timeout, a network error or a 5xx answer."""
+
+    def __init__(self, message: str, retry_at: datetime | None = None) -> None:
+        super().__init__(message)
+        # When the code host said we may try again (UTC); None when it did not say.
+        self.retry_at = retry_at
+
+
+class DiffTooLargeError(CodeHostError):
+    """The code host does not return a diff this large; the PR is skipped (ADR-0015)."""
+
+
+class DiffSource(Protocol):
+    """Anything that can return the changes of one pull request."""
+
+    @abstractmethod
+    def get_pull_request_change(self, repository: str, number: int) -> CodeChange:
+        """Return the PR's diff from its base and its changed files; raise a CodeHostError."""
+        ...

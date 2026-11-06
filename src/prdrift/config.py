@@ -57,6 +57,11 @@ LLM_TIMEOUT_SECONDS_TEXT = os.environ.get(
 # then answers 503 instead of accepting unsigned deliveries. Never log this value.
 GITHUB_WEBHOOK_SECRET = os.environ.get("PRDRIFT_GITHUB_WEBHOOK_SECRET") or None
 
+# Fine-grained personal access token for the GitHub REST API: reads the PR diff and files and
+# writes the PR comment (PRD F-14; a GitHub App replaces it at M7). None when unset or empty, like
+# the webhook secret. Never log this value, and never put it in an error message.
+GITHUB_TOKEN = os.environ.get("PRDRIFT_GITHUB_TOKEN") or None
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a

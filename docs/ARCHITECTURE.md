@@ -121,6 +121,7 @@ prdrift/
 │   │   ├── decisions.py            #   decision → action mapping
 │   │   ├── skip.py · triage.py · grounding.py · cost.py  # grounding: verbatim quote check used by the gate (B8)
 │   │   ├── report.py               #   fix / finish / defer / discuss grouping
+│   │   ├── pull_request_comment.py #   PR comment Markdown: marker, status table, escaped model text (F-14)
 │   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
 │   ├── application/
 │   │   ├── llm_client.py           #   port: LLMClient + LLMAnswer and its errors (ADR-0013)
@@ -174,7 +175,8 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
-GitHub; `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
+GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
+and get their test fakes with the webhook flow, week 6 day 4); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
 fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
 `is_relevant` (code chunk ↔ requirement) and `is_decision_comment` (ADR-0006). A `DecisionModel`
 port appears at week 18 only if Jev, Laya, Ollama System One or another decision model ships next to own rules.

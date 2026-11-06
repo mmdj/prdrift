@@ -6,9 +6,12 @@ added, removed, renamed or rewired.
 
 Diagram rules (some Markdown viewers render all diagrams of a file on one page and silently drop
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
-`e_`, `g_`, `h_`, `l_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
+`e_`, `g_`, `h_`, `l_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 6, 2026-11-02: `POST /v1/webhooks/github` in the HTTP API checks the GitHub
+**State:** week 6, 2026-11-06: the GitHub adapter `adapters/vcs/github.py` (`GitHubClient`, ports
+`DiffSource` and `Publisher`) reads a PR's diff and files and keeps one PR comment rendered by
+`domain/pull_request_comment.py` (see "GitHub adapter"); nothing calls it yet, the webhook will on
+day 4. 2026-11-02: `POST /v1/webhooks/github` in the HTTP API checks the GitHub
 signature (HMAC-SHA256 with `PRDRIFT_GITHUB_WEBHOOK_SECRET`, `application/ingest_webhook.py`),
 parses `pull_request` and `issue_comment` payloads and answers accepted / ignored / pong; no check
 runs yet (day 4). Week 5, 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
@@ -181,6 +184,51 @@ flowchart TD
     c_model --> c_out(["SHAs, changed files, then the diff"])
 ```
 
+## GitHub adapter (`adapters/vcs/github.py`, PRD F-14)
+
+`GitHubClient(token)` implements two ports: `DiffSource` (`application/diff_source.py`) and
+`Publisher` (`application/publisher.py`). It is built and tested, but no entry point calls it yet:
+the webhook flow wires it on day 4. The token comes from `PRDRIFT_GITHUB_TOKEN`
+(`config.GITHUB_TOKEN`) and lives only in the HTTP client's headers: never stored on the object,
+logged or put in a message. Every request waits at most 30 s (opening the connection at most 10 s).
+`local_git.py` does not implement `DiffSource` yet: it reads two branches, not a PR by number.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    v_caller(["caller (day 4: the webhook flow)"])
+    v_caller -->|"get_pull_request_change(repository, number)"| v_check["check_repository(): owner/repo only;<br/>check_pull_request_number(): 1 or more"]
+    v_check -->|"bad name or number"| v_value(["ValueError, no request sent"])
+    v_check --> v_pr["GET /repos/{r}/pulls/{n} (JSON):<br/>base ref + sha, head ref + sha"]
+    v_pr --> v_diff["same path, Accept: application/vnd.github.diff"]
+    v_diff -->|"406"| v_large(["DiffTooLargeError: the PR is skipped (ADR-0015)"])
+    v_diff --> v_files["GET /pulls/{n}/files, 100 per page,<br/>until a short page or 3000 files"]
+    v_files --> v_change(["CodeChange: merge_base_sha = base.sha<br/>(the PR JSON has no merge base), changed_files, diff"])
+    v_caller -->|"publish_pull_request_comment(repository, number, body)"| v_marker["body must hold the marker<br/>&lt;!-- prdrift --&gt;, else ValueError"]
+    v_marker --> v_user["GET /user once: the token's own login"]
+    v_user --> v_comments["GET /issues/{n}/comments, 100 per page:<br/>first comment by our login with the marker"]
+    v_comments -->|"found"| v_patch["PATCH /issues/comments/{id}"]
+    v_comments -->|"none, or the marker only in other users' comments"| v_post["POST /issues/{n}/comments"]
+    v_patch --> v_url(["comment html_url"])
+    v_post --> v_url
+    v_pr -->|"401 or 404"| v_setup(["CodeHostSetupError: names the repository, not the token"])
+    v_pr -->|"any 429; 403 with x-ratelimit-remaining 0, retry-after<br/>or 'rate limit' in the message; 5xx; timeout; network error"| v_temp(["CodeHostTemporaryError with retry_at (UTC):<br/>retry-after first, then the hourly reset"])
+    v_pr -->|"403 otherwise"| v_perm(["CodeHostSetupError: check the token's permissions"])
+```
+
+The same error mapping (`raise_for_error_status()`) covers every request in the diagram, not only
+the first one. The comment body comes from `render_pull_request_comment(check_result, run_id,
+model_name, cost_usd)` in `domain/pull_request_comment.py`:
+
+| Part | What is in it |
+|---|---|
+| First line | the marker `<!-- prdrift -->` |
+| Table | `REQ-ID \| Status \| Reason \| Evidence`; "No requirements were checked." when empty |
+| Undocumented behaviour | one list line per item; "None found." when empty |
+| Footer | run id, provider/model, cost (or "cost unknown"); kept when the comment is cut |
+| Model text (reason, evidence, behaviour) | marker removed (repeated until none is left), `\` doubled, `<` `>` as `&lt;` `&gt;`, Markdown marks (square brackets, `!`, the backtick, `*`, `_`, `~`) with a backslash (no links, images or bold; a bare URL is still linked by GitHub), `@` + zero-width space; in a cell `\|` escaped and new lines as `<br>`; a list item is one line, and a leading `#`, `+`, `-` or `1.` is escaped |
+| Size | the part above the footer is cut so the whole comment fits 60 000 characters, with a note naming the run (GitHub's limit is 65 536) |
+
 ## Prompt assembly (`prompt_loader.py`, PRD F-17)
 
 Every prompt is a versioned template; untrusted text (the PRD, the requirements built from it, the PR
@@ -284,8 +332,12 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `load_repository_config()`, `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `load_repository_config()`, `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
+| `src/prdrift/application/diff_source.py` | `DiffSource` protocol (abstract `get_pull_request_change`); code host errors `CodeHostError` → `CodeHostSetupError`, `CodeHostTemporaryError` (`retry_at`), `DiffTooLargeError` |
+| `src/prdrift/application/publisher.py` | `Publisher` protocol (abstract `publish_pull_request_comment`, returns the comment URL) |
+| `src/prdrift/domain/pull_request_comment.py` | `PULL_REQUEST_COMMENT_MARKER`, `render_pull_request_comment()` and its escaping helpers |
+| `tests/unit/test_github_client.py` | `GitHubClient` through `httpx.MockTransport` with GitHub-shaped JSON from `tests/fixtures/github/`: diff + files, `per_page=100` and pagination stops (short page, empty page, 3000), 406, 401/404 without the token, rate limit (reset time, retry-after first, bare 429, message), 403 permissions, 5xx, timeout, network error, create / update (URL) / another user's marker |
 | `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`, `sum_run_entries()` (one run, shared by CLI and API); `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; the model's schema is `ExtractedRequirement`, so `req_id`, `quote_key` and `anchor_id` (filled by our code) are hidden from it |

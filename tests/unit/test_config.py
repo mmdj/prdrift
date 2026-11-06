@@ -61,6 +61,18 @@ def test_empty_webhook_secret_counts_as_not_set(monkeypatch):
         importlib.reload(config)
 
 
+def test_github_token_is_read_and_an_empty_one_counts_as_not_set(monkeypatch):
+    # .env.example has "PRDRIFT_GITHUB_TOKEN=": an empty value must not reach an Authorization header.
+    try:
+        monkeypatch.setenv("PRDRIFT_GITHUB_TOKEN", "")
+        assert importlib.reload(config).GITHUB_TOKEN is None
+        monkeypatch.setenv("PRDRIFT_GITHUB_TOKEN", "github_pat_example")
+        assert importlib.reload(config).GITHUB_TOKEN == "github_pat_example"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
 # --- .prdrift.yml ---
 # config is used as "config.X" in every test below: the tests above reload the module, which
 # makes new classes, and an old class kept from "from ... import" would no longer match.

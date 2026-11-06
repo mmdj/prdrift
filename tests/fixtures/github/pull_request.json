@@ -1,0 +1,24 @@
+{
+  "url": "https://api.github.com/repos/octo-sandbox/shop/pulls/1",
+  "html_url": "https://github.com/octo-sandbox/shop/pull/1",
+  "number": 1,
+  "state": "open",
+  "title": "Add discount for orders of 100 or more",
+  "user": {"login": "octo-author", "id": 1001, "type": "User"},
+  "draft": false,
+  "head": {
+    "label": "octo-sandbox:case2-missing-cap",
+    "ref": "case2-missing-cap",
+    "sha": "bb75076e0f3a6c1d2b4e5f60718293a4b5c6d7e8"
+  },
+  "base": {
+    "label": "octo-sandbox:main",
+    "ref": "main",
+    "sha": "ff5664b306b740eccca35407c8336783afa838d8"
+  },
+  "merged": false,
+  "commits": 1,
+  "additions": 5,
+  "deletions": 1,
+  "changed_files": 1
+}

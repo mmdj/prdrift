@@ -1,0 +1,340 @@
+"""GitHub adapter: read a PR's diff and files, and keep one PRDrift comment on the PR (PRD F-14).
+
+GitHubClient implements two ports: DiffSource (application/diff_source.py) and Publisher
+(application/publisher.py). It talks to the GitHub REST API with httpx and a fine-grained personal
+access token (PRDRIFT_GITHUB_TOKEN; the GitHub App replaces it at M7).
+
+What the API gives compared to local_git.get_code_change():
+- the diff is the same three-dot diff from the merge base that GitHub shows in "Files changed";
+- the PR JSON has no merge-base SHA, so merge_base_sha holds the tip of the base branch (`base.sha`);
+- a diff of more than about 300 files or 20 000 lines is refused with 406: DiffTooLargeError, and
+  the caller skips the PR (ADR-0015).
+
+The token lives only in the client's default headers: it is never stored on the object, logged or
+put in an error message.
+"""
+
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any, Self
+
+import httpx
+
+from prdrift.application.diff_source import (
+    CodeHostError,
+    CodeHostSetupError,
+    CodeHostTemporaryError,
+    DiffSource,
+    DiffTooLargeError,
+)
+from prdrift.application.publisher import Publisher
+from prdrift.domain.models import CodeChange
+from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
+
+logger = logging.getLogger(__name__)
+
+GITHUB_API_URL = "https://api.github.com"
+JSON_MEDIA_TYPE = "application/vnd.github+json"
+DIFF_MEDIA_TYPE = "application/vnd.github.diff"
+# Longest wait for one GitHub request. GitHub answers in well under a second; a large diff takes a
+# few seconds. Like the LLM clients, opening the connection has its own, shorter limit.
+DEFAULT_TIMEOUT_SECONDS = 30.0
+CONNECT_TIMEOUT_SECONDS = 10.0
+# The largest page GitHub allows; a shorter page means it was the last one.
+ITEMS_PER_PAGE = 100
+# GitHub lists at most 3000 files of a PR, whatever page is asked for.
+MAX_PULL_REQUEST_FILES = 3000
+# A PR with more comments than this is not a case for a prototype; the limit stops an endless loop.
+MAX_COMMENTS_READ = 3000
+# The repository goes into the URL path, so only the characters GitHub allows in names pass;
+# "." and ".." as the repository name are refused below, they would change the path.
+REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
+
+
+def check_repository(repository: str) -> None:
+    """Raise ValueError unless repository looks like "owner/repo"."""
+    repository_name = repository.partition("/")[2]
+    if not REPOSITORY_PATTERN.match(repository) or repository_name in (".", ".."):
+        raise ValueError(f"repository must look like owner/repo, got {repository!r}")
+
+
+def check_pull_request_number(number: int) -> None:
+    """Raise ValueError unless number is a PR number (1 or more)."""
+    # bool is a kind of int in Python, and True would read as PR number 1.
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        raise ValueError(f"PR number must be 1 or more, got {number!r}")
+
+
+def read_github_message(response: httpx.Response) -> str:
+    """Return the `message` field of GitHub's error JSON, or the HTTP reason if there is none."""
+    try:
+        body = response.json()
+    except ValueError:
+        # A proxy or a GitHub outage page can answer with HTML instead of JSON.
+        return response.reason_phrase
+    if isinstance(body, dict) and isinstance(body.get("message"), str):
+        return body["message"]
+    return response.reason_phrase
+
+
+def read_retry_time(headers: httpx.Headers) -> datetime | None:
+    """Return when GitHub allows the next request (UTC), from its rate-limit headers, or None.
+
+    The order is GitHub's own: "retry-after" first, then the reset time of a used-up hourly limit.
+    """
+    # A secondary rate limit (too many requests at once) says how many seconds to wait. The hourly
+    # reset time comes with every answer, so it is only the answer when nothing is left.
+    retry_after_text = headers.get("retry-after", "")
+    if retry_after_text.isdigit():
+        return datetime.now(UTC) + timedelta(seconds=int(retry_after_text))
+    reset_text = headers.get("x-ratelimit-reset", "")
+    if headers.get("x-ratelimit-remaining") == "0" and reset_text.isdigit():
+        return datetime.fromtimestamp(int(reset_text), tz=UTC)
+    return None
+
+
+def is_rate_limited(response: httpx.Response) -> bool:
+    """True for a 429, and for a 403 that GitHub sent because of a rate limit, not access."""
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
+    # GitHub sends rate-limit headers with every answer; only "0 remaining" means the limit is hit.
+    # A secondary limit keeps requests left but says "retry-after", or only says so in its message.
+    if response.headers.get("x-ratelimit-remaining") == "0":
+        return True
+    if "retry-after" in response.headers:
+        return True
+    return "rate limit" in read_github_message(response).lower()
+
+
+def raise_for_error_status(response: httpx.Response, what: str) -> None:
+    """Raise the matching CodeHostError for a 4xx or 5xx answer; do nothing for a success.
+
+    what names the repository or the PR ("owner/repo#7"); the token never appears in a message.
+    """
+    if not response.is_error:
+        return
+    status_code = response.status_code
+    if status_code == 401:
+        raise CodeHostSetupError(
+            f"GitHub rejected the token for {what} (401): check PRDRIFT_GITHUB_TOKEN; "
+            "it may be wrong or expired"
+        )
+    if status_code == 404:
+        # GitHub answers 404, not 403, for a private repository the token cannot see.
+        raise CodeHostSetupError(
+            f"{what} not found (404), or the token has no access to it: "
+            "check the name and the token's repository access"
+        )
+    if is_rate_limited(response):
+        retry_at = read_retry_time(response.headers)
+        if retry_at is None:
+            # GitHub's advice when it gives no time: wait at least one minute.
+            when = "in a minute or later"
+        else:
+            when = f"after {retry_at:%H:%M} UTC"
+        raise CodeHostTemporaryError(
+            f"GitHub rate limit reached for {what}; try again {when}", retry_at=retry_at
+        )
+    if status_code == 403:
+        raise CodeHostSetupError(
+            f"GitHub refused access to {what} (403): {read_github_message(response)}; "
+            "check the token's permissions"
+        )
+    if status_code >= 500:
+        raise CodeHostTemporaryError(
+            f"GitHub failed on {what} (HTTP {status_code}); try again later"
+        )
+    raise CodeHostError(
+        f"GitHub answered HTTP {status_code} for {what}: {read_github_message(response)}"
+    )
+
+
+class GitHubClient(DiffSource, Publisher):
+    """The GitHub REST API behind the DiffSource and Publisher ports."""
+
+    def __init__(
+        self,
+        token: str,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        """Prepare a client; no request is sent yet. Tests pass an httpx.MockTransport."""
+        if not token:
+            raise ValueError("a GitHub token is needed: set PRDRIFT_GITHUB_TOKEN")
+        self.timeout_seconds = timeout_seconds
+        timeout = httpx.Timeout(
+            timeout_seconds, connect=min(CONNECT_TIMEOUT_SECONDS, timeout_seconds)
+        )
+        self.http_client = httpx.Client(
+            base_url=GITHUB_API_URL,
+            headers={
+                "Accept": JSON_MEDIA_TYPE,
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                # GitHub rejects requests without a User-Agent.
+                "User-Agent": "prdrift",
+            },
+            timeout=timeout,
+            transport=transport,
+            # A renamed repository answers 301 with the new address.
+            follow_redirects=True,
+        )
+        # The login of the token's own user, read once (see find_own_comment()).
+        self.own_login: str | None = None
+
+    def close(self) -> None:
+        """Close the connections of the HTTP client."""
+        self.http_client.close()
+
+    def __enter__(self) -> Self:
+        """Let the client be used in a with-block, which closes it at the end."""
+        return self
+
+    def __exit__(self, *exception_info: object) -> None:
+        """Close the client when the with-block ends, also after an error."""
+        self.close()
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        what: str,
+        params: dict[str, int] | None = None,
+        json_body: dict[str, str] | None = None,
+        accept: str = JSON_MEDIA_TYPE,
+    ) -> httpx.Response:
+        """Send one request and return a successful answer; raise a CodeHostError otherwise."""
+        # The path and the parameters only: the headers hold the token.
+        logger.debug("GitHub %s %s %s", method, path, params or "")
+        try:
+            response = self.http_client.request(
+                method, path, params=params, json=json_body, headers={"Accept": accept}
+            )
+        # TimeoutException is a kind of RequestError, so it must be caught first.
+        except httpx.TimeoutException as error:
+            raise CodeHostTemporaryError(
+                f"GitHub did not answer in {self.timeout_seconds:.0f} s for {what}; try again later"
+            ) from error
+        except httpx.RequestError as error:
+            raise CodeHostTemporaryError(
+                f"cannot reach GitHub for {what}: {type(error).__name__}; try again later"
+            ) from error
+        if response.status_code == 406 and accept == DIFF_MEDIA_TYPE:
+            # Expected for very large PRs, not a failure: the caller skips the PR with a clear
+            # comment (ADR-0015). A 406 on any other request is a real error, handled below.
+            raise DiffTooLargeError(
+                f"{what}: GitHub does not return a diff this large (406, more than about "
+                "300 files or 20 000 lines); the PR is skipped"
+            )
+        raise_for_error_status(response, what)
+        return response
+
+    def read_json(self, path: str, what: str, params: dict[str, int] | None = None) -> Any:
+        """GET one API path and return its JSON."""
+        response = self.send("GET", path, what, params=params)
+        try:
+            return response.json()
+        except ValueError as error:
+            # A proxy can answer 200 with an HTML page.
+            raise CodeHostError(f"GitHub sent no JSON for {what}") from error
+
+    def read_all_pages(self, path: str, what: str, max_items: int) -> list[dict[str, Any]]:
+        """Read a list page by page, until a short page or until max_items are read."""
+        items: list[dict[str, Any]] = []
+        page = 1
+        while len(items) < max_items:
+            page_items = self.read_json(
+                path, what, params={"per_page": ITEMS_PER_PAGE, "page": page}
+            )
+            if not isinstance(page_items, list):
+                raise CodeHostError(
+                    f"GitHub sent {type(page_items).__name__} instead of a list for {what}"
+                )
+            items.extend(page_items)
+            if len(page_items) < ITEMS_PER_PAGE:
+                break
+            page += 1
+        if len(items) >= max_items:
+            logger.warning("%s: stopped after %d items; the list may go on", what, max_items)
+        return items[:max_items]
+
+    def get_pull_request_change(self, repository: str, number: int) -> CodeChange:
+        """Return the PR's diff from the merge base and its changed files (DiffSource)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        what = f"{repository}#{number}"
+        path = f"/repos/{repository}/pulls/{number}"
+
+        pull_request = self.read_json(path, what)
+        # The same address with another Accept header returns the diff as plain text.
+        diff_response = self.send("GET", path, what, accept=DIFF_MEDIA_TYPE)
+        files = self.read_all_pages(f"{path}/files", what, MAX_PULL_REQUEST_FILES)
+
+        return CodeChange(
+            base_ref=pull_request["base"]["ref"],
+            head_ref=pull_request["head"]["ref"],
+            # Not the merge base: the PR JSON has none (see the module docstring).
+            merge_base_sha=pull_request["base"]["sha"],
+            head_sha=pull_request["head"]["sha"],
+            changed_files=tuple(changed_file["filename"] for changed_file in files),
+            diff=diff_response.text,
+        )
+
+    def read_own_login(self) -> str:
+        """Return the login of the token's own user; asked once, then kept."""
+        if self.own_login is None:
+            user = self.read_json("/user", "the token's own user")
+            self.own_login = user["login"]
+        return self.own_login
+
+    def find_own_comment(self, repository: str, number: int) -> dict[str, Any] | None:
+        """Return our earlier comment on the PR, or None.
+
+        Ours means: written by the token's own user and holding the marker. Anyone can paste the
+        marker into a comment; checking the author keeps us from overwriting someone else's text.
+        """
+        own_login = self.read_own_login()
+        # A PR is an issue too: its conversation comments live under /issues/.
+        comments = self.read_all_pages(
+            f"/repos/{repository}/issues/{number}/comments",
+            f"{repository}#{number} comments",
+            MAX_COMMENTS_READ,
+        )
+        for comment in comments:
+            author = comment.get("user") or {}
+            if author.get("login") == own_login and PULL_REQUEST_COMMENT_MARKER in comment.get(
+                "body", ""
+            ):
+                return comment
+        return None
+
+    def publish_pull_request_comment(self, repository: str, number: int, body: str) -> str:
+        """Update our PR comment if it exists, else create it; return its URL (Publisher)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        if PULL_REQUEST_COMMENT_MARKER not in body:
+            # Without the marker the next run cannot find this comment and would add another one.
+            raise ValueError(f"the comment body must contain {PULL_REQUEST_COMMENT_MARKER!r}")
+        what = f"{repository}#{number}"
+
+        existing_comment = self.find_own_comment(repository, number)
+        if existing_comment is None:
+            response = self.send(
+                "POST",
+                f"/repos/{repository}/issues/{number}/comments",
+                what,
+                json_body={"body": body},
+            )
+            logger.info("%s: PR comment created", what)
+        else:
+            response = self.send(
+                "PATCH",
+                f"/repos/{repository}/issues/comments/{existing_comment['id']}",
+                what,
+                json_body={"body": body},
+            )
+            logger.info("%s: PR comment %s updated", what, existing_comment["id"])
+        return response.json()["html_url"]
