@@ -72,6 +72,57 @@ def test_yaml_is_read_only_with_safe_load():
     assert unsafe_uses == []
 
 
+# Modules with endpoints. app.py may read config (logging, startup check), the endpoints may not.
+API_ROUTER_MODULES = [
+    SOURCE_DIR / "entrypoints" / "api" / file_name
+    for file_name in ("health.py", "checks.py", "webhooks.py")
+]
+
+
+def find_config_imports(path: Path) -> list[int]:
+    """Return the line numbers where a Python file imports prdrift.config in any form."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    line_numbers = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            # "from prdrift.config import X" or "from prdrift import config".
+            imported_names = [alias.name for alias in node.names]
+            if node.module == "prdrift.config" or (
+                node.module == "prdrift" and "config" in imported_names
+            ):
+                line_numbers.append(node.lineno)
+        # "import prdrift.config".
+        elif isinstance(node, ast.Import) and any(
+            alias.name == "prdrift.config" for alias in node.names
+        ):
+            line_numbers.append(node.lineno)
+    return sorted(line_numbers)
+
+
+def test_api_endpoints_do_not_read_config():
+    # Endpoints get settings through Depends (dependencies.py): a value read from config directly
+    # would ignore app.dependency_overrides, and tests would silently check the real setting.
+    config_imports = []
+    for path in API_ROUTER_MODULES:
+        # A renamed module must fail here, not make the check pass on nothing.
+        assert path.is_file(), f"{path.name} is gone: update API_ROUTER_MODULES"
+        for line_number in find_config_imports(path):
+            config_imports.append(f"{path.relative_to(SOURCE_DIR)}:{line_number}")
+
+    assert config_imports == []
+
+
+def test_the_config_import_check_finds_every_import_form(tmp_path):
+    # Guards the test above: if the search broke, it would pass on any code.
+    sample_path = tmp_path / "sample.py"
+    sample_path.write_text(
+        "from prdrift import config\nimport prdrift.config\nfrom prdrift.config import DATA_DIR\n",
+        encoding="utf-8",
+    )
+
+    assert find_config_imports(sample_path) == [1, 2, 3]
+
+
 def test_the_unsafe_yaml_check_finds_yaml_load(tmp_path):
     # Guards the test above: if the search broke, it would pass on any code.
     sample_path = tmp_path / "sample.py"
