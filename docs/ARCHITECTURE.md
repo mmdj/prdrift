@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.8.0 · **Date:** 2026-11-05 · **Status:** accepted (target architecture)
+**Version:** 2.8.1 · **Date:** 2026-11-07 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.10.1 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -152,10 +152,14 @@ prdrift/
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
 │   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
 │   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
+│   │   └── api/                    #   app.py (app, lifespan, include routers); one APIRouter per
+│   │                               #   topic: health.py, checks.py, webhooks.py; dependencies.py
+│   │                               #   (Depends: settings, LLM client factory, GitHub client)
 │   └── config.py                   # os.environ settings (run mode, provider, timeout; ADR-0013),
 │                                   #   DATA_DIR; .prdrift.yml → RepositoryConfig (PyYAML + Pydantic)
 ├── evals/                          # generator.py, cases/, run_evals.py, reports/
-├── tests/                          # conftest.py (data/ → tmp_path), fakes.py (FakeLLMClient),
+├── tests/                          # conftest.py (data/ → tmp_path; API dependency overrides and
+│                                   #   settings cache reset per test), fakes.py (FakeLLMClient),
 │                                   #   unit/, contract/, integration/ (real git, later Postgres)
 ├── cases/                          # hand-labelled PRDs, diffs, expected statuses (used by experiments/ and tests)
 ├── scripts/                        # check_docs_sync.py (PRD.md ↔ PRD.ru.md)

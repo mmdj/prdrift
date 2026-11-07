@@ -8,7 +8,11 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
 `e_`, `g_`, `h_`, `l_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** week 6, 2026-11-06: the GitHub adapter `adapters/vcs/github.py` (`GitHubClient`, ports
+**State:** week 6, 2026-11-07: the HTTP API is split into `entrypoints/api/app.py` (app, lifespan,
+routers) and one router per topic (`health.py`, `checks.py`, `webhooks.py`); endpoints get settings,
+the data folder and the LLM client factory from `dependencies.py` through `Depends`, so tests replace
+them with `app.dependency_overrides` (see "Entry point — HTTP API"); responses did not change.
+2026-11-06: the GitHub adapter `adapters/vcs/github.py` (`GitHubClient`, ports
 `DiffSource` and `Publisher`) reads a PR's diff and files and keeps one PR comment rendered by
 `domain/pull_request_comment.py` (see "GitHub adapter"); nothing calls it yet, the webhook will on
 day 4. 2026-11-02: `POST /v1/webhooks/github` in the HTTP API checks the GitHub
@@ -64,14 +68,23 @@ flowchart TD
     e_ingest -->|"LLMTimeoutError"| e_timeout
 ```
 
-## Entry point — HTTP API (`entrypoints/api/app.py`)
+## Entry point — HTTP API (`entrypoints/api/`)
 
 `uv run uvicorn prdrift.entrypoints.api.app:app` serves a FastAPI app (`/docs` for the OpenAPI
-page). The request carries requirements and diff as text, never a file path (path traversal), so
+page, endpoints grouped by router tag). `app.py` only creates the app, runs `lifespan()` and
+includes one `APIRouter` per topic: `health.py` (`GET /health`), `checks.py` (`POST /v1/checks`,
+its request and response models and size limits) and `webhooks.py` (`POST /v1/webhooks/github`).
+No endpoint reads `config`: `dependencies.py` gives them, through `Depends`, `get_settings()`
+(`ApiSettings` read once from `config`, `lru_cache`; secret and token hidden from `repr`),
+`get_data_dir()` (ledger folder), `get_llm_client_factory()` (`make_llm_client`) and
+`get_github_client()` (a `GitHubClient` closed after the request; no endpoint uses it yet, the
+webhook will on day 4). Tests replace any of them with `app.dependency_overrides`;
+`tests/conftest.py` clears the overrides and the settings cache around every test.
+The request carries requirements and diff as text, never a file path (path traversal), so
 Flow A and Flow C are not called: the caller sends requirements that `prdrift ingest` stored.
-At startup, `lifespan()` builds the default client once (`make_llm_client(PRDRIFT_LLM_PROVIDER)`):
-an unknown provider, a bad timeout or a missing key for the default provider stops the server
-before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only. The webhook route is
+At startup, `lifespan()` builds the default client once (`make_llm_client(get_settings().llm_provider)`,
+that is `PRDRIFT_LLM_PROVIDER`): an unknown provider, a bad timeout or a missing key for the default
+provider stops the server before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only. The webhook route is
 signed instead: `application/ingest_webhook.py` holds `verify_github_signature()` and the payload
 models, because the Lambda ingress (week 21) will reuse them. It answers 202 to every delivery it
 does not act on, because GitHub counts any other code as a failed delivery.
@@ -81,7 +94,7 @@ does not act on, because GitHub counts any other code as a failed delivery.
 flowchart TD
     h_user(["HTTP client"])
     h_user -->|"GET /health"| h_health(["200: status ok + package version"])
-    h_user -->|"POST /v1/webhooks/github"| h_hook["receive_github_webhook():<br/>PRDRIFT_GITHUB_WEBHOOK_SECRET set?"]
+    h_user -->|"POST /v1/webhooks/github"| h_hook["webhooks.py receive_github_webhook():<br/>settings.github_webhook_secret set?<br/>(PRDRIFT_GITHUB_WEBHOOK_SECRET, via Depends)"]
     h_hook -->|"no secret"| h_hook_503(["503 'webhook is not configured'"])
     h_hook --> h_hook_body["read_body_within_limit(): in chunks, max 2 MB"]
     h_hook_body -->|"over 2 MB"| h_hook_413(["413, warning in the log<br/>with the delivery id"])
@@ -98,7 +111,7 @@ flowchart TD
     h_user -->|"POST /v1/checks"| h_body["CheckRequest (pydantic):<br/>1-300 RequirementInput (no quote_key; text, quote,<br/>reason length limits; 100 000 chars in all),<br/>diff 1-200 000 chars, provider in DEFAULT_MODELS or null,<br/>req_id unique"]
     h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])
     h_body -->|"provider not in list_ready_providers():<br/>no API key on this server"| h_503(["503 'provider X is not configured<br/>on this server' + run_id"])
-    h_body --> h_route["create_check(): new run_id,<br/>to_requirement(): quote_key computed on the server<br/>(a sent one is ignored),<br/>make_llm_client(provider or PRDRIFT_LLM_PROVIDER),<br/>check_pr(): Flow B"]
+    h_body --> h_route["checks.py create_check(): new run_id,<br/>to_requirement(): quote_key computed on the server<br/>(a sent one is ignored),<br/>factory from Depends(get_llm_client_factory)<br/>(provider or settings.llm_provider),<br/>ledger in Depends(get_data_dir),<br/>check_pr(): Flow B"]
     h_route --> h_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id"]
     h_sum --> h_ok(["200 CheckResponse: run_id, statuses,<br/>undocumented behaviour, tokens, cost_usd<br/>(null tokens when the ledger line was lost)"])
     h_route -->|"LLMTimeoutError"| h_504(["504 + run_id"])

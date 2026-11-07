@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -5,23 +6,31 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from prdrift import config
 from prdrift.application.ingest_webhook import (
     IssueCommentEvent,
     PullRequestEvent,
     verify_github_signature,
 )
-from prdrift.entrypoints.api import app as api_app
+from prdrift.entrypoints.api import webhooks
+from prdrift.entrypoints.api.app import app
+from prdrift.entrypoints.api.dependencies import get_settings
 
 WEBHOOK_URL = "/v1/webhooks/github"
 TEST_SECRET = "test-webhook-secret"
 DELIVERY_ID = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 
 
+def use_webhook_secret(secret):
+    # The real settings with only the webhook secret replaced; tests/conftest.py clears the
+    # override after every test.
+    settings = dataclasses.replace(get_settings(), github_webhook_secret=secret)
+    app.dependency_overrides[get_settings] = lambda: settings
+
+
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(config, "GITHUB_WEBHOOK_SECRET", TEST_SECRET)
-    return TestClient(api_app.app)
+def client():
+    use_webhook_secret(TEST_SECRET)
+    return TestClient(app)
 
 
 def sign(body: bytes, secret: str = TEST_SECRET) -> str:
@@ -139,8 +148,8 @@ def test_signature_is_checked_before_the_body_is_parsed(client):
     assert response.status_code == 401
 
 
-def test_no_secret_configured_is_503(client, monkeypatch):
-    monkeypatch.setattr(config, "GITHUB_WEBHOOK_SECRET", None)
+def test_no_secret_configured_is_503(client):
+    use_webhook_secret(None)
 
     response = post_delivery(client, "pull_request", make_pull_request_payload())
 
@@ -201,7 +210,7 @@ def test_edited_or_deleted_comment_is_ignored(client, action):
 
 
 def test_openapi_page_lists_every_answer_of_the_webhook():
-    responses = api_app.app.openapi()["paths"]["/v1/webhooks/github"]["post"]["responses"]
+    responses = app.openapi()["paths"]["/v1/webhooks/github"]["post"]["responses"]
 
     assert set(responses) == {"202", "400", "401", "413", "503"}
 
@@ -225,7 +234,7 @@ def test_signed_payload_without_the_fields_we_use_is_400(client):
 
 
 def test_oversize_body_is_413_and_logged_with_the_delivery_id(client, caplog):
-    body = b"x" * (api_app.MAX_WEBHOOK_BODY_BYTES + 1)
+    body = b"x" * (webhooks.MAX_WEBHOOK_BODY_BYTES + 1)
 
     response = post_delivery(client, "pull_request", body=body)
 
@@ -236,7 +245,7 @@ def test_oversize_body_is_413_and_logged_with_the_delivery_id(client, caplog):
 
 def test_body_of_exactly_the_limit_is_read(client):
     # The limit itself is allowed: the body reaches the JSON check, which fails on "x" * N.
-    body = b"x" * api_app.MAX_WEBHOOK_BODY_BYTES
+    body = b"x" * webhooks.MAX_WEBHOOK_BODY_BYTES
 
     response = post_delivery(client, "pull_request", body=body)
 
