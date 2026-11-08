@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.8.1 · **Date:** 2026-11-07 · **Status:** accepted (target architecture)
+**Version:** 2.9.0 · **Date:** 2026-11-08 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.10.1 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -134,6 +134,8 @@ prdrift/
 │   │   ├── resolve_decision.py     #   flow C
 │   │   ├── tests_manual.py          #   flow D (automated tests: Later, ADR-0005)
 │   │   ├── ingest_webhook.py       #   shared by FastAPI route and Lambda
+│   │   ├── triggers.py             #   decide_trigger(): does this event start a check
+│   │   ├── link_pull_request.py    #   find_linked_documents(): PRDs by changed files
 │   │   └── accounting.py           #   ledger wrapper for every LLM call
 │   ├── adapters/
 │   │   ├── llm/                    #   ollama_client.py, openai_compat.py (Ollama/Groq/OpenAI),
@@ -180,7 +182,7 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
-and get their test fakes with the webhook flow, week 6 day 4); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
+and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
 fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
 `is_relevant` (code chunk ↔ requirement) and `is_decision_comment` (ADR-0006). A `DecisionModel`
 port appears at week 18 only if Jev, Laya, Ollama System One or another decision model ships next to own rules.
@@ -197,7 +199,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 | `FigureTranscript` | figure id, anchor, caption, `image_hash`, method (`text`, `xml`, `vision`), Mermaid text, `facts[]`, model + prompt version (vision only), `ai_transcribed` | PRD F-46, ADR-0011; reused by `image_hash` |
 | `Requirement` | `req_id` (a counter assigned by code, never reused; ADR-0014), `quote_key` (sha256 of the normalised quote = identity across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | The model returns `ExtractedRequirement` (no `req_id`, `quote_key`, anchor); code adds them |
 | `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
-| `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `NOT_VERIFIED` (evidence may sit in unread files, ADR-0015), `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; feature coverage = latest status per requirement |
+| `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `NOT_VERIFIED` (evidence may sit in unread files, ADR-0015), `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; `DONE` keeps evidence (file, symbol, quote, head sha). Feature state = latest `DONE` / `CONTRADICTED` from a merged PR, by merge time; other statuses never change it (ADR-0016) |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
 | `Conflict` | requirement, sources in disagreement (PRD anchor, comment, decision, code), summary | Produced by flow B or A |
 | `ClarificationRequest` | conflict or ambiguity, question, options, links, addressee, status (`open`, `answered`, `expired`) | Posted to tracker + dashboard |
@@ -286,7 +288,8 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `requirement_matches` | old ↔ new requirement across versions, confirmed by PM | INSERT only |
 | `jobs` | operational queue state | mutable |
 | `analysis_runs` | audit: PR, head sha, snapshot, versions, cost, latency | INSERT only |
-| `requirement_statuses`, `findings` | per run | INSERT only |
+| `requirement_statuses`, `findings` | per run; statuses keep evidence (file, symbol, quote, head sha; ADR-0016) | INSERT only |
+| `pull_request_merges` | repository, PR number, merge time, merge sha; written by the `closed` + `merged` delivery (ADR-0016) | INSERT only |
 | `conflicts`, `clarification_requests` | open questions and their evidence | status mutable |
 | `decisions` | PM decisions | INSERT only |
 | `actions` | executed actions (subtask id, document revision, phase change) | INSERT only |
@@ -364,8 +367,8 @@ and after the call so a retry never duplicates a subtask or comment.
 | 3 | M1 | package skeleton; `domain/models.py` (`Requirement`, `RequirementStatus`; `Finding` not built yet); `prompts/extract_requirements/v1.md`, `prompts/check_pr/v1.md`; extraction from Markdown (`application/extract_requirements.py`, `prompt_loader.py`, `adapters/llm/ollama_client.py`, `config.py`); `application/check_pr.py`; `domain/grounding.py` (quote check); first unit tests; `experiments/eval_extraction.py` |
 | 4 | M1 | `adapters/documents/docx_reader.py` + `markdown_reader.py` + `domain/snapshot.py` (hash, anchors); `adapters/storage/local_files.py` (`data/`); `application/ingest_document.py` (snapshot and requirements cache); `adapters/vcs/local_git.py`; `application/llm_client.py` (the port, ex `ports.py`, ADR-0013); `adapters/llm/*` + `factory.py` (4 providers); `application/accounting.py` (JSONL ledger) + `domain/cost.py` (prices); `entrypoints/cli.py`; `tests/conftest.py`, `tests/fakes.py`, `tests/integration/` (real git); `experiments/baseline.py` (cost baseline) |
 | 5 | M2 | `.github/workflows/ci.yml` (ruff, pytest, docs sync); `domain/requirements.py` (ID assignment, `quote_key`, ADR-0014) + `ExtractedRequirement` + new extraction prompt version; one-pass prompt filling with neutralised closing tags (`application/prompt_loader.py`) + `cases/case6.diff`; first FastAPI routes in `entrypoints/api/`; `.prdrift.yml` parsing |
-| 6 | M2 | thin path without a database: `entrypoints/api/` webhook route (HMAC, delivery dedupe, `BackgroundTasks`, `Depends` / `APIRouter`); `application/ingest_webhook.py`; triggers + `/drift check`; linking via `.prdrift.yml` paths (read from the base branch); `adapters/vcs/github.py` (PR diff in one request, `406` → skip with a clear comment; one PR comment updated in place, PAT on a sandbox repo); exact cache in `data/`; database schema drafted on paper |
-| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs, ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4); webhook deliveries and the exact cache move to tables; approval command `/drift approve` (F-04): PR checks use approved sets only |
+| 6 | M2 | thin path without a database: `entrypoints/api/` webhook route (HMAC, delivery dedupe, `BackgroundTasks`, `Depends` / `APIRouter`); `application/ingest_webhook.py`; triggers + `/drift check`; linking via `.prdrift.yml` paths (read from the base branch); `adapters/vcs/github.py` (PR diff in one request, `406` → skip with a clear comment; one PR comment updated in place, `MISSING` in an open section of its own per OQ-9, PAT on a sandbox repo); exact cache in `data/`; database schema drafted on paper |
+| 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs (statuses with evidence, `pull_request_merges`, ADR-0016), ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` stops importing adapters (known violation since week 4); webhook deliveries and the exact cache move to tables; approval command `/drift approve` (F-04): PR checks use approved sets only |
 | 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter + `ignored_paths` applied to the changed-file list, diff assembled from per-file patches, `NOT_VERIFIED` for unread files (week 9, ADR-0015), `domain/skip.py`; week 8: `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment, F-45) |
 | 10–11 | M3 | `evals/` (two levels, Hebrew, injection), contract tests + full suite in `tests/` (unit tests exist since week 3), import-linter in CI |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
