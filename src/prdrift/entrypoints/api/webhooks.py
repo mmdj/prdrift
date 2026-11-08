@@ -129,6 +129,6 @@ async def receive_github_webhook(
             status_code=400, content={"detail": f"{event} payload does not match {error.title}"}
         )
 
-    # Day 4 starts the check here, in the background; for now the delivery is only accepted.
+    # The check will start here, in the background; for now the delivery is only accepted.
     logger.info("webhook %s: accepted %s", delivery_id, event)
     return JSONResponse(status_code=202, content={"status": "accepted", "delivery_id": delivery_id})

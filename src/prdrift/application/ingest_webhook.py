@@ -1,6 +1,6 @@
 """GitHub webhook deliveries: the signature check and the parts of the payload PRDrift uses.
 
-It lives in application/, not in the FastAPI route, because the Lambda ingress (week 21) will
+It lives in application/, not in the FastAPI route, because the planned Lambda ingress will
 check and parse the same deliveries (ARCHITECTURE §4). The payload is untrusted input
 (CLAUDE.md rule 4): its signature is checked before anything reads it.
 """
@@ -72,7 +72,7 @@ class Comment(GitHubPayloadModel):
     """A comment of an issue_comment event; the body may hold `/drift check` (PRD F-12)."""
 
     body: str
-    # OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE...: who may run a command (day 4).
+    # OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE...: who may run a command (triggers.py).
     author_association: str
 
 

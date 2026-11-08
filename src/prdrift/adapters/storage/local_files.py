@@ -6,7 +6,7 @@ Layout:
     data/snapshots/<content_hash>/requirements/<prompt>__<provider>__<model>.json
                                                      one extraction result
 
-Plain functions, no storage interface: there is only one implementation until S3 at week 20 (AP-3).
+Plain functions, no storage interface: there is only one implementation until S3 is added (AP-3).
 data_dir has no default: the caller always says where the data lives, so a test can never write
 into the real data/ folder by forgetting it.
 """
@@ -60,8 +60,8 @@ def save_snapshot(snapshot: Snapshot, data_dir: Path) -> None:
 
 def find_snapshot_by_source_hash(source_hash: str, data_dir: Path) -> Snapshot | None:
     """Return the stored snapshot made from a file with this source_hash, or None."""
-    # Reads every stored snapshot: fine for v0 with a few files. At week 7 a database table with an
-    # index on source_hash replaces this scan.
+    # Reads every stored snapshot: fine for v0 with a few files. A database table with an
+    # index on source_hash will replace this scan.
     for snapshot_path in sorted(data_dir.glob("snapshots/*/snapshot.json")):
         try:
             snapshot = Snapshot.model_validate_json(snapshot_path.read_text(encoding="utf-8"))

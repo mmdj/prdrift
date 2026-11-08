@@ -14,10 +14,10 @@ from prdrift.domain.requirements import assign_requirement_ids
 PROMPT_NAME = "extract_requirements"
 # Prompt version used by default; change it only after an eval comparison.
 # v3 since 2026-10-22: on gemma4 (3 repeats) precision 1.00 vs 0.88 for v1, ambiguity flags 6/7 for
-# both (week04/notes.md, day 7).
+# both.
 # v5 since 2026-10-24: v3 without the numbering rule, our code assigns IDs (ADR-0014). On gemma4
 # (3 repeats) the same quality as v3 (recall 7/7, precision 1.00, flags 6/7) with 585 output tokens
-# instead of 683 (week05/notes.md, day 2).
+# instead of 683.
 PROMPT_VERSION = "v5"
 
 

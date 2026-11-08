@@ -1,4 +1,4 @@
-"""Cost and quality baseline of check_pr across providers (week 4, milestone M1 exit criterion).
+"""Cost and quality baseline of check_pr across providers (milestone M1 exit criterion).
 
 Run from the repo root:
     uv run --env-file .env python experiments/baseline.py

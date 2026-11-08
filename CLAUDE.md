@@ -23,7 +23,7 @@ Read before writing code or docs in this repository.
    log row) → `PRD.ru.md` (same version, translated) → `ARCHITECTURE.md` + new ADR if architectural →
    `../PLAN_30_weeks.md` if the schedule moves. Then run `python scripts/check_docs_sync.py`.
 4. **Untrusted input:** PR content never decides tool calls; tracker writes are drafts only.
-5. **Every LLM call goes through the accounting wrapper** (from week 4) and uses a versioned prompt
+5. **Every LLM call goes through the accounting wrapper** and uses a versioned prompt
    file from `prompts/`.
 6. **Nothing from Ilyon** in code, eval data, prompts or history. Commits use the personal
    identity configured in this repo.

@@ -17,7 +17,7 @@ from prdrift.application.llm_client import LLMClient
 # Other models we measured: "gpt-oss:20b-cloud" (reasons first: slower, more tokens),
 # "granite4.2:8b" and "granite4.2:3b" (local CPU: very slow, weaker).
 DEFAULT_MODELS = {
-    "ollama": "gemma4:cloud",  # week-2 winner
+    "ollama": "gemma4:cloud",  # won the early model comparison
     "ollama-openai": "gemma4:cloud",  # the same model through the OpenAI-compatible API
     "groq": "openai/gpt-oss-20b",  # supports json_schema on Groq
     # Other priced models (domain/cost.py): "claude-sonnet-5-5", "claude-haiku-4-5".

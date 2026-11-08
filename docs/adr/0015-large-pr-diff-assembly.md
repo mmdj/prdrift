@@ -1,15 +1,15 @@
 # ADR-0015 — Large PRs: list files first, filter, then assemble the diff
 
 **Date:** 2026-11-05 · **Status:** accepted · **PRD:** 2.10.0 (F-07, F-08, flow B) · **Related:**
-ADR-0003 (cost layer, weeks 9–10 noise filter and structural skip), ARCHITECTURE §11 (no cloning)
+ADR-0003 (cost layer, noise filter and structural skip), ARCHITECTURE §11 (no cloning)
 
 ## Context
 
-Week 6 reads the PR diff in one request: `GET /repos/{owner}/{repo}/pulls/{number}` with
+The first version reads the PR diff in one request: `GET /repos/{owner}/{repo}/pulls/{number}` with
 `Accept: application/vnd.github.diff`. GitHub refuses this representation above roughly 300 files or
-20 000 lines and answers `406`. Week 6 treats that as expected: the PR is skipped with a clear comment.
+20 000 lines and answers `406`. That version treats it as expected: the PR is skipped with a clear comment.
 
-The week 9–10 plan (ADR-0003) adds a noise filter, `ignored_paths` from `.prdrift.yml` (already
+The plan in ADR-0003 adds a noise filter, `ignored_paths` from `.prdrift.yml` (already
 parsed by `config.py`, not applied yet) and the structural skip (F-11). All three work on diff text.
 For a PR that hits `406` that text never arrives, so the planned filters cannot shrink it: the PR is
 skipped whatever the filters would have removed.
@@ -30,8 +30,8 @@ noise that makes teams switch AI reviewers off (ADR-0003, "noise per PR").
 
 ## Decision
 
-1. **Weeks 6–8 stay as built:** one-request diff; `406` → skip with a clear PR comment (no LLM call).
-2. **From week 9 the diff is assembled, not downloaded whole.** Order in `application/` for flow B:
+1. **Until the noise filter ships (M2):** one-request diff; `406` → skip with a clear PR comment (no LLM call).
+2. **With the noise filter (M3) the diff is assembled, not downloaded whole.** Order in `application/` for flow B:
    list changed files (paginated, cap 3000) → drop `ignored_paths` and the noise filter
    (`domain/diff.py`, pure function over file paths and patches) → join the per-file patches of the
    remaining files into one unified diff → structural skip and retrieval as before. The one-request
@@ -50,8 +50,8 @@ noise that makes teams switch AI reviewers off (ADR-0003, "noise per PR").
 
 ## Consequences
 
-- Week 9: `domain/diff.py` takes a list of changed files (path, status, patch or none), not a diff
-  string; `adapters/vcs/github.py` gains the per-file patch read (the week-6 pagination is reused).
+- `domain/diff.py` takes a list of changed files (path, status, patch or none), not a diff
+  string; `adapters/vcs/github.py` gains the per-file patch read (the existing pagination is reused).
 - New status `NOT_VERIFIED` in `domain/models.py` and in the PR comment renderer (PRD F-08).
 - A new eval case: a PR whose requirement is implemented only in a filtered file must give
   `NOT_VERIFIED`, not drift.

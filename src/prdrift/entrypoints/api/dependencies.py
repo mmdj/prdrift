@@ -59,8 +59,8 @@ def get_github_client(
     settings: Annotated[ApiSettings, Depends(get_settings)],
 ) -> Iterator[GitHubClient]:
     """Give one GitHub client to a request and close its connections when the request ends."""
-    # No endpoint asks for this client yet: the webhook will, once it starts a check (week 6,
-    # day 4). That endpoint decides how a missing token is answered (503, like a missing secret).
+    # No endpoint asks for this client yet: the webhook will, once it starts a check.
+    # That endpoint decides how a missing token is answered (503, like a missing secret).
     if settings.github_token is None:
         raise ValueError("a GitHub token is needed: set PRDRIFT_GITHUB_TOKEN")
     github_client = GitHubClient(token=settings.github_token)

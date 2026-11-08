@@ -4,8 +4,7 @@
 
 ## Context
 
-Week 4, day 5 added the Anthropic client and the accounting ledger. Three structure questions came
-up on the way:
+Adding the Anthropic client and the accounting ledger raised three structure questions:
 
 1. `application/ports.py` held the `LLMClient` interface, its answer and its errors. ARCHITECTURE §4
    planned every future port (tracker, document store, diff source, ...) in the same file. The name

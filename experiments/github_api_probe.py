@@ -1,7 +1,6 @@
 """Probe the GitHub REST API: read one public PR and its changed files without a token.
 
-Learning experiment (week 5, day 4); it prepares adapters/vcs/github.py for week 6. Nothing in
-src/ imports it.
+Experiment that prepared adapters/vcs/github.py. Nothing in src/ imports it.
 
 Run from the repo root:
     uv run python experiments/github_api_probe.py python/cpython 160546

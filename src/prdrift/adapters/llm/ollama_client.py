@@ -53,7 +53,7 @@ class OllamaClient(LLMClient):
         messages = [{"role": "user", "content": prompt}]
         start_time = time.perf_counter()
         # format=json_schema asks the model to answer in this exact JSON shape.
-        # temperature 0 makes answers as repeatable as possible (not fully: see week03 notes).
+        # temperature 0 makes answers as repeatable as possible (not fully: repeated runs can still differ).
         try:
             response = self.sdk_client.chat(
                 model=self.model,

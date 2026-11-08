@@ -32,7 +32,7 @@ class LLMAnswer(BaseModel):
     model_version: str | None = None
     # Input tokens read from or written to the provider's prompt cache; None when the provider
     # does not report them. Anthropic counts them outside input_tokens, OpenAI-compatible APIs
-    # count cache reads inside it. Always 0 today: no request asks for caching yet (week 6).
+    # count cache reads inside it. Always 0 today: no request asks for caching yet.
     cache_read_input_tokens: int | None = None
     cache_write_input_tokens: int | None = None
 
