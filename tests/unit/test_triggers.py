@@ -1,0 +1,177 @@
+import logging
+
+import pytest
+
+from prdrift.application.ingest_webhook import IssueCommentEvent, PullRequestEvent
+from prdrift.application.triggers import Trigger, decide_trigger
+from prdrift.config import RepositoryConfig, Triggers
+
+TRIGGERS_LOGGER = "prdrift.application.triggers"
+
+
+def make_pull_request_event(action: str = "opened", draft: bool = False) -> PullRequestEvent:
+    """Return a pull_request event with only the fields PRDrift reads."""
+    return PullRequestEvent.model_validate(
+        {
+            "action": action,
+            "repository": {"full_name": "octo-sandbox/shop"},
+            "pull_request": {
+                "number": 7,
+                "draft": draft,
+                "head": {"sha": "a" * 40},
+                "base": {"ref": "main", "sha": "b" * 40},
+            },
+        }
+    )
+
+
+def make_comment_event(
+    body: str = "/drift check",
+    author_association: str = "MEMBER",
+    is_pull_request: bool = True,
+    action: str = "created",
+) -> IssueCommentEvent:
+    """Return an issue_comment event with only the fields PRDrift reads."""
+    issue: dict[str, object] = {"number": 7}
+    if is_pull_request:
+        issue["pull_request"] = {"url": "https://api.github.com/repos/octo-sandbox/shop/pulls/7"}
+    return IssueCommentEvent.model_validate(
+        {
+            "action": action,
+            "repository": {"full_name": "octo-sandbox/shop"},
+            "issue": issue,
+            "comment": {"body": body, "author_association": author_association},
+        }
+    )
+
+
+def make_config(on_pull_request: bool = True, comment_command: bool = True) -> RepositoryConfig:
+    """Return a repository config with the given switches."""
+    return RepositoryConfig(
+        triggers=Triggers(on_pull_request=on_pull_request, comment_command=comment_command)
+    )
+
+
+@pytest.mark.parametrize("action", ["opened", "synchronize", "reopened", "ready_for_review"])
+def test_the_four_pull_request_actions_start_a_check(action):
+    assert decide_trigger(make_pull_request_event(action), make_config()) is Trigger.PULL_REQUEST
+
+
+@pytest.mark.parametrize("action", ["closed", "labeled", "edited"])
+def test_other_pull_request_actions_start_nothing(action):
+    assert decide_trigger(make_pull_request_event(action), make_config()) is None
+
+
+def test_automatic_checks_can_be_switched_off():
+    event = make_pull_request_event()
+
+    assert decide_trigger(event, make_config(on_pull_request=False)) is None
+
+
+def test_a_draft_starts_nothing():
+    assert decide_trigger(make_pull_request_event(draft=True), make_config()) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "/drift check",
+        "/DRIFT Check",
+        "   /drift check   ",
+        "/drift check\r\nplease look at the cap",
+        "/drift check\nsecond line",
+    ],
+)
+def test_the_command_is_the_whole_first_line(body):
+    assert decide_trigger(make_comment_event(body), make_config()) is Trigger.COMMENT_COMMAND
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        "please run /drift check",
+        "/drift check now",
+        "/drift  check",
+        "\n/drift check",
+        "first line\n/drift check",
+    ],
+)
+def test_any_other_comment_starts_nothing(body):
+    assert decide_trigger(make_comment_event(body), make_config()) is None
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
+def test_people_with_access_may_run_the_command(association):
+    event = make_comment_event(author_association=association)
+
+    assert decide_trigger(event, make_config()) is Trigger.COMMENT_COMMAND
+
+
+@pytest.mark.parametrize("association", ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", "owner"])
+def test_people_without_access_may_not_run_the_command(association):
+    event = make_comment_event(author_association=association)
+
+    assert decide_trigger(event, make_config()) is None
+
+
+def test_the_command_on_a_plain_issue_starts_nothing():
+    assert decide_trigger(make_comment_event(is_pull_request=False), make_config()) is None
+
+
+def test_the_command_can_be_switched_off():
+    assert decide_trigger(make_comment_event(), make_config(comment_command=False)) is None
+
+
+def test_the_pull_request_switch_does_not_affect_the_command():
+    config_without_automatic_checks = make_config(on_pull_request=False)
+
+    assert (
+        decide_trigger(make_comment_event(), config_without_automatic_checks)
+        is Trigger.COMMENT_COMMAND
+    )
+
+
+@pytest.mark.parametrize("action", ["edited", "deleted"])
+def test_editing_or_deleting_a_comment_starts_nothing(action):
+    assert decide_trigger(make_comment_event(action=action), make_config()) is None
+
+
+@pytest.mark.parametrize(
+    ("event", "repository_config", "reason"),
+    [
+        (make_pull_request_event("closed"), make_config(), "action 'closed'"),
+        (make_pull_request_event(), make_config(on_pull_request=False), "on_pull_request is off"),
+        (make_pull_request_event(draft=True), make_config(), "draft"),
+        (make_comment_event(action="deleted"), make_config(), "comment action 'deleted'"),
+        (make_comment_event(is_pull_request=False), make_config(), "not on a pull request"),
+        (make_comment_event("hello"), make_config(), "not the check command"),
+        (make_comment_event(), make_config(comment_command=False), "comment_command is off"),
+        (make_comment_event(author_association="NONE"), make_config(), "association 'NONE'"),
+    ],
+)
+def test_every_skip_is_logged_at_info_with_its_reason(caplog, event, repository_config, reason):
+    with caplog.at_level(logging.INFO, logger=TRIGGERS_LOGGER):
+        decide_trigger(event, repository_config)
+
+    records = [record for record in caplog.records if record.name == TRIGGERS_LOGGER]
+    assert len(records) == 1
+    assert records[0].levelno == logging.INFO
+    assert "octo-sandbox/shop#7" in records[0].getMessage()
+    assert reason in records[0].getMessage()
+
+
+def test_a_started_check_logs_no_skip(caplog):
+    with caplog.at_level(logging.INFO, logger=TRIGGERS_LOGGER):
+        decide_trigger(make_pull_request_event(), make_config())
+
+    assert caplog.records == []
+
+
+def test_the_comment_text_is_not_logged(caplog):
+    event = make_comment_event("secret-looking comment text")
+
+    with caplog.at_level(logging.INFO, logger=TRIGGERS_LOGGER):
+        decide_trigger(event, make_config())
+
+    assert "secret-looking" not in caplog.text

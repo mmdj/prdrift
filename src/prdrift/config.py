@@ -5,10 +5,17 @@ and the per-repository settings file `.prdrift.yml` (PRD F-13).
 import logging
 import os
 from pathlib import Path, PureWindowsPath
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
 from prdrift.domain.models import Category
 
@@ -108,6 +115,15 @@ MAX_REPOSITORY_CONFIG_BYTES = 64_000
 # The deepest real config has 4 levels (documents, one document, its paths, one path); 10 leaves
 # room. PyYAML builds values recursively and crashes with RecursionError at a few hundred levels.
 MAX_YAML_NESTING = 10
+# Python turns a glob into a regular expression that retries every way to split the text between
+# the wildcards. The time grows steeply with their number, and the regular expression cannot be
+# stopped once it runs. Measured on 250-character names: 3 wildcards take 2 ms, 8 stars in one name
+# or 3 + 3 stars in two folders run for more than 15 s, three "**" on a deep path 1.7 s, two 5 ms.
+# Real patterns such as "src/**/*.test.*" fit these limits.
+MAX_GLOB_WILDCARDS = 3
+MAX_GLOB_RECURSIVE_SEGMENTS = 2
+# Every changed file is compared with every pattern. A real config has a handful of patterns.
+MAX_REPOSITORY_PATTERNS = 100
 
 
 class RepositoryConfigError(ValueError):
@@ -118,9 +134,16 @@ def check_repository_path(path_text: str) -> str:
     """Return the path unchanged if it is relative and has no '..'; raise ValueError otherwise."""
     if not path_text.strip():
         raise ValueError("must not be empty")
-    # PureWindowsPath understands both "/" and "\" as separators and "C:" as a drive, so one
-    # check covers paths written on Linux and on Windows. A name like "a:b.md" is refused too,
-    # because Windows reads "a:" as a drive.
+    # GitHub paths always use "/": a path written with "\\" would never match and never be found.
+    if "\\" in path_text:
+        raise ValueError(f"must use '/' as the separator, got {path_text!r}")
+    if path_text.endswith("/"):
+        # A folder name matches no file, so the setting would silently do nothing.
+        raise ValueError(
+            f"must name files, not a folder; for a folder write 'folder/**', got {path_text!r}"
+        )
+    # PureWindowsPath reads "C:" as a drive, so a Windows path is caught too. A name like "a:b.md"
+    # is refused as well, because Windows reads "a:" as a drive.
     path = PureWindowsPath(path_text)
     if path.anchor:
         raise ValueError(f"must be relative to the repository root, got {path_text!r}")
@@ -130,8 +153,23 @@ def check_repository_path(path_text: str) -> str:
     return path_text
 
 
-# A path or glob pattern inside the repository, e.g. "docs/prd.md" or "src/**/*.py".
+def check_repository_glob(pattern: str) -> str:
+    """Return the glob unchanged if it is a safe repository path; raise ValueError otherwise."""
+    check_repository_path(pattern)
+    segments = pattern.split("/")
+    recursive_segments = segments.count("**")
+    if recursive_segments > MAX_GLOB_RECURSIVE_SEGMENTS:
+        raise ValueError(f"must have at most {MAX_GLOB_RECURSIVE_SEGMENTS} '**', got {pattern!r}")
+    stars = sum(segment.count("*") for segment in segments if segment != "**")
+    if recursive_segments + stars > MAX_GLOB_WILDCARDS:
+        raise ValueError(f"must have at most {MAX_GLOB_WILDCARDS} wildcards, got {pattern!r}")
+    return pattern
+
+
+# A file path inside the repository, e.g. "docs/prd.md".
 RepositoryPath = Annotated[str, AfterValidator(check_repository_path)]
+# A glob pattern inside the repository, e.g. "src/**/*.py".
+RepositoryGlob = Annotated[str, AfterValidator(check_repository_glob)]
 
 
 class DocumentMapping(BaseModel):
@@ -142,7 +180,7 @@ class DocumentMapping(BaseModel):
     # Path of the source PRD inside the repository.
     prd: RepositoryPath
     # Glob patterns of the code this PRD covers; a PR that touches them is checked against it.
-    paths: list[RepositoryPath] = Field(min_length=1)
+    paths: list[RepositoryGlob] = Field(min_length=1)
 
 
 class Triggers(BaseModel):
@@ -161,7 +199,7 @@ class RepositoryConfig(BaseModel):
 
     There is no field for secrets (API keys, tokens), on purpose: this file is committed to the
     repository, where everyone with read access sees it. Secrets come from the environment (.env).
-    There is no "tracker" field yet (week 13): until then the field is unknown and fails, so a
+    There is no "tracker" field yet: until then the field is unknown and fails, so a
     config written for a later version is not silently ignored.
     """
 
@@ -171,7 +209,7 @@ class RepositoryConfig(BaseModel):
     version: Literal[1] = 1
     documents: list[DocumentMapping] = []
     # Glob patterns of files never sent to the model, e.g. generated code or docs.
-    ignored_paths: list[RepositoryPath] = []
+    ignored_paths: list[RepositoryGlob] = []
     # Requirements in these categories are always critical. Pydantic copies a list default for
     # every new object, so the list below is never shared between two configs.
     critical_categories: list[Category] = ["limit", "security"]
@@ -179,6 +217,18 @@ class RepositoryConfig(BaseModel):
     # strict: YAML reads "yes" as True, and without strict pydantic would turn True into $1.0.
     budget_usd_per_pr: float = Field(default=0.05, gt=0, le=5, strict=True)
     triggers: Triggers = Field(default_factory=Triggers)
+
+    @model_validator(mode="after")
+    def refuse_too_many_patterns(self) -> Self:
+        """Raise ValueError if the document and ignored patterns together are over the limit."""
+        pattern_count = len(self.ignored_paths) + sum(
+            len(document.paths) for document in self.documents
+        )
+        if pattern_count > MAX_REPOSITORY_PATTERNS:
+            raise ValueError(
+                f"{pattern_count} path patterns, more than the limit of {MAX_REPOSITORY_PATTERNS}"
+            )
+        return self
 
 
 def describe_validation_error(error: ValidationError, file_name: str) -> str:
@@ -239,8 +289,56 @@ def refuse_duplicate_keys(node: yaml.Node, file_name: str) -> None:
             refuse_duplicate_keys(item_node, file_name)
 
 
+def refuse_too_big_config(size_in_bytes: int, file_name: str) -> None:
+    """Raise RepositoryConfigError if the config is over the size limit."""
+    if size_in_bytes > MAX_REPOSITORY_CONFIG_BYTES:
+        raise RepositoryConfigError(
+            f"{file_name}: {size_in_bytes} bytes, more than {MAX_REPOSITORY_CONFIG_BYTES}"
+        )
+
+
+def parse_repository_config(text: str, file_name: str) -> RepositoryConfig:
+    """Check the text of a .prdrift.yml; empty text gives the defaults.
+
+    The text may come from a file or from GitHub, so file_name is only used in messages.
+    Raises RepositoryConfigError with the file name and the line or field of every problem.
+    """
+    refuse_too_big_config(len(text.encode("utf-8")), file_name)
+    try:
+        # Order matters: the event check runs first, so the steps below, which are recursive,
+        # never see an alias or a deep file.
+        refuse_aliases_and_deep_nesting(text, file_name)
+        # compose() builds the tree of nodes with their line numbers, but no Python values yet.
+        root_node = yaml.compose(text, Loader=yaml.SafeLoader)
+        if root_node is not None:
+            refuse_duplicate_keys(root_node, file_name)
+        # safe_load builds only plain values: dict, list, str, int, float, bool, None.
+        data = yaml.safe_load(text)
+    except yaml.MarkedYAMLError as error:
+        line_number = error.problem_mark.line + 1
+        raise RepositoryConfigError(
+            f"{file_name}: line {line_number}: YAML syntax error: {error.problem}"
+        ) from None
+    except yaml.YAMLError as error:
+        raise RepositoryConfigError(f"{file_name}: YAML error: {error}") from None
+
+    if data is None:
+        # Empty, or only comments.
+        return RepositoryConfig()
+    if not isinstance(data, dict):
+        line_number = root_node.start_mark.line + 1
+        raise RepositoryConfigError(
+            f"{file_name}: line {line_number}: the top level must be settings in 'key: value' "
+            f"form, got {type(data).__name__}"
+        )
+    try:
+        return RepositoryConfig.model_validate(data)
+    except ValidationError as error:
+        raise RepositoryConfigError(describe_validation_error(error, file_name)) from None
+
+
 def load_repository_config(path: Path) -> RepositoryConfig:
-    """Read .prdrift.yml; a missing or empty file gives the defaults.
+    """Read .prdrift.yml from disk; a missing or empty file gives the defaults.
 
     Raises RepositoryConfigError with the file name and the line or field of every problem.
     """
@@ -251,45 +349,11 @@ def load_repository_config(path: Path) -> RepositoryConfig:
         raise RepositoryConfigError(f"{path.name}: not a file")
 
     # The size comes from the file system, so a huge file is refused without reading it.
-    file_size = path.stat().st_size
-    if file_size > MAX_REPOSITORY_CONFIG_BYTES:
-        raise RepositoryConfigError(
-            f"{path.name}: {file_size} bytes, more than {MAX_REPOSITORY_CONFIG_BYTES}"
-        )
+    refuse_too_big_config(path.stat().st_size, path.name)
     try:
         # "utf-8-sig" also drops the byte order mark that Windows Notepad may add.
         text = path.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise RepositoryConfigError(f"{path.name}: not UTF-8 text ({error.reason})") from None
 
-    try:
-        # Order matters: the event check runs first, so the steps below, which are recursive,
-        # never see an alias or a deep file.
-        refuse_aliases_and_deep_nesting(text, path.name)
-        # compose() builds the tree of nodes with their line numbers, but no Python values yet.
-        root_node = yaml.compose(text, Loader=yaml.SafeLoader)
-        if root_node is not None:
-            refuse_duplicate_keys(root_node, path.name)
-        # safe_load builds only plain values: dict, list, str, int, float, bool, None.
-        data = yaml.safe_load(text)
-    except yaml.MarkedYAMLError as error:
-        line_number = error.problem_mark.line + 1
-        raise RepositoryConfigError(
-            f"{path.name}: line {line_number}: YAML syntax error: {error.problem}"
-        ) from None
-    except yaml.YAMLError as error:
-        raise RepositoryConfigError(f"{path.name}: YAML error: {error}") from None
-
-    if data is None:
-        # Empty, or only comments.
-        return RepositoryConfig()
-    if not isinstance(data, dict):
-        line_number = root_node.start_mark.line + 1
-        raise RepositoryConfigError(
-            f"{path.name}: line {line_number}: the top level must be settings in 'key: value' "
-            f"form, got {type(data).__name__}"
-        )
-    try:
-        return RepositoryConfig.model_validate(data)
-    except ValidationError as error:
-        raise RepositoryConfigError(describe_validation_error(error, path.name)) from None
+    return parse_repository_config(text, path.name)

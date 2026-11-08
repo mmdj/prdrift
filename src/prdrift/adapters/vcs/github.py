@@ -14,10 +14,12 @@ The token lives only in the client's default headers: it is never stored on the 
 put in an error message.
 """
 
+import base64
 import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self
+from urllib.parse import quote
 
 import httpx
 
@@ -29,6 +31,7 @@ from prdrift.application.diff_source import (
     DiffTooLargeError,
 )
 from prdrift.application.publisher import Publisher
+from prdrift.config import check_repository_path
 from prdrift.domain.models import CodeChange
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
 
@@ -47,6 +50,8 @@ ITEMS_PER_PAGE = 100
 MAX_PULL_REQUEST_FILES = 3000
 # A PR with more comments than this is not a case for a prototype; the limit stops an endless loop.
 MAX_COMMENTS_READ = 3000
+# The Contents API sends the text of a file only up to 1 MB; above that "content" comes back empty.
+MAX_FILE_BYTES = 1_000_000
 # The repository goes into the URL path, so only the characters GitHub allows in names pass;
 # "." and ".." as the repository name are refused below, they would change the path.
 REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
@@ -107,6 +112,27 @@ def is_rate_limited(response: httpx.Response) -> bool:
     if "retry-after" in response.headers:
         return True
     return "rate limit" in read_github_message(response).lower()
+
+
+def decode_file_content(file_info: Any, what: str) -> str:
+    """Return the text from a Contents API answer; raise CodeHostError if it holds no usable text."""
+    # A folder comes back as a list; a symlink or a submodule has another "type".
+    if not isinstance(file_info, dict) or file_info.get("type") != "file":
+        raise CodeHostError(f"{what} is not a file")
+    file_size = file_info.get("size", 0)
+    if file_size > MAX_FILE_BYTES:
+        raise CodeHostError(f"{what}: {file_size} bytes, more than the limit of {MAX_FILE_BYTES}")
+    if file_info.get("encoding") != "base64":
+        raise CodeHostError(f"GitHub sent no base64 content for {what}")
+    try:
+        file_bytes = base64.b64decode(file_info.get("content", ""))
+    except ValueError as error:
+        raise CodeHostError(f"GitHub sent broken base64 content for {what}") from error
+    try:
+        # "utf-8-sig" also drops the byte order mark that Windows Notepad may add.
+        return file_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise CodeHostError(f"{what} is not UTF-8 text") from None
 
 
 def raise_for_error_status(response: httpx.Response, what: str) -> None:
@@ -202,11 +228,15 @@ class GitHubClient(DiffSource, Publisher):
         method: str,
         path: str,
         what: str,
-        params: dict[str, int] | None = None,
+        params: dict[str, int | str] | None = None,
         json_body: dict[str, str] | None = None,
         accept: str = JSON_MEDIA_TYPE,
+        allow_not_found: bool = False,
     ) -> httpx.Response:
-        """Send one request and return a successful answer; raise a CodeHostError otherwise."""
+        """Send one request and return a successful answer; raise a CodeHostError otherwise.
+
+        With allow_not_found a 404 is returned too: the caller expects that the thing may not exist.
+        """
         # The path and the parameters only: the headers hold the token.
         logger.debug("GitHub %s %s %s", method, path, params or "")
         try:
@@ -229,12 +259,22 @@ class GitHubClient(DiffSource, Publisher):
                 f"{what}: GitHub does not return a diff this large (406, more than about "
                 "300 files or 20 000 lines); the PR is skipped"
             )
+        if response.status_code == 404 and allow_not_found:
+            return response
         raise_for_error_status(response, what)
         return response
 
-    def read_json(self, path: str, what: str, params: dict[str, int] | None = None) -> Any:
-        """GET one API path and return its JSON."""
-        response = self.send("GET", path, what, params=params)
+    def read_json(
+        self,
+        path: str,
+        what: str,
+        params: dict[str, int | str] | None = None,
+        allow_not_found: bool = False,
+    ) -> Any:
+        """GET one API path and return its JSON, or None for an allowed 404."""
+        response = self.send("GET", path, what, params=params, allow_not_found=allow_not_found)
+        if response.status_code == 404:
+            return None
         try:
             return response.json()
         except ValueError as error:
@@ -282,6 +322,29 @@ class GitHubClient(DiffSource, Publisher):
             changed_files=tuple(changed_file["filename"] for changed_file in files),
             diff=diff_response.text,
         )
+
+    def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
+        """Return the text of a file at a commit or branch, or None if GitHub answers 404.
+
+        GitHub answers 404 for a missing file, a missing ref and a repository the token cannot
+        see, and does not say which. So None is logged: a lost token access is found in the log.
+        """
+        check_repository(repository)
+        check_repository_path(path)
+        if not ref.strip():
+            raise ValueError("ref must not be empty")
+        what = f"{path} in {repository}"
+        # quote() keeps "/" but encodes "?", "#" and spaces, which would change the URL's meaning.
+        file_info = self.read_json(
+            f"/repos/{repository}/contents/{quote(path)}",
+            what,
+            params={"ref": ref},
+            allow_not_found=True,
+        )
+        if file_info is None:
+            logger.info("%s: GitHub answered 404 at %s", what, ref)
+            return None
+        return decode_file_content(file_info, what)
 
     def read_own_login(self) -> str:
         """Return the login of the token's own user; asked once, then kept."""

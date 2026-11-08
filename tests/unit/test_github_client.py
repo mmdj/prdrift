@@ -1,4 +1,6 @@
+import base64
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -390,3 +392,160 @@ def test_the_own_login_is_asked_once_for_two_comments():
         client.publish_pull_request_comment(REPOSITORY, 1, COMMENT_BODY)
 
     assert len(user_requests) == 1
+
+
+FILE_PATH = f"/repos/{REPOSITORY}/contents/.prdrift.yml"
+BASE_SHA = "b" * 40
+
+
+def make_file_answer(text: bytes, **fields) -> dict:
+    """Return a Contents API answer for one file, with GitHub's line-wrapped base64."""
+    encoded = base64.encodebytes(text).decode("ascii")
+    return {"type": "file", "size": len(text), "encoding": "base64", "content": encoded} | fields
+
+
+def client_answering_file(answer: object, status_code: int = 200) -> GitHubClient:
+    """Return a client that answers every request with the given JSON."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json=answer)
+
+    return make_client(handler)
+
+
+def test_get_file_text_asks_for_the_path_at_the_ref():
+    seen_requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        return httpx.Response(200, json=make_file_answer(b"version: 1\n"))
+
+    assert (
+        make_client(handler).get_file_text(REPOSITORY, ".prdrift.yml", BASE_SHA) == "version: 1\n"
+    )
+    assert seen_requests[0].url.path == FILE_PATH
+    assert seen_requests[0].url.params["ref"] == BASE_SHA
+
+
+def test_get_file_text_decodes_unicode_and_drops_a_byte_order_mark():
+    answer = make_file_answer("\ufeffname: \u05d0\u05d1\n".encode())
+
+    text = client_answering_file(answer).get_file_text(REPOSITORY, "a.yml", BASE_SHA)
+
+    assert text == "name: \u05d0\u05d1\n"
+
+
+def test_get_file_text_of_an_empty_file_is_an_empty_string():
+    answer = {"type": "file", "size": 0, "encoding": "base64", "content": ""}
+
+    assert client_answering_file(answer).get_file_text(REPOSITORY, "a.yml", BASE_SHA) == ""
+
+
+def test_get_file_text_keeps_folders_and_encodes_special_characters_in_the_path():
+    seen_paths = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.raw_path)
+        return httpx.Response(200, json=make_file_answer(b"x"))
+
+    make_client(handler).get_file_text(REPOSITORY, "docs/my prd#1?.md", BASE_SHA)
+
+    assert (
+        seen_paths[0].split(b"?")[0]
+        == f"/repos/{REPOSITORY}/contents/docs/my%20prd%231%3F.md".encode()
+    )
+
+
+def test_get_file_text_of_a_missing_file_is_none():
+    client = client_answering_file({"message": "Not Found"}, status_code=404)
+
+    assert client.get_file_text(REPOSITORY, ".prdrift.yml", BASE_SHA) is None
+
+
+def test_a_file_at_the_size_limit_is_read():
+    answer = make_file_answer(b"x", size=github.MAX_FILE_BYTES)
+
+    assert client_answering_file(answer).get_file_text(REPOSITORY, "a.md", BASE_SHA) == "x"
+
+
+def test_a_file_over_the_size_limit_is_a_clear_error():
+    answer = {"type": "file", "size": github.MAX_FILE_BYTES + 1, "encoding": "none", "content": ""}
+
+    with pytest.raises(CodeHostError, match=r"big\.md in .*1000001 bytes, more than"):
+        client_answering_file(answer).get_file_text(REPOSITORY, "big.md", BASE_SHA)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_problem"),
+    [
+        ([{"type": "file", "name": "a.md"}], "is not a file"),
+        ({"type": "dir"}, "is not a file"),
+        ({"type": "symlink", "target": "b.md"}, "is not a file"),
+        ({"type": "file", "size": 5, "encoding": "none", "content": ""}, "no base64"),
+        ({"type": "file", "size": 5, "encoding": "base64", "content": "abc"}, "broken base64"),
+    ],
+)
+def test_an_answer_without_usable_text_is_a_clear_error(answer, expected_problem):
+    with pytest.raises(CodeHostError, match=expected_problem):
+        client_answering_file(answer).get_file_text(REPOSITORY, "a.md", BASE_SHA)
+
+
+def test_a_file_that_is_not_utf8_is_a_clear_error():
+    answer = make_file_answer(b"\xff\xfe\x00")
+
+    with pytest.raises(CodeHostError, match="not UTF-8 text"):
+        client_answering_file(answer).get_file_text(REPOSITORY, "a.bin", BASE_SHA)
+
+
+def test_get_file_text_still_reports_other_errors():
+    client = client_answering_file({"message": "Bad credentials"}, status_code=401)
+
+    with pytest.raises(CodeHostSetupError):
+        client.get_file_text(REPOSITORY, "a.md", BASE_SHA)
+
+
+def test_a_404_stays_an_error_on_other_requests():
+    client = client_answering_file({"message": "Not Found"}, status_code=404)
+
+    with pytest.raises(CodeHostSetupError):
+        client.get_pull_request_change(REPOSITORY, 1)
+
+
+@pytest.mark.parametrize(
+    ("repository", "path", "ref"),
+    [
+        ("not-a-repository", "a.md", BASE_SHA),
+        (REPOSITORY, "../secrets", BASE_SHA),
+        (REPOSITORY, "/etc/passwd", BASE_SHA),
+        (REPOSITORY, "", BASE_SHA),
+        (REPOSITORY, "a.md", "  "),
+    ],
+)
+def test_bad_arguments_send_no_request(repository, path, ref):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent")
+
+    with pytest.raises(ValueError):
+        make_client(handler).get_file_text(repository, path, ref)
+
+
+def test_get_file_text_encodes_a_hebrew_path():
+    seen_paths = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.raw_path)
+        return httpx.Response(200, json=make_file_answer(b"x"))
+
+    make_client(handler).get_file_text(REPOSITORY, "docs/\u05d0.md", BASE_SHA)
+
+    assert seen_paths[0].split(b"?")[0] == f"/repos/{REPOSITORY}/contents/docs/%D7%90.md".encode()
+
+
+def test_a_missing_file_is_logged_with_its_path_and_ref(caplog):
+    client = client_answering_file({"message": "Not Found"}, status_code=404)
+
+    with caplog.at_level(logging.INFO, logger="prdrift.adapters.vcs.github"):
+        client.get_file_text(REPOSITORY, ".prdrift.yml", BASE_SHA)
+
+    assert f".prdrift.yml in {REPOSITORY}: GitHub answered 404 at {BASE_SHA}" in caplog.text
+    assert TOKEN not in caplog.text

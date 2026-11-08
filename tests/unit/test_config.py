@@ -324,3 +324,141 @@ def test_a_folder_instead_of_the_file_fails(tmp_path):
 
     with pytest.raises(config.RepositoryConfigError, match=r"^\.prdrift\.yml: not a file$"):
         config.load_repository_config(tmp_path / ".prdrift.yml")
+
+
+def test_parse_gives_the_same_config_as_the_file_wrapper(tmp_path):
+    text = "documents:\n  - prd: docs/prd.md\n    paths: [src/**]\nignored_paths: [docs/**]\n"
+
+    parsed = config.parse_repository_config(text, ".prdrift.yml")
+
+    assert parsed == config.load_repository_config(write_config(tmp_path, text))
+    assert parsed.documents[0].prd == "docs/prd.md"
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "---\n"])
+def test_parse_of_empty_text_gives_the_defaults(text):
+    assert config.parse_repository_config(text, ".prdrift.yml") == config.RepositoryConfig()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_problem"),
+    [
+        ("a: [1\n", "YAML syntax error"),
+        ("- one\n", "the top level must be settings"),
+        ("base: &anchor {}\nother: *anchor\n", "aliases (*name) are not allowed"),
+        ("version: 1\nversion: 1\n", "duplicate key 'version'"),
+        ("[" * 11 + "]" * 11, "nested deeper than 10 levels"),
+        ("unknown_field: 1\n", "unknown_field"),
+        ("ignored_paths: [../secrets]\n", "must not contain '..'"),
+    ],
+)
+def test_parse_keeps_every_check_and_names_the_given_file(text, expected_problem):
+    with pytest.raises(config.RepositoryConfigError) as error_info:
+        config.parse_repository_config(text, "base-branch.yml")
+
+    assert "base-branch.yml" in str(error_info.value)
+    assert expected_problem in str(error_info.value)
+
+
+def test_parse_counts_bytes_not_characters():
+    # Two bytes per letter: under the limit in characters, over it in bytes.
+    text = "# " + "\u05d0" * (config.MAX_REPOSITORY_CONFIG_BYTES // 2 + 1)
+
+    with pytest.raises(config.RepositoryConfigError, match="more than 64000"):
+        config.parse_repository_config(text, ".prdrift.yml")
+
+
+def test_the_file_wrapper_still_reports_the_file_name(tmp_path):
+    config_path = tmp_path / "custom.yml"
+    config_path.write_text("- one\n", encoding="utf-8")
+
+    with pytest.raises(config.RepositoryConfigError, match=r"^custom\.yml: line 1"):
+        config.load_repository_config(config_path)
+
+
+def test_parse_refuses_too_big_text():
+    text = "# " + "x" * config.MAX_REPOSITORY_CONFIG_BYTES
+
+    with pytest.raises(config.RepositoryConfigError, match="big.yml: .* more than 64000"):
+        config.parse_repository_config(text, "big.yml")
+
+
+def test_parse_accepts_text_exactly_at_the_size_limit():
+    text = "#" * config.MAX_REPOSITORY_CONFIG_BYTES
+
+    assert config.parse_repository_config(text, ".prdrift.yml") == config.RepositoryConfig()
+
+
+@pytest.mark.parametrize(
+    ("bad_path", "expected_problem"),
+    [
+        (r"src\pricing\*.py", "must use '/'"),
+        (r"docs\prd.md", "must use '/'"),
+        ("docs/", "for a folder write 'folder/**'"),
+    ],
+)
+def test_a_path_that_could_never_match_is_refused(tmp_path, bad_path, expected_problem):
+    message = load_error_message(tmp_path, f"ignored_paths: ['{bad_path}']\n")
+
+    assert "ignored_paths.0" in message
+    assert expected_problem in message
+
+
+def test_a_prd_path_with_a_backslash_is_refused(tmp_path):
+    text = "documents:\n  - prd: 'docs\\prd.md'\n    paths: [src/**]\n"
+
+    assert "must use '/'" in load_error_message(tmp_path, text)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["src/**/*.py", "**/*.test.*", "src/**/**/a.py", "a*b*c*", "a*/b*/c*"],
+)
+def test_ordinary_globs_fit_the_limits(pattern):
+    assert config.check_repository_glob(pattern) == pattern
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected_problem"),
+    [
+        ("a*a*a*a*b", "at most 3 wildcards"),
+        ("a*a*/a*a*/b", "at most 3 wildcards"),
+        ("**/a*a*a*", "at most 3 wildcards"),
+        ("a**b**", "at most 3 wildcards"),
+        ("**/a/**/b/**/c", "at most 2 '**'"),
+    ],
+)
+def test_globs_that_could_hang_the_matcher_are_refused(tmp_path, pattern, expected_problem):
+    message = load_error_message(tmp_path, f"ignored_paths: ['{pattern}']\n")
+
+    assert "ignored_paths.0" in message
+    assert expected_problem in message
+
+
+def test_the_glob_limits_apply_to_document_paths_too(tmp_path):
+    text = "documents:\n  - prd: docs/prd.md\n    paths: ['a*a*a*a*b']\n"
+
+    assert "documents.0.paths.0" in load_error_message(tmp_path, text)
+
+
+def test_a_prd_path_is_not_limited_as_a_glob():
+    document = config.DocumentMapping(prd="docs/a*a*a*a*.md", paths=["src/**"])
+
+    assert document.prd == "docs/a*a*a*a*.md"
+
+
+def make_patterns(count):
+    return [f"folder{index}/**" for index in range(count)]
+
+
+def test_the_pattern_count_at_the_limit_is_accepted():
+    patterns = make_patterns(config.MAX_REPOSITORY_PATTERNS)
+
+    assert len(config.RepositoryConfig(ignored_paths=patterns).ignored_paths) == 100
+
+
+def test_document_and_ignored_patterns_are_counted_together(tmp_path):
+    ignored = ", ".join(make_patterns(config.MAX_REPOSITORY_PATTERNS))
+    text = f"documents:\n  - prd: docs/prd.md\n    paths: [src/**]\nignored_paths: [{ignored}]\n"
+
+    assert "101 path patterns, more than the limit of 100" in load_error_message(tmp_path, text)
