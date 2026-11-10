@@ -81,6 +81,24 @@ of it goes into a paid prompt. Errors: 422 bad request, 502 provider failed or u
 no key for that provider on this server, 504 no answer in time, 500 anything else (details only in
 the server log).
 
+### GitHub webhook
+
+`POST /v1/webhooks/github` receives signed `pull_request` and `issue_comment` deliveries. It answers
+202 at once, and the check runs in the background: settings and PRDs are read from the base commit,
+the diff is checked against every linked PRD, and the result is one PR comment, updated in place. A
+new commit or a `/drift check` comment starts a check; a repeated delivery answers `duplicate` and an
+identical check takes its result from the cache, with no LLM call. Set two values in `.env`:
+
+| Variable | What it is |
+|---|---|
+| `PRDRIFT_GITHUB_WEBHOOK_SECRET` | The secret of the repository's webhook; without it the route answers 503 |
+| `PRDRIFT_GITHUB_TOKEN` | A fine-grained token for that repository (see `.env.example`); without it a delivery that would start a check gets 503 |
+
+A failed check publishes nothing and is written to the server log with its run id, repository and PR
+number; a new push or `/drift check` starts it again. A broken `.prdrift.yml`, a linked PRD that
+cannot be read and a diff that GitHub will not return or that has more than 200 000 characters give
+a PR comment that names the problem, with no LLM call.
+
 ## Repository config
 
 A repository keeps its settings in `.prdrift.yml`: which PRD covers which code, ignored paths,
@@ -91,7 +109,7 @@ critical categories, the budget per PR check and the triggers (PRD F-13). Every 
 uv run prdrift config --file cases/prdrift.yml
 ```
 
-Today only this command reads the file; the GitHub service that will act on it is in progress.
+The webhook reads the file from the base commit, so a pull request cannot change its own settings.
 Anyone who can open a pull request in the checked repository can change the file, so it is read as
 untrusted input: `yaml.safe_load` only; aliases, duplicate keys, deep nesting and unknown fields
 fail; paths must stay inside the repository. A broken file gives one line per problem and exit

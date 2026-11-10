@@ -5,23 +5,26 @@ Update it in the same change whenever a file in `src/`, `prompts/`, `experiments
 added, removed, renamed or rewired.
 
 Diagram rules (some Markdown viewers render all diagrams of a file on one page and silently drop
-one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`,
+one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-08: `application/link_pull_request.py` finds the PRDs a PR belongs to,
+**State:** 2026-11-09: a signed GitHub delivery now runs the whole check in the background and
+publishes one PR comment (see "Flow D — webhook"); repeated deliveries are dropped, an identical
+check comes from the exact cache, `MISSING` items sit in their own open section of the comment, and
+the payload models moved to `application/webhook_events.py`. Tested with fakes only, not yet against GitHub.
+2026-11-08: `application/link_pull_request.py` finds the PRDs a PR belongs to,
 `application/triggers.py` decides whether an event starts a check, `config.parse_repository_config()`
 checks config text from any source and `GitHubClient.get_file_text()` reads a file at a commit (see
-"Linking and triggers"); nothing calls them yet. 2026-11-07: the HTTP API is split into `entrypoints/api/app.py` (app, lifespan,
+"Linking and triggers"). 2026-11-07: the HTTP API is split into `entrypoints/api/app.py` (app, lifespan,
 routers) and one router per topic (`health.py`, `checks.py`, `webhooks.py`); endpoints get settings,
 the data folder and the LLM client factory from `dependencies.py` through `Depends`, so tests replace
 them with `app.dependency_overrides` (see "Entry point — HTTP API"); responses did not change.
 2026-11-06: the GitHub adapter `adapters/vcs/github.py` (`GitHubClient`, ports
 `DiffSource` and `Publisher`) reads a PR's diff and files and keeps one PR comment rendered by
-`domain/pull_request_comment.py` (see "GitHub adapter"); nothing calls it yet.
+`domain/pull_request_comment.py` (see "GitHub adapter").
 2026-11-02: `POST /v1/webhooks/github` in the HTTP API checks the GitHub
 signature (HMAC-SHA256 with `PRDRIFT_GITHUB_WEBHOOK_SECRET`, `application/ingest_webhook.py`),
-parses `pull_request` and `issue_comment` payloads and answers accepted / ignored / pong; no check
-runs yet. 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
+parses `pull_request` and `issue_comment` payloads and answers accepted / ignored / pong. 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
 `config.RepositoryConfig` with `load_repository_config()` and prints the effective settings; nothing
 uses them yet. 2026-10-28: second entry point, the HTTP API `entrypoints/api/app.py`
 (`GET /health`, `POST /v1/checks`; see "Entry point — HTTP API"; the server computes `quote_key`
@@ -80,16 +83,17 @@ its request and response models and size limits) and `webhooks.py` (`POST /v1/we
 No endpoint reads `config`: `dependencies.py` gives them, through `Depends`, `get_settings()`
 (`ApiSettings` read once from `config`, `lru_cache`; secret and token hidden from `repr`),
 `get_data_dir()` (ledger folder), `get_llm_client_factory()` (`make_llm_client`) and
-`get_github_client()` (a `GitHubClient` closed after the request; no endpoint uses it yet). Tests replace any of them with `app.dependency_overrides`;
+`get_github_client_factory()` (builds a `GitHubClient`; a factory, so the background check opens and closes its own client whatever the FastAPI version does with "yield" dependencies). Tests replace any of them with `app.dependency_overrides`;
 `tests/conftest.py` clears the overrides and the settings cache around every test.
 The request carries requirements and diff as text, never a file path (path traversal), so
 Flow A and Flow C are not called: the caller sends requirements that `prdrift ingest` stored.
 At startup, `lifespan()` builds the default client once (`make_llm_client(get_settings().llm_provider)`,
 that is `PRDRIFT_LLM_PROVIDER`): an unknown provider, a bad timeout or a missing key for the default
 provider stops the server before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only. The webhook route is
-signed instead: `application/ingest_webhook.py` holds `verify_github_signature()` and the payload
-models, because the planned Lambda ingress will reuse them. It answers 202 to every delivery it
-does not act on, because GitHub counts any other code as a failed delivery.
+signed instead: `application/ingest_webhook.py` holds `verify_github_signature()` and the check
+itself, and `application/webhook_events.py` the payload models, because the planned Lambda ingress
+will reuse them. It answers 202 to every delivery it does not act on, because GitHub counts any
+other code as a failed delivery.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
@@ -108,8 +112,8 @@ flowchart TD
     h_hook_json -->|"pull_request or issue_comment"| h_hook_parse["PullRequestEvent / IssueCommentEvent<br/>(pydantic, extra fields ignored)"]
     h_hook_parse -->|"fields we use are missing"| h_hook_400
     h_hook_json -->|"other event"| h_hook_ignored(["202 ignored + reason"])
-    h_hook_parse -->|"PR action not opened, synchronize, reopened,<br/>ready_for_review; comment action not created;<br/>comment not on a PR"| h_hook_ignored
-    h_hook_parse --> h_hook_ok(["202 accepted + X-GitHub-Delivery id<br/>(no check runs yet)"])
+    h_hook_parse -->|"PR action not opened, synchronize, reopened,<br/>ready_for_review; comment action not created;<br/>comment not on a PR or not the check command"| h_hook_ignored
+    h_hook_parse --> h_hook_flow(["checked event: see Flow D"])
     h_user -->|"POST /v1/checks"| h_body["CheckRequest (pydantic):<br/>1-300 RequirementInput (no quote_key; text, quote,<br/>reason length limits; 100 000 chars in all),<br/>diff 1-200 000 chars, provider in DEFAULT_MODELS or null,<br/>req_id unique"]
     h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])
     h_body -->|"provider not in list_ready_providers():<br/>no API key on this server"| h_503(["503 'provider X is not configured<br/>on this server' + run_id"])
@@ -199,10 +203,65 @@ flowchart TD
     c_model --> c_out(["SHAs, changed files, then the diff"])
 ```
 
+## Flow D — webhook (`entrypoints/api/webhooks.py`, `application/ingest_webhook.py`, PRD F-06, F-12, F-14)
+
+The route only verifies, drops repeats and answers 202 (NFR-1). The work runs after the answer in a
+worker thread of `BackgroundTasks`. `process_pull_request_event()` gets every dependency as a
+parameter, so a queue worker can call it later unchanged. It builds the whole comment first and
+publishes it in one step, so a failed run leaves the old comment as it was (ARCHITECTURE §8).
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    d_event(["signed pull_request or issue_comment delivery that passed the action filters"])
+    d_event -->|"no PRDRIFT_GITHUB_TOKEN"| d_503(["503, delivery not recorded"])
+    d_event -->|"X-GitHub-Delivery missing or over 100 characters"| d_400(["400"])
+    d_event --> d_dedupe["local_files.py remember_delivery():<br/>data/webhook_deliveries.jsonl, last 10 000 ids,<br/>atomic rewrite; no await, so the check and the write are one step"]
+    d_dedupe -->|"seen before"| d_dup(["202 duplicate, nothing runs"])
+    d_dedupe --> d_accept(["202 accepted"])
+    d_dedupe --> d_task["BackgroundTasks: webhooks.py run_check_in_background()<br/>builds the LLM and GitHub clients, closes GitHub after the run"]
+    d_task -->|"a client cannot be built"| d_nostart(["ERROR log with delivery id and run id"])
+    d_task --> d_gate["ingest_webhook.py process_pull_request_event()<br/>decide_trigger() with default settings: no GitHub call"]
+    d_gate -->|"draft, comment that is not the command,<br/>author without access"| d_stop(["INFO log, nothing published"])
+    d_gate -->|"pull_request: base sha from the payload"| d_config
+    d_gate -->|"issue_comment: payload has no commits"| d_change_first["DiffSource.get_pull_request_change()"]
+    d_change_first --> d_config["read_repository_config(): .prdrift.yml at the base sha;<br/>missing file gives defaults; parse_repository_config()"]
+    d_change_first -->|"DiffTooLargeError"| d_problem
+    d_config -->|"RepositoryConfigError"| d_problem["render_problem_comment():<br/>one safe list line per problem, no LLM call"]
+    d_config --> d_gate2["decide_trigger() with the real settings"]
+    d_gate2 -->|"trigger switched off, or no documents in the config"| d_stop
+    d_gate2 --> d_change["DiffSource.get_pull_request_change(), once per run"]
+    d_change -->|"DiffTooLargeError (ADR-0015)"| d_problem
+    d_change --> d_link["find_linked_documents(): changed files against .prdrift.yml"]
+    d_link -->|"none"| d_stop
+    d_link -->|"diff over 200 000 characters (check_pr.py MAX_DIFF_CHARACTERS)"| d_problem
+    d_link -->|"each linked PRD"| d_source["store_linked_document(): read at the base sha,<br/>data/sources/{sha256}/{file name}"]
+    d_source -->|"not .md, not in the base commit, or empty"| d_problem
+    d_source --> d_ingest["ingest_document() with this run_id: Flow A"]
+    d_ingest -->|"no requirements: no check_pr call"| d_render
+    d_ingest --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>sha256 of the diff, extraction and check_pr prompt versions, provider, model"]
+    d_key --> d_cache["local_files.py load_cached_check_result():<br/>data/check_cache/{key}.json; a damaged file is logged and ignored"]
+    d_cache -->|"hit: 0 LLM calls"| d_render
+    d_cache -->|"miss"| d_check["check_pr() with this run_id: Flow B, then save to the cache"]
+    d_check --> d_render["render_pull_request_comment():<br/>one section per PRD, footer with the run's cost"]
+    d_render --> d_publish["Publisher.publish_pull_request_comment():<br/>one comment, updated in place"]
+    d_problem --> d_publish
+    d_publish --> d_done(["INFO log with run id"])
+    d_config -->|"any other error"| d_error(["ERROR log with run id, repository and PR number;<br/>nothing published"])
+    d_check -->|"any other error"| d_error
+    d_publish -->|"any other error"| d_error
+```
+
+Two different protections, because they answer different questions. Delivery dedupe asks "did GitHub
+send this same delivery again?". The exact cache asks "was this same work already done?": a `reopened`
+event or `/drift check` on a checked commit is a new delivery, but the same check. A hit still
+publishes, because the update in place changes nothing when the text is the same. Both live in files
+until the database arrives, and the delivery file assumes one server process.
+
 ## GitHub adapter (`adapters/vcs/github.py`, PRD F-14)
 
 `GitHubClient(token)` implements two ports: `DiffSource` (`application/diff_source.py`) and
-`Publisher` (`application/publisher.py`). It is built and tested, but no entry point calls it yet.
+`Publisher` (`application/publisher.py`); Flow D calls it.
 The token comes from `PRDRIFT_GITHUB_TOKEN`
 (`config.GITHUB_TOKEN`) and lives only in the HTTP client's headers: never stored on the object,
 logged or put in a message. Every request waits at most 30 s (opening the connection at most 10 s).
@@ -212,7 +271,7 @@ logged or put in a message. Every request waits at most 30 s (opening the connec
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    v_caller(["caller (the webhook flow, not built yet)"])
+    v_caller(["caller: Flow D"])
     v_caller -->|"get_pull_request_change(repository, number)"| v_check["check_repository(): owner/repo only;<br/>check_pull_request_number(): 1 or more"]
     v_check -->|"bad name or number"| v_value(["ValueError, no request sent"])
     v_check --> v_pr["GET /repos/{r}/pulls/{n} (JSON):<br/>base ref + sha, head ref + sha"]
@@ -233,21 +292,24 @@ flowchart TD
 ```
 
 The same error mapping (`raise_for_error_status()`) covers every request in the diagram, not only
-the first one. The comment body comes from `render_pull_request_comment(check_result, run_id,
-model_name, cost_usd)` in `domain/pull_request_comment.py`:
+the first one. The comment body comes from `render_pull_request_comment(document_checks, run_id,
+model_name, cost_usd)` in `domain/pull_request_comment.py`, or from `render_problem_comment(problem,
+run_id)` when no check could run:
 
 | Part | What is in it |
 |---|---|
 | First line | the marker `<!-- prdrift -->` |
-| Table | `REQ-ID \| Status \| Reason \| Evidence`; "No requirements were checked." when empty |
+| One section per linked PRD | heading with the PRD path, then the three parts below |
+| Table | `REQ-ID \| Status \| Reason \| Evidence` for every status except `MISSING`; "No requirements were checked." when there are no statuses at all |
 | Undocumented behaviour | one list line per item; "None found." when empty |
-| Footer | run id, provider/model, cost (or "cost unknown"); kept when the comment is cut |
-| Model text (reason, evidence, behaviour) | marker removed (repeated until none is left), `\` doubled, `<` `>` as `&lt;` `&gt;`, Markdown marks (square brackets, `!`, the backtick, `*`, `_`, `~`) with a backslash (no links, images or bold; a bare URL is still linked by GitHub), `@` + zero-width space; in a cell `\|` escaped and new lines as `<br>`; a list item is one line, and a leading `#`, `+`, `-` or `1.` is escaped |
+| Not implemented in this diff | only when there are `MISSING` items: an open section with neutral wording (forgotten or planned for a later PR, no merge block; PRD OQ-9) and one list line per item |
+| Footer | short commit id (a later push can make the comment out of date; there is no debounce yet), run id, provider/model, cost ("cost unknown" when the ledger has no price or lost the line; $0.0000 when the run made no LLM call); kept when the comment is cut |
+| Model text (reason, evidence, behaviour), PRD path, problem text | marker removed (repeated until none is left), `\` doubled, `<` `>` as `&lt;` `&gt;`, Markdown marks (square brackets, `!`, the backtick, `*`, `_`, `~`) with a backslash (no links, images or bold; a bare URL is still linked by GitHub), `@` + zero-width space; in a cell `\|` escaped and new lines as `<br>`; a list item is one line, and a leading `#`, `+`, `-` or `1.` is escaped |
 | Size | the part above the footer is cut so the whole comment fits 60 000 characters, with a note naming the run (GitHub's limit is 65 536) |
 
 ## Linking and triggers (`application/triggers.py`, `application/link_pull_request.py`, PRD F-06, F-12)
 
-Built and tested, but no entry point calls them yet. The config and
+Flow D calls them. The config and
 the PRD are read from the base commit, because the PR branch is written by the PR author.
 
 ```mermaid
@@ -385,6 +447,9 @@ flowchart LR
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/diff_source.py` | `DiffSource` protocol (abstract `get_pull_request_change`); code host errors `CodeHostError` → `CodeHostSetupError`, `CodeHostTemporaryError` (`retry_at`), `DiffTooLargeError` |
 | `src/prdrift/application/publisher.py` | `Publisher` protocol (abstract `publish_pull_request_comment`, returns the comment URL) |
+| `src/prdrift/application/webhook_events.py` | Pydantic models of the GitHub payload fields PRDrift reads; a module of its own so that `triggers.py` and `ingest_webhook.py` do not import each other |
+| `src/prdrift/application/ingest_webhook.py` | `verify_github_signature()`, `process_pull_request_event()` (Flow D), `make_check_cache_key()` |
+| `src/prdrift/adapters/storage/local_files.py` | snapshots, requirements, `save_source_document()`, `remember_delivery()`, exact cache; every write is atomic, with a temporary file of its own and no newline translation |
 | `src/prdrift/application/link_pull_request.py` | `find_linked_documents()`: the PRDs a PR belongs to, by changed files and `.prdrift.yml` globs |
 | `src/prdrift/application/triggers.py` | `Trigger` (`Enum`), `decide_trigger()`: whether an event starts a check; every skip logged at INFO |
 | `src/prdrift/domain/pull_request_comment.py` | `PULL_REQUEST_COMMENT_MARKER`, `render_pull_request_comment()` and its escaping helpers |
@@ -398,4 +463,5 @@ flowchart LR
 | `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json`; rule 4: no `yaml.load` and its unsafe relatives in `src/` (both checked with `ast`) |
 | `tests/unit/test_cli.py` | `prdrift check` / `ledger` / `config` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
 | `tests/unit/test_api.py` | `/health` and `/v1/checks` through FastAPI's `TestClient` with a fake client: 200, 422 (incl. size limits, duplicate `req_id`), 502, 503, 504, 500 without the error text; a sent `quote_key` is replaced by the server's; startup fails on a bad provider or timeout |
-| `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |
+| `tests/unit/test_process_pull_request_event.py` | Flow D with fakes: full path, cache hit and miss, no link, draft, errors publish nothing, broken config, missing PRD, large diff |
+| `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `FakeGitHubClient`: DiffSource, Publisher and file reader in one object, files keyed by path and commit; `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |

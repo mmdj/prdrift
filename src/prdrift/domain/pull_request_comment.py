@@ -14,11 +14,20 @@ text is untrusted (rule 4). Before it goes into the comment it is made harmless:
 """
 
 import re
+from collections.abc import Sequence
 
-from prdrift.domain.models import CheckResult
+from prdrift.domain.models import DocumentCheckResult, RequirementStatus
 
 # Hidden in the rendered comment; the publisher finds our comment by it on the next run.
 PULL_REQUEST_COMMENT_MARKER = "<!-- prdrift -->"
+# The diff alone cannot tell "forgotten" from "planned for a later PR", so the text says both and
+# blames nobody (PRD OQ-9).
+MISSING_SECTION_NOTE = (
+    "The changed code does not implement these requirements yet. They may be forgotten or planned "
+    "for a later PR. This is not an error and does not block the merge."
+)
+# The short form of a commit id that GitHub itself shows and turns into a link.
+SHORT_COMMIT_SHA_CHARACTERS = 7
 # GitHub refuses a comment longer than 65 536 characters; the rest is room for safety.
 MAX_COMMENT_CHARACTERS = 60_000
 # Placed right after "@": the mention no longer matches a user name, and the reader sees no change.
@@ -86,35 +95,76 @@ def cut_to_comment_limit(main_part: str, footer: str, run_id: str) -> str:
     return f"{main_part[:room_for_main_part]}{note}\n\n{footer}"
 
 
-def render_pull_request_comment(
-    check_result: CheckResult, run_id: str, model_name: str, cost_usd: float | None
-) -> str:
-    """Return the Markdown body of the PR comment: marker, status table, extras, footer."""
-    lines = [PULL_REQUEST_COMMENT_MARKER, "### PRDrift: PRD check", ""]
+def render_status_table(statuses: list[RequirementStatus]) -> list[str]:
+    """Return the lines of the status table, one row per status."""
+    lines = ["| REQ-ID | Status | Reason | Evidence |", "|---|---|---|---|"]
+    for requirement_status in statuses:
+        # req_id and status were validated by the models (a fixed pattern and a fixed list),
+        # so they need no escaping; reason and diff_quote are free text from the model.
+        evidence = ""
+        if requirement_status.diff_quote is not None:
+            evidence = make_table_cell(requirement_status.diff_quote)
+        lines.append(
+            f"| {requirement_status.req_id} | {requirement_status.status} "
+            f"| {make_table_cell(requirement_status.reason)} | {evidence} |"
+        )
+    return lines
 
-    if check_result.statuses:
-        lines.append("| REQ-ID | Status | Reason | Evidence |")
-        lines.append("|---|---|---|---|")
-        for requirement_status in check_result.statuses:
-            # req_id and status were validated by the models (a fixed pattern and a fixed list),
-            # so they need no escaping; reason and diff_quote are free text from the model.
-            evidence = ""
-            if requirement_status.diff_quote is not None:
-                evidence = make_table_cell(requirement_status.diff_quote)
-            lines.append(
-                f"| {requirement_status.req_id} | {requirement_status.status} "
-                f"| {make_table_cell(requirement_status.reason)} | {evidence} |"
-            )
-    else:
+
+def render_document_section(document_check: DocumentCheckResult) -> str:
+    """Return one PRD's part of the comment: status table, undocumented behaviour, MISSING items."""
+    check_result = document_check.check_result
+    table_statuses = [item for item in check_result.statuses if item.status != "MISSING"]
+    missing_statuses = [item for item in check_result.statuses if item.status == "MISSING"]
+
+    # The path comes from a config file in the repository, so it is made safe like model text.
+    lines = [f"#### PRD: {make_list_item(document_check.document_name)}", ""]
+    if table_statuses:
+        lines.extend(render_status_table(table_statuses))
+    elif not missing_statuses:
         lines.append("No requirements were checked.")
 
-    lines.extend(["", "#### Undocumented behaviour", ""])
+    lines.extend(["", "##### Undocumented behaviour", ""])
     if check_result.undocumented_behaviour:
         for behaviour in check_result.undocumented_behaviour:
             lines.append(f"- {make_list_item(behaviour)}")
     else:
         lines.append("None found.")
 
+    if missing_statuses:
+        lines.extend(["", "##### Not implemented in this diff", "", MISSING_SECTION_NOTE, ""])
+        for requirement_status in missing_statuses:
+            lines.append(
+                f"- {requirement_status.req_id}: {make_list_item(requirement_status.reason)}"
+            )
+    return "\n".join(lines)
+
+
+def render_pull_request_comment(
+    document_checks: Sequence[DocumentCheckResult],
+    # "*": the arguments below are all text, so they are passed by name and cannot swap places.
+    *,
+    head_sha: str,
+    run_id: str,
+    model_name: str,
+    cost_usd: float | None,
+) -> str:
+    """Return the Markdown body of the PR comment: marker, one section per PRD, footer."""
+    sections = "\n\n".join(render_document_section(check) for check in document_checks)
+    main_part = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n{sections}"
+    # The commit tells a reader when a newer push has made this comment out of date. head_sha,
     # run_id and model_name are ours, not the model's, so they go in as they are.
-    footer = f"<sub>PRDrift · run `{run_id}` · {model_name} · {format_cost(cost_usd)}</sub>"
-    return cut_to_comment_limit("\n".join(lines), footer, run_id)
+    footer = (
+        f"<sub>PRDrift · commit `{head_sha[:SHORT_COMMIT_SHA_CHARACTERS]}` · run `{run_id}` · "
+        f"{model_name} · {format_cost(cost_usd)}</sub>"
+    )
+    return cut_to_comment_limit(main_part, footer, run_id)
+
+
+def render_problem_comment(problem: str, run_id: str) -> str:
+    """Return the PR comment that says why no check ran; the problem text is made safe."""
+    # The text may quote a config file from the repository, so it is untrusted too.
+    items = [f"- {make_list_item(line)}" for line in problem.splitlines() if line.strip()]
+    main_part = "\n".join([PULL_REQUEST_COMMENT_MARKER, "### PRDrift: check not run", "", *items])
+    footer = f"<sub>PRDrift · run `{run_id}`</sub>"
+    return cut_to_comment_limit(main_part, footer, run_id)

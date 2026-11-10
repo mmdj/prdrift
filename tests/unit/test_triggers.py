@@ -2,8 +2,8 @@ import logging
 
 import pytest
 
-from prdrift.application.ingest_webhook import IssueCommentEvent, PullRequestEvent
 from prdrift.application.triggers import Trigger, decide_trigger
+from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import RepositoryConfig, Triggers
 
 TRIGGERS_LOGGER = "prdrift.application.triggers"

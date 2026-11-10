@@ -1,16 +1,79 @@
-"""GitHub webhook deliveries: the signature check and the parts of the payload PRDrift uses.
+"""GitHub webhook deliveries: the signature check and the whole path from an event to a PR comment.
 
-It lives in application/, not in the FastAPI route, because the planned Lambda ingress will
-check and parse the same deliveries (ARCHITECTURE §4). The payload is untrusted input
-(CLAUDE.md rule 4): its signature is checked before anything reads it.
+It lives in application/, not in the FastAPI route, because the planned Lambda ingress and queue
+worker will run the same code (ARCHITECTURE §4). The payload is untrusted input (CLAUDE.md rule 4):
+its signature is checked before anything reads it, and the settings and the PRD are read from the
+base commit, because the PR author writes the PR branch.
 """
 
 import hashlib
 import hmac
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 
-from pydantic import BaseModel, ConfigDict
+from prdrift.adapters.storage.local_files import (
+    load_cached_check_result,
+    save_cached_check_result,
+    save_source_document,
+)
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LOCAL_TENANT_ID,
+    new_run_id,
+    sum_run_entries,
+)
+from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
+from prdrift.application.diff_source import DiffSource, DiffTooLargeError
+from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
+from prdrift.application.ingest_document import ingest_document
+from prdrift.application.link_pull_request import find_linked_documents
+from prdrift.application.llm_client import LLMClient
+from prdrift.application.publisher import Publisher
+from prdrift.application.triggers import decide_trigger
+from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
+from prdrift.config import (
+    REPOSITORY_CONFIG_FILE_NAME,
+    DocumentMapping,
+    RepositoryConfig,
+    RepositoryConfigError,
+    parse_repository_config,
+)
+from prdrift.domain.models import CheckResult, CodeChange, DocumentCheckResult
+from prdrift.domain.pull_request_comment import (
+    SHORT_COMMIT_SHA_CHARACTERS,
+    render_problem_comment,
+    render_pull_request_comment,
+)
+from prdrift.domain.snapshot import compute_sha256
+
+logger = logging.getLogger(__name__)
 
 SIGNATURE_PREFIX = "sha256="
+# A PRD read from a repository comes back as text; .docx files are binary and cannot be read so.
+REPOSITORY_DOCUMENT_SUFFIX = ".md"
+
+# Reads (repository, path, commit) and returns the file's text, or None when the file is not there.
+# A plain function type, not a port: GitHub is the only implementation (AP-3).
+FileTextReader = Callable[[str, str, str], str | None]
+
+
+class LinkedDocumentError(Exception):
+    """A PRD named in .prdrift.yml cannot be used; the message goes into the PR comment."""
+
+
+class DiffOverLimitError(Exception):
+    """The diff is too long for one paid check; the message goes into the PR comment."""
+
+
+@dataclass(frozen=True)
+class DocumentRun:
+    """What checking one linked PRD gave, and whether it needed the model."""
+
+    document_check: DocumentCheckResult
+    made_llm_call: bool
 
 
 def verify_github_signature(secret: str, body: bytes, header: str | None) -> bool:
@@ -26,73 +89,287 @@ def verify_github_signature(secret: str, body: bytes, header: str | None) -> boo
     return hmac.compare_digest(expected_signature.encode("utf-8"), header.encode("utf-8"))
 
 
-class GitHubPayloadModel(BaseModel):
-    """Base of the payload models: GitHub sends many more fields than we read, so drop them."""
-
-    model_config = ConfigDict(extra="ignore")
-
-
-class Repository(GitHubPayloadModel):
-    """The repository a delivery came from."""
-
-    full_name: str
+def read_pull_request_number(event: PullRequestEvent | IssueCommentEvent) -> int:
+    """Return the number of the PR this event is about."""
+    if isinstance(event, PullRequestEvent):
+        return event.pull_request.number
+    return event.issue.number
 
 
-class HeadCommit(GitHubPayloadModel):
-    """The last commit of the PR branch."""
-
-    sha: str
-
-
-class BaseBranch(GitHubPayloadModel):
-    """The branch the PR goes into: the diff is taken against it (PRD F-07)."""
-
-    ref: str
-    sha: str
+def read_repository_config(
+    repository: str, base_sha: str, read_file_text: FileTextReader
+) -> RepositoryConfig:
+    """Return the settings from the base commit; a missing file gives the defaults."""
+    config_text = read_file_text(repository, REPOSITORY_CONFIG_FILE_NAME, base_sha)
+    if config_text is None:
+        return RepositoryConfig()
+    return parse_repository_config(config_text, REPOSITORY_CONFIG_FILE_NAME)
 
 
-class PullRequest(GitHubPayloadModel):
-    """The pull request of a pull_request event."""
-
-    number: int
-    head: HeadCommit
-    base: BaseBranch
-    draft: bool = False
-
-
-class PullRequestEvent(GitHubPayloadModel):
-    """Payload of the pull_request event."""
-
-    action: str
-    repository: Repository
-    pull_request: PullRequest
-
-
-class Comment(GitHubPayloadModel):
-    """A comment of an issue_comment event; the body may hold `/drift check` (PRD F-12)."""
-
-    body: str
-    # OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE...: who may run a command (triggers.py).
-    author_association: str
-
-
-class Issue(GitHubPayloadModel):
-    """The issue a comment belongs to; GitHub treats every PR as an issue too."""
-
-    number: int
-    # GitHub adds this object (a few links) only when the issue is a pull request.
-    pull_request: dict[str, object] | None = None
-
-    @property
-    def is_pull_request(self) -> bool:
-        """Say whether this issue is a pull request."""
-        return self.pull_request is not None
+def store_linked_document(
+    document: DocumentMapping,
+    repository: str,
+    base_sha: str,
+    read_file_text: FileTextReader,
+    data_dir: Path,
+) -> Path:
+    """Read a linked PRD at the base commit and return the path of its copy under data/sources/."""
+    if PurePosixPath(document.prd).suffix.lower() != REPOSITORY_DOCUMENT_SUFFIX:
+        raise LinkedDocumentError(
+            f"{document.prd}: only Markdown PRDs ({REPOSITORY_DOCUMENT_SUFFIX}) can be read from "
+            "the repository"
+        )
+    document_text = read_file_text(repository, document.prd, base_sha)
+    if document_text is None:
+        raise LinkedDocumentError(
+            f"{document.prd}: not found in the base commit "
+            f"{base_sha[:SHORT_COMMIT_SHA_CHARACTERS]}; a PRD is read from the base branch, so it "
+            "must be merged there first"
+        )
+    # Before the paid extraction: there is nothing to extract from an empty file.
+    if not document_text.strip():
+        raise LinkedDocumentError(f"{document.prd}: the file is empty")
+    return save_source_document(document_text, document.prd, data_dir)
 
 
-class IssueCommentEvent(GitHubPayloadModel):
-    """Payload of the issue_comment event."""
+def make_check_cache_key(
+    # "*": all six are text, so they are passed by name and cannot swap places unnoticed.
+    *,
+    content_hash: str,
+    diff: str,
+    extraction_prompt_version: str,
+    check_prompt_version: str,
+    provider: str,
+    model: str,
+) -> str:
+    """Return the exact-cache key: any change in the PRD, code, prompts or model gives a new key."""
+    key_parts = [
+        LOCAL_TENANT_ID,
+        content_hash,
+        compute_sha256(diff.encode("utf-8")),
+        # A new extraction prompt can give another requirement list from the same PRD, and the
+        # statuses in the cache belong to the requirements they were checked against.
+        extraction_prompt_version,
+        check_prompt_version,
+        provider,
+        model,
+    ]
+    # A JSON list, not joined text: ("a", "bc") and ("ab", "c") must stay two different keys.
+    return compute_sha256(json.dumps(key_parts).encode("utf-8"))
 
-    action: str
-    repository: Repository
-    issue: Issue
-    comment: Comment
+
+def check_document(
+    *,
+    document_name: str,
+    source_path: Path,
+    diff: str,
+    llm_client: LLMClient,
+    data_dir: Path,
+    check_prompt_version: str,
+    run_id: str,
+) -> DocumentRun:
+    """Check the diff against one stored PRD, or take the same check from the exact cache."""
+    ingest_result = ingest_document(
+        source_path, llm_client, data_dir, prompt_version=EXTRACTION_PROMPT_VERSION, run_id=run_id
+    )
+    made_llm_call = not ingest_result.reused_requirements
+
+    # A check with no requirements would pay for the whole diff and could report nothing.
+    if not ingest_result.requirements:
+        logger.info("run %s: %s has no requirements: no check", run_id, document_name)
+        empty_result = CheckResult(statuses=[], undocumented_behaviour=[])
+        return DocumentRun(
+            DocumentCheckResult(document_name=document_name, check_result=empty_result),
+            made_llm_call,
+        )
+
+    cache_key = make_check_cache_key(
+        content_hash=ingest_result.snapshot.content_hash,
+        diff=diff,
+        extraction_prompt_version=EXTRACTION_PROMPT_VERSION,
+        check_prompt_version=check_prompt_version,
+        provider=llm_client.provider,
+        model=llm_client.model,
+    )
+    check_result = load_cached_check_result(cache_key, data_dir)
+    if check_result is None:
+        check_result = check_pr(
+            ingest_result.requirements,
+            diff,
+            llm_client,
+            prompt_version=check_prompt_version,
+            run_id=run_id,
+            ledger_path=data_dir / LEDGER_FILE_NAME,
+        )
+        made_llm_call = True
+        try:
+            save_cached_check_result(cache_key, check_result, data_dir)
+        except OSError:
+            # The check is already paid: a full disk must not lose its comment. The next run on
+            # this diff only pays once more.
+            logger.warning("run %s: could not save the check cache entry", run_id, exc_info=True)
+    else:
+        logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
+
+    return DocumentRun(
+        DocumentCheckResult(document_name=document_name, check_result=check_result),
+        made_llm_call,
+    )
+
+
+def find_run_cost(run_id: str, data_dir: Path, made_llm_call: bool) -> float | None:
+    """Return what this run cost in USD, or None when the cost is not known."""
+    # Without a call the ledger has no line for this run, and that means $0, not "unknown".
+    if not made_llm_call:
+        return 0.0
+    run_totals = sum_run_entries(run_id, data_dir / LEDGER_FILE_NAME)
+    if run_totals is None:
+        return None
+    return run_totals.cost_usd
+
+
+def build_checks_comment(
+    *,
+    code_change: CodeChange,
+    linked_documents: list[DocumentMapping],
+    repository: str,
+    base_sha: str,
+    read_file_text: FileTextReader,
+    llm_client: LLMClient,
+    data_dir: Path,
+    check_prompt_version: str,
+    run_id: str,
+) -> str:
+    """Check the diff against every linked PRD and return one comment with a section per PRD."""
+    document_runs = []
+    for document in linked_documents:
+        source_path = store_linked_document(
+            document, repository, base_sha, read_file_text, data_dir
+        )
+        document_runs.append(
+            check_document(
+                document_name=document.prd,
+                source_path=source_path,
+                diff=code_change.diff,
+                llm_client=llm_client,
+                data_dir=data_dir,
+                check_prompt_version=check_prompt_version,
+                run_id=run_id,
+            )
+        )
+    made_llm_call = any(document_run.made_llm_call for document_run in document_runs)
+    return render_pull_request_comment(
+        [document_run.document_check for document_run in document_runs],
+        head_sha=code_change.head_sha,
+        run_id=run_id,
+        model_name=f"{llm_client.provider}/{llm_client.model}",
+        cost_usd=find_run_cost(run_id, data_dir, made_llm_call),
+    )
+
+
+def build_comment_for_event(
+    event: PullRequestEvent | IssueCommentEvent,
+    diff_source: DiffSource,
+    read_file_text: FileTextReader,
+    llm_client: LLMClient,
+    data_dir: Path,
+    check_prompt_version: str,
+    run_id: str,
+) -> str | None:
+    """Return the body of the PR comment for this event, or None when it must publish nothing."""
+    # The default settings have every switch on, so this asks only what needs no file from GitHub:
+    # a draft, or a comment from a stranger, stops here even if the repository's config is broken.
+    if decide_trigger(event, RepositoryConfig()) is None:
+        return None
+
+    repository = event.repository.full_name
+    number = read_pull_request_number(event)
+    try:
+        code_change = None
+        if isinstance(event, PullRequestEvent):
+            base_sha = event.pull_request.base.sha
+        else:
+            # An issue_comment payload names no commits: only the PR itself can tell them.
+            code_change = diff_source.get_pull_request_change(repository, number)
+            base_sha = code_change.merge_base_sha
+
+        repository_config = read_repository_config(repository, base_sha, read_file_text)
+        # Asked again with the real settings: the repository may have switched this trigger off.
+        if decide_trigger(event, repository_config) is None:
+            return None
+        if not repository_config.documents:
+            logger.info("run %s: %s#%d: no documents in the config", run_id, repository, number)
+            return None
+
+        if code_change is None:
+            code_change = diff_source.get_pull_request_change(repository, number)
+        linked_documents = find_linked_documents(repository_config, code_change.changed_files)
+        if not linked_documents:
+            logger.info("run %s: %s#%d: no linked document", run_id, repository, number)
+            return None
+
+        # After the linking, so a large PR that no PRD covers stays silent. Before any LLM call:
+        # the PR author decides the size of this paid prompt (rule 4).
+        diff_characters = len(code_change.diff)
+        if diff_characters > MAX_DIFF_CHARACTERS:
+            raise DiffOverLimitError(
+                f"the diff has {diff_characters} characters, more than the limit of "
+                f"{MAX_DIFF_CHARACTERS} for one check; the PR is not checked"
+            )
+
+        return build_checks_comment(
+            code_change=code_change,
+            linked_documents=linked_documents,
+            repository=repository,
+            base_sha=base_sha,
+            read_file_text=read_file_text,
+            llm_client=llm_client,
+            data_dir=data_dir,
+            check_prompt_version=check_prompt_version,
+            run_id=run_id,
+        )
+    # Problems that people in the repository can fix or need to know: said in the PR, no check.
+    except (
+        RepositoryConfigError,
+        LinkedDocumentError,
+        DiffTooLargeError,
+        DiffOverLimitError,
+    ) as error:
+        logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
+        return render_problem_comment(str(error), run_id)
+
+
+def process_pull_request_event(
+    event: PullRequestEvent | IssueCommentEvent,
+    diff_source: DiffSource,
+    publisher: Publisher,
+    read_file_text: FileTextReader,
+    llm_client: LLMClient,
+    data_dir: Path,
+    check_prompt_version: str = PROMPT_VERSION,
+    run_id: str | None = None,
+) -> None:
+    """Run the whole check for one event and publish one PR comment; never raises (PRD F-12, F-14).
+
+    Every dependency is a parameter, so the function does not know whether a FastAPI background
+    task, a queue worker or a test called it.
+    """
+    if run_id is None:
+        run_id = new_run_id()
+    repository = event.repository.full_name
+    number = read_pull_request_number(event)
+    # Everything is built first and published in one step at the end, so a failed run leaves the
+    # old comment as it was: half a result would look like a full one (ARCHITECTURE §8).
+    try:
+        comment_body = build_comment_for_event(
+            event, diff_source, read_file_text, llm_client, data_dir, check_prompt_version, run_id
+        )
+        if comment_body is None:
+            return
+        publisher.publish_pull_request_comment(repository, number, comment_body)
+        logger.info("run %s: %s#%d: comment published", run_id, repository, number)
+    # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
+    except Exception:
+        logger.exception(
+            "run %s: check of %s#%d failed, nothing published", run_id, repository, number
+        )

@@ -49,11 +49,13 @@ def ingest_document(
     llm_client: LLMClient,
     data_dir: Path,
     prompt_version: str = PROMPT_VERSION,
+    run_id: str | None = None,
 ) -> IngestResult:
     """Read the document into a snapshot and extract its requirements, reusing stored results.
 
     data_dir has no default: a default would be fixed when this module is imported, so a test that
     forgot it would write into the real data/ folder (tests/conftest.py cannot replace it).
+    run_id groups a new extraction with the rest of a run, so the run's cost includes it.
     """
     # Fail fast, before any work, on a format we cannot read.
     read_snapshot = SNAPSHOT_READERS.get(path.suffix.lower())
@@ -88,6 +90,7 @@ def ingest_document(
             snapshot.markdown,
             llm_client,
             prompt_version,
+            run_id=run_id,
             ledger_path=data_dir / LEDGER_FILE_NAME,
         )
         logger.info("requirements extracted: 1 LLM call")

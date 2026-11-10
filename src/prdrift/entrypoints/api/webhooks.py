@@ -2,18 +2,29 @@
 
 import json
 import logging
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from prdrift.adapters.storage.local_files import remember_delivery
+from prdrift.application.accounting import new_run_id
 from prdrift.application.ingest_webhook import (
-    IssueCommentEvent,
-    PullRequestEvent,
+    process_pull_request_event,
     verify_github_signature,
 )
-from prdrift.entrypoints.api.dependencies import ApiSettings, get_settings
+from prdrift.application.triggers import PULL_REQUEST_ACTIONS, is_comment_command
+from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
+from prdrift.entrypoints.api.dependencies import (
+    ApiSettings,
+    GitHubClientFactory,
+    LLMClientFactory,
+    get_github_client_factory,
+    get_llm_client_factory,
+    get_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +36,9 @@ logger = logging.getLogger(__name__)
 MAX_WEBHOOK_BODY_BYTES = 2_000_000
 # One message for a missing and a wrong signature: the detail must not help to guess which.
 INVALID_SIGNATURE_DETAIL = "invalid signature"
-# pull_request actions that can change what the PR does (PRD F-12); "labeled", "assigned",
-# "closed" and the rest cannot.
-CHECKED_PULL_REQUEST_ACTIONS = {"opened", "synchronize", "reopened", "ready_for_review"}
+# GitHub sends a GUID of 36 characters. The header is outside the signed body, and its value is
+# stored, so a long one is refused.
+MAX_DELIVERY_ID_CHARACTERS = 100
 
 router = APIRouter(tags=["webhooks"])
 
@@ -49,23 +60,60 @@ def make_ignored_response(reason: str) -> JSONResponse:
     return JSONResponse(status_code=202, content={"status": "ignored", "reason": reason})
 
 
-# "async def": the body is read with await, and nothing here waits on a blocking call.
+def run_check_in_background(
+    event: PullRequestEvent | IssueCommentEvent,
+    delivery_id: str,
+    github_token: str,
+    llm_provider: str,
+    data_dir: Path,
+    make_github_client: GitHubClientFactory,
+    make_llm_client: LLMClientFactory,
+) -> None:
+    """Build the clients and run the check; called after the 202 has been sent."""
+    # A plain "def": Starlette runs it in a worker thread, so the slow GitHub and LLM calls do not
+    # stop the server from answering other deliveries (NFR-1).
+    run_id = new_run_id()
+    logger.info("webhook %s: run %s started", delivery_id, run_id)
+    try:
+        llm_client = make_llm_client(llm_provider, None)
+        with make_github_client(github_token) as github_client:
+            process_pull_request_event(
+                event,
+                github_client,
+                github_client,
+                github_client.get_file_text,
+                llm_client,
+                data_dir,
+                run_id=run_id,
+            )
+    # process_pull_request_event() logs its own errors; this catches a client that cannot be built.
+    except Exception:
+        logger.exception("webhook %s: run %s could not start", delivery_id, run_id)
+
+
+# "async def": the body is read with await.
 @router.post(
     "/v1/webhooks/github",
     status_code=202,
     responses={
-        202: {"description": "Accepted, ignored with a reason, or pong for a ping"},
-        400: {"description": "Signed body that is not a JSON object or lacks the fields we use"},
+        202: {"description": "Accepted, duplicate, ignored with a reason, or pong for a ping"},
+        400: {
+            "description": "Signed body that is not a JSON object or lacks the fields we use, "
+            "or a missing or too long X-GitHub-Delivery"
+        },
         401: {"description": "Missing or wrong X-Hub-Signature-256"},
         413: {"description": "Body over 2 MB"},
-        503: {"description": "PRDRIFT_GITHUB_WEBHOOK_SECRET is not set on this server"},
+        503: {"description": "The webhook secret or the GitHub token is not set on this server"},
     },
 )
 async def receive_github_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     settings: Annotated[ApiSettings, Depends(get_settings)],
+    make_github_client: Annotated[GitHubClientFactory, Depends(get_github_client_factory)],
+    make_llm_client: Annotated[LLMClientFactory, Depends(get_llm_client_factory)],
 ) -> JSONResponse:
-    """Check the signature of a GitHub delivery, then accept or ignore it (PRD F-12, NFR-1)."""
+    """Check a GitHub delivery, drop repeats, and start the check in the background (F-12, NFR-1)."""
     secret = settings.github_webhook_secret
     if secret is None:
         # Without a secret no delivery can be trusted: "not available here", like a missing key.
@@ -102,13 +150,15 @@ async def receive_github_webhook(
         # GitHub sends ping once, when the webhook is created.
         return JSONResponse(status_code=202, content={"status": "pong"})
 
+    checked_event: PullRequestEvent | IssueCommentEvent
     try:
         if event == "pull_request":
             pull_request_event = PullRequestEvent.model_validate(payload)
-            if pull_request_event.action not in CHECKED_PULL_REQUEST_ACTIONS:
+            if pull_request_event.action not in PULL_REQUEST_ACTIONS:
                 return make_ignored_response(
                     f"pull_request action {pull_request_event.action!r} is not checked"
                 )
+            checked_event = pull_request_event
         elif event == "issue_comment":
             comment_event = IssueCommentEvent.model_validate(payload)
             # Only a new comment can be a command: deleting or editing "/drift check" must not
@@ -119,6 +169,11 @@ async def receive_github_webhook(
                 )
             if not comment_event.issue.is_pull_request:
                 return make_ignored_response("comment is not on a pull request")
+            # Here and not only in the background: most PR comments, also our own, are not
+            # commands, and they should not take a place in the delivery record.
+            if not is_comment_command(comment_event.comment.body):
+                return make_ignored_response("comment is not the check command")
+            checked_event = comment_event
         else:
             return make_ignored_response(f"event {event!r} is not handled")
     except ValidationError as error:
@@ -129,6 +184,32 @@ async def receive_github_webhook(
             status_code=400, content={"detail": f"{event} payload does not match {error.title}"}
         )
 
-    # The check will start here, in the background; for now the delivery is only accepted.
+    github_token = settings.github_token
+    if github_token is None:
+        # Checked before the delivery is recorded: once the token is set, it can be sent again.
+        logger.warning("webhook %s: PRDRIFT_GITHUB_TOKEN is not set", delivery_id)
+        return JSONResponse(status_code=503, content={"detail": "webhook is not configured"})
+    if not delivery_id or len(delivery_id) > MAX_DELIVERY_ID_CHARACTERS:
+        return JSONResponse(status_code=400, content={"detail": "bad X-GitHub-Delivery header"})
+
+    # Called directly, without a worker thread and with no await around it: the server handles one
+    # such step at a time, so two copies of a delivery cannot both pass the check. The file is
+    # under 1 MB, so the short wait does not matter (NFR-1).
+    if not remember_delivery(delivery_id, settings.data_dir):
+        logger.info("webhook %s: duplicate %s", delivery_id, event)
+        return JSONResponse(
+            status_code=202, content={"status": "duplicate", "delivery_id": delivery_id}
+        )
+
+    background_tasks.add_task(
+        run_check_in_background,
+        checked_event,
+        delivery_id,
+        github_token,
+        settings.llm_provider,
+        settings.data_dir,
+        make_github_client,
+        make_llm_client,
+    )
     logger.info("webhook %s: accepted %s", delivery_id, event)
     return JSONResponse(status_code=202, content={"status": "accepted", "delivery_id": delivery_id})

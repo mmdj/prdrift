@@ -6,30 +6,71 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from prdrift.application.ingest_webhook import (
-    IssueCommentEvent,
-    PullRequestEvent,
-    verify_github_signature,
-)
+from prdrift.application.ingest_webhook import verify_github_signature
+from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
+from prdrift.domain.models import CodeChange
 from prdrift.entrypoints.api import webhooks
 from prdrift.entrypoints.api.app import app
-from prdrift.entrypoints.api.dependencies import get_settings
+from prdrift.entrypoints.api.dependencies import (
+    get_github_client_factory,
+    get_llm_client_factory,
+    get_settings,
+)
+from tests.fakes import FakeGitHubClient, FakeLLMClient
 
 WEBHOOK_URL = "/v1/webhooks/github"
 TEST_SECRET = "test-webhook-secret"
+TEST_TOKEN = "test-github-token"
 DELIVERY_ID = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+OTHER_DELIVERY_ID = "11111111-cc78-11e3-81ab-4c9367dc0958"
+BASE_SHA = "b" * 40
+CHECK_ANSWER = json.dumps(
+    {
+        "requirements": [{"text": "Rule.", "quote": "Rule.", "category": "functional"}],
+        "statuses": [{"req_id": "REQ-001", "status": "MISSING", "reason": "Not there."}],
+        "undocumented_behaviour": [],
+    }
+)
 
 
-def use_webhook_secret(secret):
-    # The real settings with only the webhook secret replaced; tests/conftest.py clears the
-    # override after every test.
-    settings = dataclasses.replace(get_settings(), github_webhook_secret=secret)
+def use_settings(secret, token=TEST_TOKEN):
+    # The real settings with the secrets replaced; tests/conftest.py clears the override after
+    # every test.
+    settings = dataclasses.replace(get_settings(), github_webhook_secret=secret, github_token=token)
     app.dependency_overrides[get_settings] = lambda: settings
 
 
 @pytest.fixture
-def client():
-    use_webhook_secret(TEST_SECRET)
+def github_client():
+    # The route's background task reaches this fake instead of GitHub.
+    fake_client = FakeGitHubClient(
+        code_change=CodeChange(
+            base_ref="main",
+            head_ref="feature",
+            merge_base_sha=BASE_SHA,
+            head_sha="a" * 40,
+            changed_files=("src/app.py",),
+            diff="+print(1)\n",
+        ),
+        files={
+            (".prdrift.yml", BASE_SHA): "documents:\n  - prd: docs/p.md\n    paths: ['src/**']\n",
+            ("docs/p.md", BASE_SHA): "Rule.\n",
+        },
+    )
+    app.dependency_overrides[get_github_client_factory] = lambda: lambda token: fake_client
+    return fake_client
+
+
+@pytest.fixture
+def llm_client():
+    fake_client = FakeLLMClient(CHECK_ANSWER)
+    app.dependency_overrides[get_llm_client_factory] = lambda: lambda provider, model: fake_client
+    return fake_client
+
+
+@pytest.fixture
+def client(github_client, llm_client):
+    use_settings(TEST_SECRET)
     return TestClient(app)
 
 
@@ -66,11 +107,22 @@ def make_comment_payload(is_on_pull_request=True):
     }
 
 
-def post_delivery(client, event, payload=None, body=None, signature=None, send_signature=True):
-    # signature=None signs the body correctly; send_signature=False sends no signature header.
+def post_delivery(
+    client,
+    event,
+    payload=None,
+    body=None,
+    signature=None,
+    send_signature=True,
+    delivery_id=DELIVERY_ID,
+):
+    # signature=None signs the body correctly; send_signature=False sends no signature header;
+    # delivery_id=None sends no delivery id.
     if body is None:
         body = json.dumps(payload).encode()
-    headers = {"X-GitHub-Event": event, "X-GitHub-Delivery": DELIVERY_ID}
+    headers = {"X-GitHub-Event": event}
+    if delivery_id is not None:
+        headers["X-GitHub-Delivery"] = delivery_id
     if signature is None:
         signature = sign(body)
     if send_signature:
@@ -149,7 +201,7 @@ def test_signature_is_checked_before_the_body_is_parsed(client):
 
 
 def test_no_secret_configured_is_503(client):
-    use_webhook_secret(None)
+    use_settings(None)
 
     response = post_delivery(client, "pull_request", make_pull_request_payload())
 
@@ -185,6 +237,19 @@ def test_comment_on_a_pull_request_is_accepted(client):
 
     assert response.status_code == 202
     assert response.json()["status"] == "accepted"
+
+
+def test_comment_that_is_not_the_command_is_ignored_and_not_recorded(client, github_client):
+    payload = make_comment_payload()
+    payload["comment"]["body"] = "Looks good to me."
+
+    response = post_delivery(client, "issue_comment", payload)
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "ignored", "reason": "comment is not the check command"}
+    assert github_client.published == []
+    settings = app.dependency_overrides[get_settings]()
+    assert not (settings.data_dir / "webhook_deliveries.jsonl").exists()
 
 
 def test_comment_on_a_plain_issue_is_ignored(client):
@@ -250,6 +315,102 @@ def test_body_of_exactly_the_limit_is_read(client):
     response = post_delivery(client, "pull_request", body=body)
 
     assert response.status_code == 400
+
+
+def test_accepted_delivery_runs_the_check_and_publishes_one_comment(
+    client, github_client, llm_client
+):
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "accepted", "delivery_id": DELIVERY_ID}
+    # TestClient waits for the background tasks, so the check has finished here.
+    assert len(github_client.published) == 1
+    assert github_client.published[0][:2] == ("octo-org/shop", 7)
+    assert llm_client.call_count == 2
+    assert github_client.is_closed
+
+
+def test_repeated_delivery_answers_duplicate_and_runs_nothing(client, github_client, llm_client):
+    post_delivery(client, "pull_request", make_pull_request_payload())
+    calls_after_first_delivery = llm_client.call_count
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "duplicate", "delivery_id": DELIVERY_ID}
+    assert len(github_client.published) == 1
+    assert llm_client.call_count == calls_after_first_delivery
+
+
+def test_new_delivery_on_the_same_commit_is_served_from_the_cache(
+    client, github_client, llm_client
+):
+    post_delivery(client, "pull_request", make_pull_request_payload())
+    calls_after_first_delivery = llm_client.call_count
+
+    response = post_delivery(
+        client,
+        "pull_request",
+        make_pull_request_payload(action="reopened"),
+        delivery_id=OTHER_DELIVERY_ID,
+    )
+
+    assert response.json()["status"] == "accepted"
+    assert len(github_client.published) == 2
+    assert llm_client.call_count == calls_after_first_delivery
+
+
+def test_ignored_delivery_is_not_recorded(client):
+    post_delivery(client, "pull_request", make_pull_request_payload(action="labeled"))
+
+    settings = app.dependency_overrides[get_settings]()
+    assert not (settings.data_dir / "webhook_deliveries.jsonl").exists()
+
+
+def test_no_github_token_is_503_and_the_delivery_can_be_sent_again(client, github_client):
+    use_settings(TEST_SECRET, token=None)
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 503
+    assert TEST_TOKEN not in response.text
+    assert github_client.published == []
+
+    use_settings(TEST_SECRET)
+    second_response = post_delivery(client, "pull_request", make_pull_request_payload())
+    assert second_response.json()["status"] == "accepted"
+
+
+def test_ping_needs_no_github_token(client):
+    use_settings(TEST_SECRET, token=None)
+
+    response = post_delivery(client, "ping", {"zen": "Keep it logically awesome."})
+
+    assert response.json() == {"status": "pong"}
+
+
+@pytest.mark.parametrize("delivery_id", [None, "", "x" * 101], ids=["none", "empty", "too long"])
+def test_bad_delivery_id_is_400_and_runs_nothing(client, github_client, delivery_id):
+    response = post_delivery(
+        client, "pull_request", make_pull_request_payload(), delivery_id=delivery_id
+    )
+
+    assert response.status_code == 400
+    assert github_client.published == []
+
+
+def test_client_that_cannot_be_built_is_logged_and_the_answer_stays_202(client, caplog):
+    def fail_to_build(provider, model):
+        raise ValueError("no API key for this provider")
+
+    app.dependency_overrides[get_llm_client_factory] = lambda: fail_to_build
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 202
+    assert f"webhook {DELIVERY_ID}: run" in caplog.text
+    assert "could not start" in caplog.text
 
 
 @pytest.mark.parametrize("header", [None, "", "sha256=", "sha1=abc", "sha256=zz", "é"])

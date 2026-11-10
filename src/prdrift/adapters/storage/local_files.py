@@ -5,6 +5,9 @@ Layout:
     data/snapshots/<content_hash>/snapshot.md        the same Markdown, for people
     data/snapshots/<content_hash>/requirements/<prompt>__<provider>__<model>.json
                                                      one extraction result
+    data/sources/<sha256 of the text>/<file name>    a PRD read from a repository
+    data/check_cache/<cache_key>.json                one CheckResult (exact cache, AP-7)
+    data/webhook_deliveries.jsonl                    the delivery ids seen last (AP-7)
 
 Plain functions, no storage interface: there is only one implementation until S3 is added (AP-3).
 data_dir has no default: the caller always says where the data lives, so a test can never write
@@ -13,12 +16,19 @@ into the real data/ folder by forgetting it.
 
 import json
 import logging
-from pathlib import Path
+import uuid
+from pathlib import Path, PurePosixPath
 
-from prdrift.domain.models import Requirement, Snapshot
+from prdrift.domain.models import CheckResult, Requirement, Snapshot
 from prdrift.domain.requirements import validate_stored_requirement
+from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
+
+DELIVERIES_FILE_NAME = "webhook_deliveries.jsonl"
+# GitHub repeats a delivery within minutes or days, so old ids stop mattering. At about 60 bytes
+# per line the file stays near 600 KB, small enough to read and rewrite on every delivery.
+MAX_SEEN_DELIVERIES = 10_000
 
 
 def get_snapshot_dir(content_hash: str, data_dir: Path) -> Path:
@@ -45,8 +55,13 @@ def write_text_atomically(path: Path, text: str) -> None:
     The text goes into a temporary file in the same folder first, and replace() then swaps it in
     as one step. A crash in between leaves a stray .tmp file, not a broken JSON file.
     """
-    temporary_path = path.with_name(path.name + ".tmp")
-    temporary_path.write_text(text, encoding="utf-8")
+    # A name of its own for every write: two background checks may save the same file at once,
+    # and with one shared .tmp name the second replace() would find the file already gone.
+    # Only the random part, not the file name too: Windows limits a whole path to 260 characters.
+    temporary_path = path.with_name(f"{uuid.uuid4().hex}.tmp")
+    # newline="": the text is stored as given. On Windows the default would turn "\n" into "\r\n",
+    # and a PRD that already has "\r\n" would get "\r\r\n", an extra empty line after every line.
+    temporary_path.write_text(text, encoding="utf-8", newline="")
     temporary_path.replace(path)
 
 
@@ -116,3 +131,75 @@ def load_requirements(
             f"Stored requirements file is damaged or in an old format: {requirements_path}; "
             "delete it to extract the requirements again"
         ) from error
+
+
+def save_source_document(text: str, repository_path: str, data_dir: Path) -> Path:
+    """Store a PRD read from a repository under data/sources/ and return the path of the copy."""
+    # The folder is named by the content, so the same text is stored once. The name comes from a
+    # repository file (untrusted, rule 4): only its last part is used, so it cannot leave the folder.
+    source_dir = data_dir / "sources" / compute_sha256(text.encode("utf-8"))
+    source_dir.mkdir(parents=True, exist_ok=True)
+    source_path = source_dir / make_safe_file_name(PurePosixPath(repository_path).name)
+    write_text_atomically(source_path, text)
+    return source_path
+
+
+def read_seen_delivery_ids(deliveries_path: Path) -> list[str]:
+    """Return the recorded delivery ids, oldest first; skip a broken line with a warning."""
+    if not deliveries_path.is_file():
+        return []
+    delivery_ids = []
+    lines = deliveries_path.read_text(encoding="utf-8").splitlines()
+    for line_number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            delivery_ids.append(json.loads(line)["delivery_id"])
+        # ValueError: not JSON. KeyError: no such field. TypeError: JSON, but not an object.
+        except ValueError, KeyError, TypeError:
+            # Skipping is safe: at worst one old delivery runs again, and the exact cache then
+            # stops it from being paid twice.
+            logger.warning("%s: line %d is broken, skipped", deliveries_path, line_number)
+    return delivery_ids
+
+
+def remember_delivery(delivery_id: str, data_dir: Path) -> bool:
+    """Record a webhook delivery id; return False when it was recorded before (AP-7)."""
+    deliveries_path = data_dir / DELIVERIES_FILE_NAME
+    delivery_ids = read_seen_delivery_ids(deliveries_path)
+    if delivery_id in delivery_ids:
+        return False
+    delivery_ids.append(delivery_id)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    kept_lines = [
+        json.dumps({"delivery_id": kept_id}) + "\n"
+        for kept_id in delivery_ids[-MAX_SEEN_DELIVERIES:]
+    ]
+    write_text_atomically(deliveries_path, "".join(kept_lines))
+    return True
+
+
+def get_check_cache_path(cache_key: str, data_dir: Path) -> Path:
+    """Return the file of one exact-cache entry: <data_dir>/check_cache/<cache_key>.json."""
+    return data_dir / "check_cache" / f"{cache_key}.json"
+
+
+def load_cached_check_result(cache_key: str, data_dir: Path) -> CheckResult | None:
+    """Return the stored check for this key, or None when there is none or the file is damaged."""
+    cache_path = get_check_cache_path(cache_key, data_dir)
+    if not cache_path.is_file():
+        return None
+    try:
+        return CheckResult.model_validate_json(cache_path.read_text(encoding="utf-8"))
+    # pydantic's ValidationError and UnicodeDecodeError are both a ValueError.
+    except ValueError:
+        # Not an error for the run: without this entry the check is made again and overwrites it.
+        logger.warning("ignored a damaged check cache file: %s", cache_path)
+        return None
+
+
+def save_cached_check_result(cache_key: str, check_result: CheckResult, data_dir: Path) -> None:
+    """Store one finished check under its exact-cache key."""
+    cache_path = get_check_cache_path(cache_key, data_dir)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomically(cache_path, check_result.model_dump_json(indent=2))

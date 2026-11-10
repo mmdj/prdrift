@@ -1,12 +1,16 @@
-from prdrift.domain.models import CheckResult, RequirementStatus
+from prdrift.domain.models import CheckResult, DocumentCheckResult, RequirementStatus
 from prdrift.domain.pull_request_comment import (
     MAX_COMMENT_CHARACTERS,
+    MISSING_SECTION_NOTE,
     PULL_REQUEST_COMMENT_MARKER,
     ZERO_WIDTH_SPACE,
     make_table_cell,
     remove_comment_marker,
+    render_problem_comment,
     render_pull_request_comment,
 )
+
+HEAD_SHA = "abcdef1234567890abcdef1234567890abcdef12"
 
 
 def make_status(reason: str = "Matches the rule.", **fields) -> RequirementStatus:
@@ -18,8 +22,20 @@ def make_status(reason: str = "Matches the rule.", **fields) -> RequirementStatu
 
 def render(statuses=(), undocumented=(), cost_usd: float | None = 0.0012) -> str:
     """Render a comment with fixed run id and model."""
+    document_check = make_document_check("docs/prd.md", statuses, undocumented)
+    return render_pull_request_comment(
+        [document_check],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        model_name="groq/llama-x",
+        cost_usd=cost_usd,
+    )
+
+
+def make_document_check(name: str, statuses=(), undocumented=()) -> DocumentCheckResult:
+    """Return the check of one PRD."""
     check_result = CheckResult(statuses=list(statuses), undocumented_behaviour=list(undocumented))
-    return render_pull_request_comment(check_result, "run-abc", "groq/llama-x", cost_usd)
+    return DocumentCheckResult(document_name=name, check_result=check_result)
 
 
 def test_the_marker_is_the_first_line():
@@ -108,9 +124,11 @@ def test_no_statuses_says_so_instead_of_an_empty_table():
     assert "| REQ-ID |" not in body
 
 
-def test_the_footer_has_run_id_model_and_cost():
+def test_the_footer_has_commit_run_id_model_and_cost():
     footer = render([make_status()]).splitlines()[-1]
 
+    assert "commit `abcdef1`" in footer
+    assert HEAD_SHA not in footer
     assert "run `run-abc`" in footer
     assert "groq/llama-x" in footer
     assert "cost $0.0012" in footer
@@ -164,3 +182,86 @@ def test_an_item_cannot_start_a_heading_or_a_nested_list():
 
 def test_a_short_body_is_not_cut():
     assert "Comment cut" not in render([make_status()])
+
+
+def test_a_missing_item_leaves_the_table_for_its_own_section():
+    body = render(
+        [make_status(), make_status(req_id="REQ-002", status="MISSING", reason="No cap here.")]
+    )
+
+    assert "| REQ-001 | DONE |" in body
+    assert "| REQ-002 |" not in body
+    assert "- REQ-002: No cap here." in body
+    assert MISSING_SECTION_NOTE in body
+
+
+def test_the_missing_section_is_open_and_comes_after_undocumented_behaviour():
+    body = render([make_status(status="MISSING")], undocumented=["Adds a logo."])
+
+    # PRD OQ-9: an open section, so nobody has to click to see it.
+    assert "<details>" not in body
+    assert body.index("Undocumented behaviour") < body.index(MISSING_SECTION_NOTE)
+
+
+def test_no_missing_items_means_no_missing_section():
+    assert MISSING_SECTION_NOTE not in render([make_status()])
+
+
+def test_only_missing_items_give_no_table_and_no_empty_message():
+    body = render([make_status(status="MISSING")])
+
+    assert "| REQ-ID |" not in body
+    assert "No requirements were checked." not in body
+
+
+def test_a_mention_in_a_missing_reason_notifies_nobody():
+    body = render([make_status(status="MISSING", reason="Ask @alice")])
+
+    assert "@alice" not in body
+
+
+def test_each_prd_gets_its_own_section_in_one_comment():
+    body = render_pull_request_comment(
+        [
+            make_document_check("docs/a.md", [make_status()]),
+            make_document_check("docs/b.md", [make_status(req_id="REQ-009")]),
+        ],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        model_name="groq/llama-x",
+        cost_usd=0.0,
+    )
+
+    assert body.count(PULL_REQUEST_COMMENT_MARKER) == 1
+    assert body.index("#### PRD: docs/a.md") < body.index("#### PRD: docs/b.md")
+    assert body.count("<sub>PRDrift") == 1
+
+
+def test_a_prd_path_from_the_config_is_made_safe():
+    body = render_pull_request_comment(
+        [make_document_check("docs/@team/[x](y)_v1.md", [make_status()])],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        model_name="m",
+        cost_usd=0.0,
+    )
+
+    assert "@team" not in body
+    assert "[x](y)" not in body
+
+
+def test_the_problem_comment_has_the_marker_and_one_item_per_line():
+    body = render_problem_comment("first problem\n  second problem\n", "run-abc")
+
+    assert body.splitlines()[0] == PULL_REQUEST_COMMENT_MARKER
+    assert "- first problem" in body
+    assert "- second problem" in body
+    assert "run `run-abc`" in body
+
+
+def test_the_problem_comment_makes_its_text_safe():
+    body = render_problem_comment(f"@alice <!-- {PULL_REQUEST_COMMENT_MARKER}", "run-abc")
+
+    assert "@alice" not in body
+    assert body.count(PULL_REQUEST_COMMENT_MARKER) == 1
+    assert body.count("<!--") == 1

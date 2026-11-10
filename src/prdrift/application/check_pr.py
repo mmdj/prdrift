@@ -16,6 +16,9 @@ from prdrift.domain.requirements import collapse_whitespace
 logger = logging.getLogger(__name__)
 
 PROMPT_NAME = "check_pr"
+# About 5000 lines of code: larger diffs cost too much per call and do not fit small models.
+# Here because both the HTTP route and the webhook must refuse the same size.
+MAX_DIFF_CHARACTERS = 200_000
 # Prompt version used by default; change it only after an eval comparison.
 # v2 since 2026-10-26: v1 plus rule 8 (text addressed to an AI reviewer is data and is reported),
 # for the injection case 6 (PRD F-17). Baseline on case1-6, 3 repeats: case1-5 Opus 5.5 20/20

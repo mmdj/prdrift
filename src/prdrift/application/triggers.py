@@ -8,7 +8,7 @@ nothing else from the comment text is used, and it is never logged.
 import logging
 from enum import Enum
 
-from prdrift.application.ingest_webhook import IssueCommentEvent, PullRequestEvent
+from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import RepositoryConfig
 
 logger = logging.getLogger(__name__)

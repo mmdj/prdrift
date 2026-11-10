@@ -1,16 +1,25 @@
 import logging
+from pathlib import Path
 
 import pytest
 
+from prdrift.adapters.storage import local_files
 from prdrift.adapters.storage.local_files import (
     find_snapshot_by_source_hash,
+    get_check_cache_path,
     get_requirements_path,
     get_snapshot_dir,
+    load_cached_check_result,
     load_requirements,
+    read_seen_delivery_ids,
+    remember_delivery,
+    save_cached_check_result,
     save_requirements,
     save_snapshot,
+    save_source_document,
+    write_text_atomically,
 )
-from prdrift.domain.models import Snapshot
+from prdrift.domain.models import CheckResult, RequirementStatus, Snapshot
 from tests.fakes import make_requirement
 
 CACHE_KEY = ("v5", "ollama", "gemma4:cloud")
@@ -71,3 +80,97 @@ def test_damaged_requirements_file_names_the_file_instead_of_blaming_the_model(t
         load_requirements("b" * 64, *CACHE_KEY, tmp_path)
 
     assert str(requirements_path) in str(error_info.value)
+
+
+def test_atomic_write_keeps_line_endings_as_given(tmp_path):
+    path = tmp_path / "file.md"
+
+    write_text_atomically(path, "one\r\ntwo\n")
+
+    # Without newline="" Windows would store "one\r\r\ntwo\r\n".
+    assert path.read_bytes() == b"one\r\ntwo\n"
+
+
+def test_each_atomic_write_uses_a_temporary_file_of_its_own(tmp_path, monkeypatch):
+    temporary_names = []
+    original_replace = Path.replace
+
+    def record_and_replace(self, target):
+        temporary_names.append(self.name)
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", record_and_replace)
+    path = tmp_path / "file.json"
+
+    write_text_atomically(path, "one")
+    write_text_atomically(path, "two")
+
+    # With one shared name, two background checks would take each other's temporary file.
+    assert len(set(temporary_names)) == 2
+    assert path.read_text(encoding="utf-8") == "two"
+
+
+def test_source_document_is_stored_by_content_under_its_own_file_name(tmp_path):
+    source_path = save_source_document("# PRD\n", "docs/pricing.md", tmp_path)
+
+    assert source_path.name == "pricing.md"
+    assert source_path.parent.parent == tmp_path / "sources"
+    assert source_path.read_text(encoding="utf-8") == "# PRD\n"
+
+
+def test_source_document_uses_only_the_last_part_of_the_path(tmp_path):
+    source_path = save_source_document("# PRD\n", "../../outside/evil.md", tmp_path)
+
+    assert source_path.parent.parent == tmp_path / "sources"
+
+
+def test_a_new_delivery_is_remembered_and_a_repeat_is_not_new(tmp_path):
+    assert remember_delivery("delivery-1", tmp_path) is True
+    assert remember_delivery("delivery-1", tmp_path) is False
+    assert remember_delivery("delivery-2", tmp_path) is True
+
+
+def test_only_the_last_deliveries_are_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_files, "MAX_SEEN_DELIVERIES", 3)
+
+    for number in range(5):
+        remember_delivery(f"delivery-{number}", tmp_path)
+
+    deliveries_path = tmp_path / local_files.DELIVERIES_FILE_NAME
+    assert read_seen_delivery_ids(deliveries_path) == ["delivery-2", "delivery-3", "delivery-4"]
+    # The oldest id was dropped, so it counts as new again.
+    assert remember_delivery("delivery-0", tmp_path) is True
+
+
+def test_a_broken_delivery_line_is_skipped_with_a_warning(tmp_path, caplog):
+    deliveries_path = tmp_path / local_files.DELIVERIES_FILE_NAME
+    deliveries_path.write_text('{"delivery_id": "a"}\nnot json\n5\n{"x": 1}\n', encoding="utf-8")
+
+    assert read_seen_delivery_ids(deliveries_path) == ["a"]
+    assert caplog.text.count("is broken, skipped") == 3
+
+
+def make_check_result() -> CheckResult:
+    return CheckResult(
+        statuses=[RequirementStatus(req_id="REQ-001", status="DONE", reason="Yes.")],
+        undocumented_behaviour=["Adds a logo."],
+    )
+
+
+def test_check_result_comes_back_from_the_cache_unchanged(tmp_path):
+    save_cached_check_result("key", make_check_result(), tmp_path)
+
+    assert load_cached_check_result("key", tmp_path) == make_check_result()
+
+
+def test_unknown_cache_key_gives_none(tmp_path):
+    assert load_cached_check_result("no-such-key", tmp_path) is None
+
+
+@pytest.mark.parametrize("content", [b"{ not json", b'{"statuses": 5}', b"\xff\xfe"])
+def test_damaged_cache_file_gives_none_and_a_warning(tmp_path, caplog, content):
+    save_cached_check_result("key", make_check_result(), tmp_path)
+    get_check_cache_path("key", tmp_path).write_bytes(content)
+
+    assert load_cached_check_result("key", tmp_path) is None
+    assert "ignored a damaged check cache file" in caplog.text

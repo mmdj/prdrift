@@ -1,10 +1,6 @@
-import dataclasses
-
-import pytest
-
 from prdrift import config
 from prdrift.adapters.vcs.github import GitHubClient
-from prdrift.entrypoints.api.dependencies import get_github_client, get_settings
+from prdrift.entrypoints.api.dependencies import get_github_client_factory, get_settings
 
 
 def test_settings_are_read_from_config_once_and_reused(monkeypatch):
@@ -29,21 +25,11 @@ def test_settings_do_not_show_the_secret_or_the_token(monkeypatch):
     assert "token-456" not in settings_text
 
 
-def test_github_client_is_closed_after_the_request():
-    settings = dataclasses.replace(get_settings(), github_token="test-token")
-    # FastAPI drives this generator: next() runs the code up to yield, close() runs the rest.
-    client_generator = get_github_client(settings)
+def test_github_client_factory_builds_a_client_that_a_with_block_closes():
+    make_github_client = get_github_client_factory()
 
-    github_client = next(client_generator)
-    assert isinstance(github_client, GitHubClient)
-    assert not github_client.http_client.is_closed
+    with make_github_client("test-token") as github_client:
+        assert isinstance(github_client, GitHubClient)
+        assert not github_client.http_client.is_closed
 
-    client_generator.close()
     assert github_client.http_client.is_closed
-
-
-def test_github_client_without_a_token_fails_fast():
-    settings = dataclasses.replace(get_settings(), github_token=None)
-
-    with pytest.raises(ValueError, match="PRDRIFT_GITHUB_TOKEN"):
-        next(get_github_client(settings))

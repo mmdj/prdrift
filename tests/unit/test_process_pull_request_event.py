@@ -1,0 +1,598 @@
+"""The whole path from a GitHub event to the PR comment, with fakes only."""
+
+import json
+import logging
+
+import pytest
+
+from prdrift.adapters.storage.local_files import get_check_cache_path
+from prdrift.application.accounting import read_ledger
+from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
+from prdrift.application.diff_source import CodeHostTemporaryError, DiffTooLargeError
+from prdrift.application.ingest_webhook import make_check_cache_key, process_pull_request_event
+from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
+from prdrift.domain.cost import compute_cost_usd
+from prdrift.domain.models import CodeChange
+from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
+from tests.fakes import FakeGitHubClient, FakeLLMClient
+
+REPOSITORY = "octo-org/shop"
+NUMBER = 7
+BASE_SHA = "b" * 40
+HEAD_SHA = "a" * 40
+RUN_ID = "run-123"
+CONFIG_PATH = ".prdrift.yml"
+PRD_PATH = "docs/pricing.md"
+SECOND_PRD_PATH = "docs/checkout.md"
+PRD_TEXT = "# Pricing\n\nOrders of 100 or more get 10% off.\n\nThe discount is capped at 50.\n"
+SECOND_PRD_TEXT = "# Checkout\n\nCheckout shows the discount.\n"
+CONFIG_TEXT = f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+DIFF = (
+    "diff --git a/src/pricing.py b/src/pricing.py\n"
+    "--- a/src/pricing.py\n"
+    "+++ b/src/pricing.py\n"
+    "@@ -1 +1,2 @@\n"
+    " def price(total):\n"
+    "+    return total * 0.9\n"
+)
+EXTRACTION_ANSWER = {
+    "requirements": [
+        {
+            "text": "Orders of 100 or more get 10% off.",
+            "quote": "Orders of 100 or more get 10% off.",
+            "category": "functional",
+        },
+        {
+            "text": "The discount is capped at 50.",
+            "quote": "The discount is capped at 50.",
+            "category": "limit",
+        },
+    ]
+}
+CHECK_ANSWER = {
+    "statuses": [
+        {
+            "req_id": "REQ-001",
+            "status": "DONE",
+            "reason": "The discount is applied.",
+            "diff_quote": "return total * 0.9",
+        },
+        {"req_id": "REQ-002", "status": "MISSING", "reason": "No cap in the changed code."},
+    ],
+    "undocumented_behaviour": [],
+}
+# FakeLLMClient has one answer for every call. Each step reads only its own fields from this one
+# (pydantic ignores the others), so one fake serves both the extraction and the check.
+FULL_ANSWER = json.dumps(EXTRACTION_ANSWER | CHECK_ANSWER)
+
+
+def make_pull_request_event(draft=False):
+    return PullRequestEvent.model_validate(
+        {
+            "action": "synchronize",
+            "repository": {"full_name": REPOSITORY},
+            "pull_request": {
+                "number": NUMBER,
+                "draft": draft,
+                "head": {"sha": HEAD_SHA},
+                "base": {"ref": "main", "sha": BASE_SHA},
+            },
+        }
+    )
+
+
+def make_comment_event(author_association="MEMBER"):
+    return IssueCommentEvent.model_validate(
+        {
+            "action": "created",
+            "repository": {"full_name": REPOSITORY},
+            "issue": {"number": NUMBER, "pull_request": {"url": "https://x"}},
+            "comment": {"body": "/drift check", "author_association": author_association},
+        }
+    )
+
+
+def make_code_change(diff=DIFF, changed_files=("src/pricing.py",)):
+    return CodeChange(
+        base_ref="main",
+        head_ref="feature",
+        merge_base_sha=BASE_SHA,
+        head_sha=HEAD_SHA,
+        changed_files=changed_files,
+        diff=diff,
+    )
+
+
+def make_github(config_text=CONFIG_TEXT, **fields):
+    files = {(PRD_PATH, BASE_SHA): PRD_TEXT, (SECOND_PRD_PATH, BASE_SHA): SECOND_PRD_TEXT}
+    if config_text is not None:
+        files[(CONFIG_PATH, BASE_SHA)] = config_text
+    fields.setdefault("code_change", make_code_change())
+    return FakeGitHubClient(files=files, **fields)
+
+
+def run_event(github, llm_client, data_dir, event=None, run_id=RUN_ID, **options):
+    if event is None:
+        event = make_pull_request_event()
+    process_pull_request_event(
+        event,
+        github,
+        github,
+        github.get_file_text,
+        llm_client,
+        data_dir,
+        run_id=run_id,
+        **options,
+    )
+
+
+@pytest.fixture
+def llm_client():
+    return FakeLLMClient(FULL_ANSWER)
+
+
+def test_full_path_publishes_one_comment(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    assert len(github.published) == 1
+    repository, number, body = github.published[0]
+    assert (repository, number) == (REPOSITORY, NUMBER)
+    assert body.startswith(PULL_REQUEST_COMMENT_MARKER)
+    assert "#### PRD: docs/pricing.md" in body
+    assert "| REQ-001 | DONE | The discount is applied. | return total \\* 0.9 |" in body
+    assert f"run `{RUN_ID}`" in body
+    assert "ollama/fake-model" in body
+    # One extraction and one check.
+    assert llm_client.call_count == 2
+
+
+def test_missing_requirement_leaves_the_table_for_its_open_section(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "| REQ-002 |" not in body
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "forgotten or planned for a later PR" in body
+
+
+def test_settings_and_prd_are_read_at_the_base_commit(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.file_requests == [
+        (REPOSITORY, CONFIG_PATH, BASE_SHA),
+        (REPOSITORY, PRD_PATH, BASE_SHA),
+    ]
+
+
+def test_linked_prd_is_stored_under_sources(tmp_path, llm_client):
+    run_event(make_github(), llm_client, tmp_path)
+
+    stored_files = list((tmp_path / "sources").rglob("pricing.md"))
+    assert len(stored_files) == 1
+    assert stored_files[0].read_bytes().decode("utf-8") == PRD_TEXT
+
+
+def test_every_call_of_the_run_shares_its_run_id_in_the_ledger(tmp_path, llm_client):
+    run_event(make_github(), llm_client, tmp_path)
+
+    entries = read_ledger(tmp_path / "ledger.jsonl")
+    assert [entry.prompt_name for entry in entries] == ["extract_requirements", "check_pr"]
+    assert {entry.run_id for entry in entries} == {RUN_ID}
+
+
+def test_same_diff_in_a_new_event_is_a_cache_hit_with_no_llm_call(tmp_path, llm_client):
+    github = make_github()
+    run_event(github, llm_client, tmp_path)
+    calls_after_first_run = llm_client.call_count
+
+    run_event(github, llm_client, tmp_path)
+
+    assert llm_client.call_count == calls_after_first_run
+    # A hit still publishes: the comment is updated in place.
+    assert len(github.published) == 2
+    assert "| REQ-001 | DONE |" in github.published[1][2]
+
+
+def test_a_run_with_no_llm_call_costs_zero_not_unknown(tmp_path, llm_client):
+    github = make_github()
+    run_event(github, llm_client, tmp_path)
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "cost $0.0000" in github.published[1][2]
+
+
+def test_new_prompt_version_is_a_cache_miss(tmp_path, llm_client):
+    github = make_github()
+    run_event(github, llm_client, tmp_path, check_prompt_version="v1")
+    calls_after_first_run = llm_client.call_count
+
+    run_event(github, llm_client, tmp_path, check_prompt_version="v2")
+
+    # The requirements are reused; only the check is made again.
+    assert llm_client.call_count == calls_after_first_run + 1
+
+
+def test_new_diff_is_a_cache_miss(tmp_path, llm_client):
+    run_event(make_github(), llm_client, tmp_path)
+    calls_after_first_run = llm_client.call_count
+
+    run_event(
+        make_github(code_change=make_code_change(diff=DIFF + "+# one more line\n")),
+        llm_client,
+        tmp_path,
+    )
+
+    assert llm_client.call_count == calls_after_first_run + 1
+
+
+@pytest.mark.parametrize(
+    "changed_part",
+    ["tenant", "content", "diff", "extraction prompt", "check prompt", "provider", "model"],
+)
+def test_every_part_of_the_cache_key_changes_the_key(changed_part, monkeypatch):
+    parts = {
+        "content_hash": "c" * 64,
+        "diff": DIFF,
+        "extraction_prompt_version": "v5",
+        "check_prompt_version": "v2",
+        "provider": "groq",
+        "model": "llama",
+    }
+    first_key = make_check_cache_key(**parts)
+    if changed_part == "tenant":
+        monkeypatch.setattr("prdrift.application.ingest_webhook.LOCAL_TENANT_ID", "another-company")
+    else:
+        field_name = {
+            "content": "content_hash",
+            "diff": "diff",
+            "extraction prompt": "extraction_prompt_version",
+            "check prompt": "check_prompt_version",
+            "provider": "provider",
+            "model": "model",
+        }[changed_part]
+        parts[field_name] = "changed"
+
+    assert make_check_cache_key(**parts) != first_key
+
+
+def test_new_extraction_prompt_version_is_a_cache_miss(tmp_path, llm_client, monkeypatch):
+    github = make_github()
+    run_event(github, llm_client, tmp_path)
+    calls_after_first_run = llm_client.call_count
+
+    monkeypatch.setattr("prdrift.application.ingest_webhook.EXTRACTION_PROMPT_VERSION", "v4")
+    run_event(github, llm_client, tmp_path)
+
+    # A new extraction, and a new check against its requirements.
+    assert llm_client.call_count == calls_after_first_run + 2
+    assert len(list((tmp_path / "check_cache").glob("*.json"))) == 2
+
+
+def test_damaged_cache_file_is_logged_and_the_check_runs_again(tmp_path, llm_client, caplog):
+    github = make_github()
+    run_event(github, llm_client, tmp_path)
+    calls_after_first_run = llm_client.call_count
+    for cache_file in (tmp_path / "check_cache").glob("*.json"):
+        cache_file.write_text("{ not json", encoding="utf-8")
+
+    run_event(github, llm_client, tmp_path)
+
+    assert llm_client.call_count == calls_after_first_run + 1
+    assert len(github.published) == 2
+    assert "ignored a damaged check cache file" in caplog.text
+
+
+def test_failed_cache_write_still_publishes_the_paid_result(tmp_path, llm_client, monkeypatch):
+    def fail_to_save(*arguments):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("prdrift.application.ingest_webhook.save_cached_check_result", fail_to_save)
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    assert len(github.published) == 1
+
+
+def test_no_linked_document_publishes_nothing(tmp_path, llm_client):
+    github = make_github(code_change=make_code_change(changed_files=("README.md",)))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert llm_client.call_count == 0
+
+
+def test_repository_without_a_config_publishes_nothing_and_reads_no_diff(tmp_path, llm_client):
+    github = make_github(config_text=None)
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert github.change_requests == []
+    assert llm_client.call_count == 0
+
+
+def test_draft_does_nothing_at_all(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path, event=make_pull_request_event(draft=True))
+
+    assert github.published == []
+    assert github.file_requests == []
+    assert github.change_requests == []
+    assert llm_client.call_count == 0
+
+
+def test_draft_with_a_broken_config_stays_silent(tmp_path, llm_client):
+    github = make_github(config_text="documents: [")
+
+    run_event(github, llm_client, tmp_path, event=make_pull_request_event(draft=True))
+
+    assert github.published == []
+
+
+def test_trigger_switched_off_in_the_config_publishes_nothing(tmp_path, llm_client):
+    github = make_github(config_text=CONFIG_TEXT + "triggers:\n  on_pull_request: false\n")
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert llm_client.call_count == 0
+
+
+def test_comment_command_reads_the_base_commit_from_the_pull_request(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path, event=make_comment_event())
+
+    assert (REPOSITORY, CONFIG_PATH, BASE_SHA) in github.file_requests
+    # One read of the PR, even though the comment needs it before the config.
+    assert github.change_requests == [(REPOSITORY, NUMBER)]
+    assert len(github.published) == 1
+
+
+def test_comment_command_from_a_stranger_does_nothing(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path, event=make_comment_event("NONE"))
+
+    assert github.published == []
+    assert github.change_requests == []
+    assert llm_client.call_count == 0
+
+
+def test_several_linked_prds_give_one_comment_with_a_section_each(tmp_path, llm_client):
+    config_text = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        f"  - prd: {SECOND_PRD_PATH}\n    paths: ['src/**']\n"
+    )
+    github = make_github(config_text=config_text)
+
+    run_event(github, llm_client, tmp_path)
+
+    assert len(github.published) == 1
+    body = github.published[0][2]
+    assert "#### PRD: docs/pricing.md" in body
+    assert "#### PRD: docs/checkout.md" in body
+
+
+def test_failure_on_the_second_prd_publishes_nothing_at_all(tmp_path, llm_client, caplog):
+    config_text = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        f"  - prd: {SECOND_PRD_PATH}\n    paths: ['src/**']\n"
+    )
+    github = make_github(config_text=config_text)
+    # A sensible answer for the first PRD only: the second check gets a broken one.
+    answers = iter([FULL_ANSWER, FULL_ANSWER, FULL_ANSWER, "not json"])
+    original_ask = llm_client.ask_for_json
+
+    def ask_with_changing_answers(prompt, json_schema):
+        llm_client.answer_text = next(answers)
+        return original_ask(prompt, json_schema)
+
+    llm_client.ask_for_json = ask_with_changing_answers
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert "failed, nothing published" in caplog.text
+
+
+def test_error_in_check_pr_publishes_nothing_and_logs_an_error(tmp_path, caplog):
+    # A valid extraction and an invalid check: the error comes from check_pr, not from ingest.
+    llm_client = FakeLLMClient(json.dumps(EXTRACTION_ANSWER))
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert llm_client.call_count == 2
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert RUN_ID in errors[0].getMessage()
+    assert f"{REPOSITORY}#{NUMBER}" in errors[0].getMessage()
+    assert errors[0].exc_info is not None
+
+
+def test_failed_check_is_not_cached(tmp_path):
+    github = make_github()
+
+    run_event(github, FakeLLMClient(json.dumps(EXTRACTION_ANSWER)), tmp_path)
+
+    assert list((tmp_path / "check_cache").glob("*.json")) == []
+
+
+def test_code_host_error_publishes_nothing_and_does_not_raise(tmp_path, llm_client, caplog):
+    github = make_github(change_error=CodeHostTemporaryError("GitHub failed; try again later"))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert "failed, nothing published" in caplog.text
+
+
+def test_publish_error_is_logged_and_does_not_raise(tmp_path, llm_client, caplog):
+    github = make_github(publish_error=CodeHostTemporaryError("GitHub failed; try again later"))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "failed, nothing published" in caplog.text
+
+
+def test_broken_config_gives_a_comment_with_the_problem_and_no_llm_call(tmp_path, llm_client):
+    github = make_github(config_text="documents:\n  - prd: docs/a.md\n    surprise: 1\n")
+
+    run_event(github, llm_client, tmp_path)
+
+    assert len(github.published) == 1
+    body = github.published[0][2]
+    assert body.startswith(PULL_REQUEST_COMMENT_MARKER)
+    assert "check not run" in body
+    assert ".prdrift.yml is not a valid PRDrift config" in body
+    assert "surprise" in body
+    assert github.change_requests == []
+    assert llm_client.call_count == 0
+
+
+def test_text_of_a_broken_config_cannot_mention_people(tmp_path, llm_client):
+    github = make_github(config_text="documents:\n  - prd: '@alice/../x'\n    paths: ['a']\n")
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "@alice" not in github.published[0][2]
+
+
+def test_linked_prd_missing_at_the_base_commit_gives_a_comment(tmp_path, llm_client):
+    config_text = "documents:\n  - prd: docs/new.md\n    paths: ['src/**']\n"
+    github = make_github(config_text=config_text)
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "docs/new.md" in body
+    assert "not found in the base commit" in body
+    assert llm_client.call_count == 0
+
+
+def test_linked_prd_that_is_not_markdown_gives_a_comment(tmp_path, llm_client):
+    config_text = "documents:\n  - prd: docs/spec.docx\n    paths: ['src/**']\n"
+    github = make_github(config_text=config_text)
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "only Markdown PRDs" in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+def test_diff_too_large_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
+    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: the PR is skipped"))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "the PR is skipped" in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+def test_diff_over_the_limit_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
+    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF) + 1)
+    github = make_github(code_change=make_code_change(diff=long_diff))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert len(github.published) == 1
+    body = github.published[0][2]
+    assert "check not run" in body
+    assert f"more than the limit of {MAX_DIFF_CHARACTERS}" in body
+    assert llm_client.call_count == 0
+
+
+def test_diff_of_exactly_the_limit_is_checked(tmp_path, llm_client):
+    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF))
+    github = make_github(code_change=make_code_change(diff=long_diff))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "| REQ-001 | DONE |" in github.published[0][2]
+
+
+def test_long_diff_that_no_prd_covers_publishes_nothing(tmp_path, llm_client):
+    long_diff = "+" * (MAX_DIFF_CHARACTERS + 1)
+    github = make_github(code_change=make_code_change(diff=long_diff, changed_files=("README.md",)))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+
+
+def test_new_check_on_reused_requirements_reports_its_own_cost(tmp_path):
+    llm_client = FakeLLMClient(
+        FULL_ANSWER,
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1000,
+        output_tokens=100,
+    )
+    run_event(make_github(), llm_client, tmp_path, run_id="first-run")
+    second_github = make_github(code_change=make_code_change(diff=DIFF + "+# one more line\n"))
+
+    run_event(second_github, llm_client, tmp_path, run_id="second-run")
+
+    expected_cost = compute_cost_usd("anthropic", "claude-opus-5-5", 1000, 100)
+    assert f"cost ${expected_cost:.4f}" in second_github.published[0][2]
+
+
+def test_prd_without_requirements_pays_for_no_check(tmp_path):
+    llm_client = FakeLLMClient(json.dumps({"requirements": [], **CHECK_ANSWER}))
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    # The extraction only.
+    assert llm_client.call_count == 1
+    assert "No requirements were checked." in github.published[0][2]
+    assert list((tmp_path / "check_cache").glob("*.json")) == []
+
+
+def test_prd_without_requirements_costs_nothing_the_second_time(tmp_path):
+    llm_client = FakeLLMClient(json.dumps({"requirements": [], **CHECK_ANSWER}))
+    github = make_github()
+    run_event(github, llm_client, tmp_path)
+
+    run_event(github, llm_client, tmp_path)
+
+    assert llm_client.call_count == 1
+    assert "cost $0.0000" in github.published[1][2]
+
+
+@pytest.mark.parametrize("empty_text", ["", "  \n\t\n"], ids=["no bytes", "only whitespace"])
+def test_empty_prd_file_gives_a_comment_and_no_llm_call(tmp_path, llm_client, empty_text):
+    github = make_github()
+    github.files[(PRD_PATH, BASE_SHA)] = empty_text
+
+    run_event(github, llm_client, tmp_path)
+
+    assert "docs/pricing.md: the file is empty" in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+def test_comment_names_the_commit_it_checked(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    assert f"commit `{HEAD_SHA[:7]}`" in github.published[0][2]
+
+
+def test_cache_file_lives_under_check_cache(tmp_path, llm_client):
+    run_event(make_github(), llm_client, tmp_path)
+
+    expected_path = get_check_cache_path("x", tmp_path).parent
+    assert len(list(expected_path.glob("*.json"))) == 1

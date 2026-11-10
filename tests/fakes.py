@@ -1,9 +1,9 @@
 """Test doubles shared by several test files."""
 
-from typing import Any
+from typing import Any, Self
 
 from prdrift.application.llm_client import LLMAnswer
-from prdrift.domain.models import Requirement
+from prdrift.domain.models import CodeChange, Requirement
 from prdrift.domain.requirements import make_quote_key
 
 
@@ -65,3 +65,53 @@ class FakeLLMClient:
             duration_ms=0,
             stop_reason="stop",
         )
+
+
+class FakeGitHubClient:
+    """Stands in for GitHubClient: DiffSource, Publisher and the file reader in one object.
+
+    files maps (path, commit) to the text, so a file read from the wrong commit is not found.
+    Pass change_error to make get_pull_request_change() raise, and publish_error for the comment.
+    """
+
+    def __init__(
+        self,
+        code_change: CodeChange | None = None,
+        files: dict[tuple[str, str], str] | None = None,
+        change_error: Exception | None = None,
+        publish_error: Exception | None = None,
+    ) -> None:
+        self.code_change = code_change
+        self.files = files or {}
+        self.change_error = change_error
+        self.publish_error = publish_error
+        self.change_requests: list[tuple[str, int]] = []
+        self.file_requests: list[tuple[str, str, str]] = []
+        self.published: list[tuple[str, int, str]] = []
+        self.is_closed = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exception_info: object) -> None:
+        self.is_closed = True
+
+    def get_pull_request_change(self, repository: str, number: int) -> CodeChange:
+        """Record the request and return the fixed change, or raise the given error."""
+        self.change_requests.append((repository, number))
+        if self.change_error is not None:
+            raise self.change_error
+        assert self.code_change is not None, "this test did not expect a change to be read"
+        return self.code_change
+
+    def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
+        """Record the request and return the file's text at that commit, or None."""
+        self.file_requests.append((repository, path, ref))
+        return self.files.get((path, ref))
+
+    def publish_pull_request_comment(self, repository: str, number: int, body: str) -> str:
+        """Record the comment, or raise the given error."""
+        if self.publish_error is not None:
+            raise self.publish_error
+        self.published.append((repository, number, body))
+        return "https://github.example/comment/1"

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers
 from prdrift.application.accounting import LEDGER_FILE_NAME, new_run_id, sum_run_entries
-from prdrift.application.check_pr import check_pr
+from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, check_pr
 from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
 from prdrift.domain.models import (
     REQ_ID_PATTERN,
@@ -29,8 +29,6 @@ from prdrift.entrypoints.api.dependencies import (
 
 logger = logging.getLogger(__name__)
 
-# About 5000 lines of code: larger diffs cost too much per call and do not fit small models.
-MAX_DIFF_CHARACTERS = 200_000
 # Limits on the requirements: everything below goes into a paid prompt, so without them one
 # request could make the server pay for a prompt of any size. The largest real PRD so far
 # (2026-10-28, data/) has 79 requirements, text up to 267 characters, quote up to 331, ambiguity

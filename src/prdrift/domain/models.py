@@ -77,6 +77,14 @@ class CheckResult(BaseModel):
     undocumented_behaviour: list[str]
 
 
+class DocumentCheckResult(BaseModel):
+    """The check of a PR against one source PRD: one section of the PR comment."""
+
+    # Path of the PRD in the repository, from .prdrift.yml.
+    document_name: str
+    check_result: CheckResult
+
+
 class CodeChange(BaseModel):
     """What a branch changed since it left the base branch: the "Files changed" view of a PR."""
 

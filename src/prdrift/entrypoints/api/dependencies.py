@@ -4,7 +4,7 @@ Endpoints ask for these with Depends(...) and never read `config` themselves, so
 any of them through app.dependency_overrides, without patching module names.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +19,8 @@ from prdrift.application.llm_client import LLMClient
 
 # The shape of make_llm_client(): a provider name and an optional model give a ready client.
 LLMClientFactory = Callable[[str, str | None], LLMClient]
+# Builds a GitHub client from a token.
+GitHubClientFactory = Callable[[str], GitHubClient]
 
 
 @dataclass(frozen=True)
@@ -55,17 +57,9 @@ def get_llm_client_factory() -> LLMClientFactory:
     return make_llm_client
 
 
-def get_github_client(
-    settings: Annotated[ApiSettings, Depends(get_settings)],
-) -> Iterator[GitHubClient]:
-    """Give one GitHub client to a request and close its connections when the request ends."""
-    # No endpoint asks for this client yet: the webhook will, once it starts a check.
-    # That endpoint decides how a missing token is answered (503, like a missing secret).
-    if settings.github_token is None:
-        raise ValueError("a GitHub token is needed: set PRDRIFT_GITHUB_TOKEN")
-    github_client = GitHubClient(token=settings.github_token)
-    try:
-        yield github_client
-    finally:
-        # finally: the connections are closed even when the endpoint fails.
-        github_client.close()
+def get_github_client_factory() -> GitHubClientFactory:
+    """Return the function that builds a GitHub client from a token."""
+    # A factory and not a ready client from a "yield" dependency: the background check opens and
+    # closes its own client. When the code after "yield" runs has changed between FastAPI versions
+    # (0.106-0.117 ran it before the response, so a background task found the client closed).
+    return GitHubClient

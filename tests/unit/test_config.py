@@ -1,5 +1,6 @@
-import importlib
+import runpy
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -8,16 +9,20 @@ from prdrift import config
 EXAMPLE_CONFIG_PATH = Path(__file__).parents[2] / "cases" / "prdrift.yml"
 
 
+def run_config_module() -> dict[str, Any]:
+    """Run config.py again with the current environment and return its names and values.
+
+    importlib.reload() would replace the classes in the real module, and an `except` in code that
+    imported the old class would stop matching in every later test.
+    """
+    return runpy.run_path(config.__file__)
+
+
 def test_wrong_provider_in_the_environment_does_not_break_import(monkeypatch):
     # A typo left in the shell must not stop programs that never use the value.
     monkeypatch.setenv("PRDRIFT_LLM_PROVIDER", "grok")
-    try:
-        reloaded_config = importlib.reload(config)
-        assert reloaded_config.LLM_PROVIDER == "grok"
-    finally:
-        # undo() brings back the shell's own value (or its absence), then config reads it again.
-        monkeypatch.undo()
-        importlib.reload(config)
+
+    assert run_config_module()["LLM_PROVIDER"] == "grok"
 
 
 def test_timeout_defaults_to_300_seconds(monkeypatch):
@@ -42,40 +47,27 @@ def test_bad_timeout_raises_naming_the_variable(monkeypatch, bad_value):
 
 def test_bad_timeout_in_the_environment_does_not_break_import(monkeypatch):
     monkeypatch.setenv("PRDRIFT_LLM_TIMEOUT_SECONDS", "soon")
-    try:
-        reloaded_config = importlib.reload(config)
-        assert reloaded_config.LLM_TIMEOUT_SECONDS_TEXT == "soon"
-    finally:
-        monkeypatch.undo()
-        importlib.reload(config)
+
+    assert run_config_module()["LLM_TIMEOUT_SECONDS_TEXT"] == "soon"
 
 
 def test_empty_webhook_secret_counts_as_not_set(monkeypatch):
     # .env.example has "PRDRIFT_GITHUB_WEBHOOK_SECRET=": an empty key would let anyone sign.
     monkeypatch.setenv("PRDRIFT_GITHUB_WEBHOOK_SECRET", "")
-    try:
-        reloaded_config = importlib.reload(config)
-        assert reloaded_config.GITHUB_WEBHOOK_SECRET is None
-    finally:
-        monkeypatch.undo()
-        importlib.reload(config)
+
+    assert run_config_module()["GITHUB_WEBHOOK_SECRET"] is None
 
 
 def test_github_token_is_read_and_an_empty_one_counts_as_not_set(monkeypatch):
     # .env.example has "PRDRIFT_GITHUB_TOKEN=": an empty value must not reach an Authorization header.
-    try:
-        monkeypatch.setenv("PRDRIFT_GITHUB_TOKEN", "")
-        assert importlib.reload(config).GITHUB_TOKEN is None
-        monkeypatch.setenv("PRDRIFT_GITHUB_TOKEN", "github_pat_example")
-        assert importlib.reload(config).GITHUB_TOKEN == "github_pat_example"
-    finally:
-        monkeypatch.undo()
-        importlib.reload(config)
+    monkeypatch.setenv("PRDRIFT_GITHUB_TOKEN", "")
+    assert run_config_module()["GITHUB_TOKEN"] is None
+
+    monkeypatch.setenv("PRDRIFT_GITHUB_TOKEN", "github_pat_example")
+    assert run_config_module()["GITHUB_TOKEN"] == "github_pat_example"
 
 
 # --- .prdrift.yml ---
-# config is used as "config.X" in every test below: the tests above reload the module, which
-# makes new classes, and an old class kept from "from ... import" would no longer match.
 
 
 def write_config(tmp_path, text):
