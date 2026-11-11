@@ -1,0 +1,439 @@
+# Database schema draft — M2 (week 7)
+
+**Status:** draft on paper, 2026-11-11. No SQL, no code yet. Week 7 turns it into Alembic
+migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
+rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
+F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
+(registered documents).
+
+Scope: only what M2 needs to replace the files in `data/` and to add `/drift approve`. Every other
+table of §7 waits (see "What waits").
+
+---
+
+## 1. Rules that hold for every table
+
+- **`tenant_id` in every table**, `NOT NULL`, first column of every index the code queries by
+  (AP-6, NFR-8). Every query of the storage adapter takes `tenant_id` as a required argument.
+- **Composite foreign keys with the tenant.** A child points to its parent by `(tenant_id, id)`, not
+  by `id` alone. Each parent has `UNIQUE (tenant_id, id)` for that. Then a row of tenant A can never
+  point to a row of tenant B, even if code passes a wrong id: the database refuses it
+  (isolation by construction, AP-6).
+- **Types.** Internal ids: `bigint GENERATED ALWAYS AS IDENTITY`. Hashes: `text` with
+  `CHECK (value ~ '^[0-9a-f]{64}$')`. Git shas: `text` with a check for 40 or 64 hex characters
+  (SHA-1 or SHA-256 repositories). Times: `timestamptz`, UTC. Money: `numeric(12, 6)` (a float
+  loses cents when summed). Closed lists (statuses, categories, kinds): `text` + `CHECK (... IN
+  (...))`, not a Postgres `ENUM`, because adding a value to an `ENUM` is a harder migration.
+- **INSERT only** means: the adapter has no `UPDATE` or `DELETE` for that table. **Write-once**
+  means: one `UPDATE` from `NULL` to a value, guarded by `WHERE column IS NULL`.
+- **No raw diff anywhere** (NFR-7, ADR-0003 §7.4). Stored: diff hash, diff size, verbatim evidence
+  quotes of a few lines.
+
+---
+
+## 2. Tables
+
+### 2.1 `tenants` — mutable
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | `text` PK | Short slug, never changes. The first row is `local`, the value the ledger and cache key already use (`LOCAL_TENANT_ID`) |
+| `display_name` | `text NOT NULL` | |
+| `created_at` | `timestamptz NOT NULL DEFAULT now()` | |
+
+Indexes: PK only. Queries: none beyond the FKs.
+
+### 2.2 `repositories` — mutable
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` FK → `tenants` | |
+| `host` | `text NOT NULL` CHECK `IN ('github')` | Second host: PRD OQ-10 |
+| `external_id` | `bigint NOT NULL` | GitHub `repository.id` from the payload: stays the same after a rename |
+| `full_name` | `text NOT NULL` | `owner/name`; updated when GitHub reports a rename |
+| `created_at` | `timestamptz NOT NULL` | |
+
+- `UNIQUE (tenant_id, id)` — target of composite FKs.
+- `UNIQUE (host, external_id)` — query: *webhook delivery → which repository and tenant* (one
+  repository belongs to one tenant).
+
+### 2.3 `source_documents` — mutable
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | ARCHITECTURE §10 week 7 calls it `document_id` |
+| `tenant_id` | `text NOT NULL` | |
+| `name` | `text NOT NULL` | Registered name (ADR-0017). For a `prd:` file: the repository path |
+| `kind` | `text NOT NULL` CHECK `IN ('docx', 'markdown')` | |
+| `repository_id` | `bigint NULL`, FK `(tenant_id, repository_id)` → `repositories` | Set only for a `prd:` file in a repository |
+| `next_requirement_number` | `integer NOT NULL DEFAULT 1` | Counter for `REQ-NNN` (ADR-0014: never reused, `max + 1` across all versions). Read and raised in the same transaction with `SELECT ... FOR UPDATE` |
+| `created_at` | `timestamptz NOT NULL` | |
+
+- `UNIQUE (tenant_id, id)`.
+- `UNIQUE (tenant_id, name) WHERE repository_id IS NULL` — query: *PR check loads the approved list
+  by name inside the tenant* (ADR-0017), and `prdrift ingest --name`.
+- `UNIQUE (tenant_id, repository_id, name) WHERE repository_id IS NOT NULL` — query: *a `prd:` entry of
+  `.prdrift.yml` → its document* (the sandbox flow of today).
+
+### 2.4 `snapshots` — INSERT only
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` | |
+| `source_document_id` | `bigint NOT NULL`, FK `(tenant_id, source_document_id)` | |
+| `version_number` | `integer NOT NULL` | 1, 2, 3 … per document, in ingest order |
+| `source_kind` | `text NOT NULL` | Copy of the kind at that moment |
+| `source_name` | `text NOT NULL` | File name, for people |
+| `source_hash` | `text NOT NULL` (sha256) | Hash of the original bytes: "convert again?" (F-02) |
+| `content_hash` | `text NOT NULL` (sha256) | Hash of the Markdown: "extract again?" (F-02) |
+| `source_revision` | `text NULL` | Revision id from Google Docs etc. (M6); `NULL` for files |
+| `markdown` | `text NOT NULL` | The snapshot itself |
+| `anchors` | `jsonb NOT NULL` | List of `Anchor` (`domain/models.py`) |
+| `comments` | `jsonb NOT NULL` | List of `DocComment`; see difference D-2 |
+| `created_at` | `timestamptz NOT NULL` | |
+
+- `UNIQUE (tenant_id, id)`.
+- `UNIQUE (tenant_id, source_document_id, version_number)` — query: *latest snapshot of a document*
+  (`ORDER BY version_number DESC LIMIT 1`).
+- `INDEX (tenant_id, source_hash)` — query: *same file bytes again → reuse the snapshot*
+  (`find_snapshot_by_source_hash()`, now a scan of every `snapshot.json`).
+
+### 2.5 `requirement_sets` — INSERT only, approval columns write-once
+
+One extraction result: one snapshot × one extraction prompt version × provider × model (the cache
+key of `load_requirements()` today).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` | |
+| `snapshot_id` | `bigint NOT NULL`, FK `(tenant_id, snapshot_id)` | |
+| `source_document_id` | `bigint NOT NULL`, FK | Copy from the snapshot, so "approved set of a document" needs no join |
+| `extraction_prompt_version` | `text NOT NULL` | |
+| `provider`, `model` | `text NOT NULL` | |
+| `extraction_run_id` | `uuid NULL` | Ledger `run_id` of the extraction call, for its cost |
+| `created_at` | `timestamptz NOT NULL` | |
+| `approved_by` | `text NULL` | GitHub login or CLI user (F-04). Write-once |
+| `approved_at` | `timestamptz NULL` | Write-once |
+| `approval_source` | `text NULL` CHECK `IN ('pr_command', 'cli')` | `/drift approve` or `prdrift approve` |
+
+- `UNIQUE (tenant_id, id)`.
+- `UNIQUE (tenant_id, snapshot_id, extraction_prompt_version, provider, model)` — query: *requirements
+  already extracted for this key → 0 LLM calls* (`load_requirements()`).
+- `INDEX (tenant_id, source_document_id, approved_at DESC) WHERE approved_at IS NOT NULL` — query:
+  *the last approved set of a document*: what every PR check reads (F-04, ADR-0017).
+
+### 2.6 `requirements` — INSERT only
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` | |
+| `requirement_set_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_set_id)` | |
+| `req_id` | `text NOT NULL` CHECK `~ '^REQ-\d{3,}$'` | Display id, carried over by `quote_key` (ADR-0014) |
+| `quote_key` | `text NOT NULL` (sha256) | Identity across versions |
+| `position` | `integer NOT NULL` | Order in the document (display order is not the number) |
+| `text`, `quote` | `text NOT NULL` | |
+| `anchor_id` | `text NULL` | |
+| `category` | `text NOT NULL` CHECK `IN ('functional','limit','ui','data','security','other')` | |
+| `critical`, `ambiguous` | `boolean NOT NULL` | |
+| `ambiguity_reason` | `text NULL` | |
+| `phase` | `integer NOT NULL DEFAULT 1` CHECK `>= 1` | |
+
+- `UNIQUE (tenant_id, id)`.
+- `UNIQUE (requirement_set_id, req_id)` — one id once per set; query: *all requirements of a set in
+  document order* uses it together with `position`.
+- `INDEX (tenant_id, requirement_set_id, position)` — query: *load a set for a check or the CLI*.
+- No unique on `quote_key` inside a set: one sentence can hold two atomic requirements.
+- Carry-over of ids reads the whole previous approved set (tens of rows), so it needs no extra index.
+
+### 2.7 `analysis_runs` — INSERT only
+
+One row per run, written **once, when the run ends** (published, problem comment, or failed). The
+start is in the log, not in the table, so the row never needs an `UPDATE`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `run_id` | `uuid` PK | The same id as in logs and the ledger (`new_run_id()`) |
+| `tenant_id` | `text NOT NULL` | |
+| `repository_id` | `bigint NULL`, FK | `NULL` for `prdrift check` from the CLI |
+| `pull_request_number` | `integer NULL` | |
+| `trigger` | `text NOT NULL` | `opened`, `ready_for_review`, `synchronize`, `comment_command`, `cli` |
+| `delivery_id` | `text NULL` | The webhook delivery that started it |
+| `base_sha`, `head_sha` | `text NULL` (git sha) | |
+| `diff_hash` | `text NULL` (sha256) | The diff itself is not stored (NFR-7) |
+| `diff_characters` | `integer NULL` | |
+| `check_prompt_version` | `text NOT NULL` | NFR-10 |
+| `provider`, `model` | `text NOT NULL` | |
+| `outcome` | `text NOT NULL` CHECK `IN ('published', 'problem_comment', 'failed', 'skipped')` | |
+| `error_type` | `text NULL` | Exception class name when `failed` |
+| `made_llm_call` | `boolean NOT NULL` | |
+| `cost_usd` | `numeric(12,6) NULL` | Sum from `llm_calls`; `NULL` = unknown |
+| `started_at`, `finished_at` | `timestamptz NOT NULL` | |
+
+- `UNIQUE (tenant_id, run_id)`.
+- `INDEX (tenant_id, repository_id, pull_request_number, finished_at DESC)` — query: *runs of one PR,
+  newest first* (support, and the "changed since the last check" history of PRD OQ-16).
+
+### 2.8 `run_document_checks` — INSERT only (new, see D-5)
+
+One row per run × linked document: which approved set the PR was checked against.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` | |
+| `run_id` | `uuid NOT NULL`, FK `(tenant_id, run_id)` → `analysis_runs` | |
+| `requirement_set_id` | `bigint NOT NULL`, FK | |
+| `cache_key` | `text NOT NULL` (sha256) | The exact-cache key used |
+| `from_cache` | `boolean NOT NULL` | |
+| `undocumented_behaviour` | `jsonb NOT NULL` | List of strings; becomes `findings` rows in M3 |
+
+- `UNIQUE (tenant_id, run_id, requirement_set_id)`.
+
+### 2.9 `requirement_statuses` — INSERT only
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` | |
+| `run_document_check_id` | `bigint NOT NULL`, FK | Gives the run and the set |
+| `requirement_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_id)` | |
+| `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NEEDS_DECISION')` | `NOT_VERIFIED` added in week 9 (ADR-0015) |
+| `reason` | `text NOT NULL` | Model text, untrusted |
+| `diff_quote` | `text NULL` | Verbatim diff lines = evidence quote (ADR-0016) |
+| `evidence_file`, `evidence_symbol` | `text NULL` | ADR-0016; `NULL` until a check prompt version returns them |
+
+- `INDEX (tenant_id, run_document_check_id)` — query: *statuses of one run, to render or audit it*.
+- `INDEX (tenant_id, requirement_id)` — query: *history of one requirement across PRs* (ADR-0016
+  feature state, together with `pull_request_merges`, see "What waits").
+
+### 2.10 `llm_calls` — INSERT only (the ledger)
+
+Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` can be loaded once.
+
+| Column | Type |
+|---|---|
+| `id` | `bigint` PK |
+| `tenant_id` | `text NOT NULL` |
+| `run_id` | `uuid NOT NULL` — **no FK**, see D-6 |
+| `called_at` | `timestamptz NOT NULL` (ledger `timestamp`) |
+| `provider`, `model`, `prompt_name`, `prompt_version` | `text NOT NULL` |
+| `model_version`, `stop_reason`, `error_type` | `text NULL` |
+| `input_hash` | `text NOT NULL` (sha256) |
+| `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_write_input_tokens` | `integer NULL` |
+| `duration_ms` | `integer NOT NULL` |
+| `cost_usd` | `numeric(12,6) NULL` |
+| `ok` | `boolean NOT NULL` |
+
+- `INDEX (tenant_id, run_id)` — query: *cost of one run* (`sum_run_entries()`, the PR comment footer).
+- `INDEX (tenant_id, called_at)` — query: *totals per provider and model over a period*
+  (`prdrift ledger`; later the budget per tenant and month, NFR-13).
+
+### 2.11 `webhook_deliveries` — INSERT, then deleted by age
+
+| Column | Type | Notes |
+|---|---|---|
+| `delivery_id` | `text` PK | `X-GitHub-Delivery`, a GUID, unique across GitHub |
+| `tenant_id` | `text NOT NULL` | Known from the repository before the row is written |
+| `repository_id` | `bigint NULL`, FK | |
+| `event`, `action` | `text NOT NULL` / `NULL` | |
+| `received_at` | `timestamptz NOT NULL` | |
+
+- PK — query: *seen before?* as one atomic step: `INSERT ... ON CONFLICT (delivery_id) DO NOTHING
+  RETURNING delivery_id`; no row back = duplicate (AP-7). Replaces the file and its lock.
+- `INDEX (received_at)` — query: *delete deliveries older than 30 days* (replaces
+  `MAX_SEEN_DELIVERIES`).
+- The PK is not tenant-first on purpose: the id is global, and the dedupe must work before anything
+  else is trusted. Every other query still filters by `tenant_id`.
+
+### 2.12 `check_cache` — mutable (upsert), deleted by age
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | `text NOT NULL` | |
+| `cache_key` | `text NOT NULL` (sha256) | `make_check_cache_key()`; the tenant is inside the key too |
+| `content_hash`, `diff_hash` | `text NOT NULL` | Key parts kept as columns: "drop every entry of prompt v5" becomes one `DELETE` |
+| `extraction_prompt_version`, `check_prompt_version`, `provider`, `model` | `text NOT NULL` | |
+| `check_result` | `jsonb NOT NULL` | `CheckResult` |
+| `created_at`, `last_used_at` | `timestamptz NOT NULL` | |
+
+- PK `(tenant_id, cache_key)` — query: *exact cache hit* (`load_cached_check_result()`); write:
+  `INSERT ... ON CONFLICT DO UPDATE` (a damaged entry is overwritten, as today).
+- `INDEX (last_used_at)` — query: *delete entries unused for 90 days*.
+
+---
+
+## 3. ER diagram
+
+```mermaid
+erDiagram
+    tenants ||--o{ repositories : owns
+    tenants ||--o{ source_documents : owns
+    repositories ||--o{ source_documents : "prd file in repo"
+    source_documents ||--o{ snapshots : "versions"
+    snapshots ||--o{ requirement_sets : "extractions"
+    requirement_sets ||--o{ requirements : contains
+    repositories ||--o{ analysis_runs : "PR checks"
+    analysis_runs ||--o{ run_document_checks : "per document"
+    requirement_sets ||--o{ run_document_checks : "checked against"
+    run_document_checks ||--o{ requirement_statuses : produces
+    requirements ||--o{ requirement_statuses : "status of"
+    analysis_runs ||..o{ llm_calls : "run_id, no FK"
+    repositories ||--o{ webhook_deliveries : receives
+    tenants ||--o{ check_cache : owns
+
+    tenants {
+        text tenant_id PK
+        text display_name
+    }
+    repositories {
+        bigint id PK
+        text tenant_id FK
+        bigint external_id
+        text full_name
+    }
+    source_documents {
+        bigint id PK
+        text tenant_id FK
+        text name
+        bigint repository_id FK
+        int next_requirement_number
+    }
+    snapshots {
+        bigint id PK
+        text tenant_id FK
+        bigint source_document_id FK
+        int version_number
+        text source_hash
+        text content_hash
+        jsonb anchors
+    }
+    requirement_sets {
+        bigint id PK
+        text tenant_id FK
+        bigint snapshot_id FK
+        text extraction_prompt_version
+        timestamptz approved_at
+    }
+    requirements {
+        bigint id PK
+        text tenant_id FK
+        bigint requirement_set_id FK
+        text req_id
+        text quote_key
+    }
+    analysis_runs {
+        uuid run_id PK
+        text tenant_id FK
+        bigint repository_id FK
+        int pull_request_number
+        text head_sha
+        text outcome
+    }
+    run_document_checks {
+        bigint id PK
+        uuid run_id FK
+        bigint requirement_set_id FK
+        bool from_cache
+    }
+    requirement_statuses {
+        bigint id PK
+        bigint run_document_check_id FK
+        bigint requirement_id FK
+        text status
+        text diff_quote
+    }
+    llm_calls {
+        bigint id PK
+        text tenant_id FK
+        uuid run_id
+        numeric cost_usd
+    }
+    webhook_deliveries {
+        text delivery_id PK
+        text tenant_id FK
+        timestamptz received_at
+    }
+    check_cache {
+        text tenant_id PK
+        text cache_key PK
+        jsonb check_result
+    }
+```
+
+---
+
+## 4. Differences from ARCHITECTURE §7, and why
+
+| # | §7 says | This draft | Why |
+|---|---|---|---|
+| D-1 | `response_cache` | `check_cache`, key parts as columns | The name the code uses (`check_cache/`); columns make invalidation by prompt or model one `DELETE` |
+| D-2 | `doc_comments` table with embedding | `snapshots.comments` JSONB | Nothing reads one comment on its own before M5 (conflicts) and no embeddings before M3. A table now = columns with no product behind them (AP-4) |
+| D-3 | `snapshots`: "file key" | Markdown in a `text` column | No S3 before M7 (week 20). A snapshot is tens of KB; Postgres stores it compressed (TOAST) |
+| D-4 | `source_documents`: name, kind, location, feature | + `repository_id` for `prd:` files, + `next_requirement_number`; no `location`, no `feature` | `prd:` files stay supported (ADR-0017). The counter makes "never reused" safe under two parallel ingests (ADR-0014). `location` arrives with Drive links (M6), `features` with the tracker (M5) |
+| D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence (M3) |
+| D-6 | `llm_calls` (ledger) | `run_id` without a FK to `analysis_runs` | Calls are written during the run, the run row at its end (INSERT only); `prdrift ingest` makes calls with no PR run at all |
+| D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy, write-once approval + `approval_source` | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check needs "last approved set of document X" in one index lookup |
+| D-8 | `webhook_deliveries`: DynamoDB with TTL from week 21 | Postgres table, deleted after 30 days | Same idea in M2 form; DynamoDB stays the week-21 plan |
+| D-9 | "All tables carry `tenant_id`" | + composite FKs `(tenant_id, id)`; `tenant_id` is a text slug | The FK pair makes a cross-tenant reference impossible, not only unlikely (AP-6). The slug keeps old ledger lines and cache keys (`local`) valid |
+| D-10 | — | `data/sources/` copies are not moved to the database | A `prd:` file is read from the base commit on every check; the snapshot keeps what matters. Original `.docx` bytes are not stored (only `source_hash`); tracked-change write-back (week 20) re-reads the original |
+
+---
+
+## 5. What waits for later milestones
+
+| Table or column | When | Trigger |
+|---|---|---|
+| `pull_request_merges` | week 7 per ARCHITECTURE §10, with the `closed` event (ADR-0016); not in this list — add to the week-7 day where the `closed` delivery is handled | feature state |
+| `features` | M5 (week 13) | tracker link |
+| `doc_comments`, `tracker_comments` | M5 / M3 | conflicts, embeddings |
+| `requirement_matches` | M5 (week 14) | PM-confirmed match when the quote changed |
+| `findings` | M3 | evidence + confidence + tier |
+| `jobs` | M7 | SQS worker |
+| `conflicts`, `clarification_requests`, `decisions`, `actions` | M5 | decision loop |
+| `checklist_ticks` | week 8 | F-45 |
+| `test_cases` | M5 (week 15) | |
+| `figure_transcripts` | M3 / week 19 | F-46 |
+| `code_chunks`, `snapshot_sections` | M3 (week 8) | retrieval; code text is not stored at all (decision 2 in §6), only PRD sections may be |
+| `feedback_signals` | M7 (GitHub App) | acceptance |
+| `tenants.retain_diff`, `allowed_providers`, `tenant_llm_credentials` | when a tenant needs them | ADR-0003 §7.4, §7.6, §7.7 |
+| Budget columns | week 16 | PRD budget per PR |
+| `repositories.installation_id` | M7 (GitHub App) | |
+| Users, auth | M6 | JWT, OAuth |
+| Row-Level Security policies + app database role | M7, before a second tenant | decision 3 in §6 |
+
+---
+
+## 6. Owner decisions (2026-11-11)
+
+Filled in from the owner's answers.
+
+1. **PRD OQ-5 — SQLAlchemy 2.0 + Alembic** (the PRD default, now decided). How it is used:
+   2.0 style only (`select()`, typed `Mapped[...]` columns); lazy loading off (`raiseload`), so an
+   N+1 query cannot happen unnoticed; Alembic autogenerate output is read and corrected by hand
+   (it misses renames and some `CHECK` constraints); table classes live in the storage adapter,
+   separate from the pydantic models in `domain/` (AP-2), so SQLModel is not used. Why: the market
+   standard for Python services on PostgreSQL, and the key queries of §2 stay explainable as SQL
+   (`ON CONFLICT` dedupe, last approved set) with `echo=True` and `EXPLAIN`.
+2. **PRD OQ-11 — client code text lives only in memory, for one run** (the PRD default, now
+   decided for M3). Retrieval is still built in full in week 8: chunking, embeddings, hybrid
+   search (vector + keyword), reranking. Only the lifetime changes: code chunks, their text and
+   embeddings are built per check and dropped after it (in memory, or a temporary table that dies
+   with the transaction); no permanent `code_chunks` table with code text. PRD sections
+   (`snapshot_sections`) are our own derived data and stay a permanent pgvector table. Why: ADR-0003 §7.4 and NFR-7 (raw input is not
+   persisted), and "we do not store your code" is a selling point for regulated buyers (data
+   minimisation). Re-embedding a PR of tens of files costs seconds. Revisit only if week-8
+   measurements show re-embedding is slow or costly: then a TTL table keyed by
+   `(tenant_id, repository_id, blob_sha)` can be added without changing the other tables.
+   `snapshot_sections` (the client's PRD, not code) is not covered by this decision.
+3. **Postgres Row-Level Security (RLS) — later, at M7**, before a second real tenant. Until then
+   tenant isolation (AP-6, NFR-8) rests on two layers: every adapter query takes `tenant_id`, and
+   composite FKs `(tenant_id, id)` make a cross-tenant reference impossible; the NFR-8
+   cross-tenant integration test (two tenants, every query) arrives with the tables in week 7. Why
+   later: with one tenant (`local`) RLS protects nothing yet, and it needs per-transaction
+   `SET LOCAL app.tenant_id`, a separate non-owner database role for the app and tests, and
+   session plumbing in SQLAlchemy — too much for an already full week 7 (AP-4). M7 adds the
+   policies on every table of §2 with the multi-tenant service on AWS.

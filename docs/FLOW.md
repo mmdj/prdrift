@@ -8,10 +8,14 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-09: a signed GitHub delivery now runs the whole check in the background and
+**State:** 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
+comment, updated in place by the next push; a redelivered event gave `duplicate`; `/drift check` on a
+checked commit came from the exact cache with 0 LLM calls. The week-7 database tables are drafted
+in [`db_schema_draft.md`](db_schema_draft.md); nothing reads or writes a database yet, all state
+is still in `data/`. 2026-11-09: a signed GitHub delivery now runs the whole check in the background and
 publishes one PR comment (see "Flow D — webhook"); repeated deliveries are dropped, an identical
 check comes from the exact cache, `MISSING` items sit in their own open section of the comment, and
-the payload models moved to `application/webhook_events.py`. Tested with fakes only, not yet against GitHub.
+the payload models moved to `application/webhook_events.py`. Tested with fakes only on that day.
 2026-11-08: `application/link_pull_request.py` finds the PRDs a PR belongs to,
 `application/triggers.py` decides whether an event starts a check, `config.parse_repository_config()`
 checks config text from any source and `GitHubClient.get_file_text()` reads a file at a commit (see

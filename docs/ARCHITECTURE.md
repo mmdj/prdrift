@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.10.0 · **Date:** 2026-11-08 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.10.1 (what and why) ·
+**Version:** 2.11.0 · **Date:** 2026-11-11 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.13.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -298,12 +298,17 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `checklist_ticks` | manual "done" claims per requirement (who, when, note); verified or flagged by later runs (ADR-0010) | INSERT only |
 | `figure_transcripts` | per `image_hash` (or text-block hash): method, Mermaid, facts, model, prompt version (ADR-0011) | INSERT only; reused while the hash is unchanged |
 | `llm_calls` | ledger | INSERT only |
-| `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search; how long code text is kept: PRD OQ-11 | rebuilt per commit / snapshot |
+| `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search; code text only in memory for one run (PRD OQ-11, decided) | rebuilt per commit / snapshot |
 | `response_cache` | exact cache incl. tenant, snapshot hash, diff hash, versions | expiring |
 | `feedback_signals` | acceptance signals | INSERT only |
 | `webhook_deliveries` | dedupe (DynamoDB with TTL from week 21) | expiring |
 
-Migrations: Alembic from week 7 (ORM choice: PRD OQ-5).
+Migrations: Alembic from week 7; SQLAlchemy 2.0 (PRD OQ-5, decided). Tenant isolation until M7: `tenant_id`
+in every query + composite foreign keys `(tenant_id, id)` + the NFR-8 cross-tenant test; Postgres
+Row-Level Security from M7, before a second tenant.
+
+Week-7 draft of the M2 tables (columns, keys, indexes per query, differences from this table and
+what waits): [`db_schema_draft.md`](db_schema_draft.md).
 
 ---
 
@@ -380,7 +385,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | 17 | M6 | `adapters/observability/*`; guardrails |
 | 18 | M6 | `domain/triage.py` + cascade |
 | 19 | M6 | `infra/compose.yaml`; `diagrams.py`: draw.io / SVG XML + vision transcription (F-46); buffer for phase 2–3 overflow |
-| 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/s3_files.py`; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
+| 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/s3_files.py`; Postgres Row-Level Security on every tenant table + a non-owner app role; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
 | 21 | M7 | `entrypoints/lambda_ingress.py`, `adapters/queue/sqs.py`, EventBridge scheduler; interim dashboard in Streamlit; `domain/report.py` + `adapters/export/report_markdown.py` |
 | 22 | M7 | `adapters/llm/bedrock.py`; MCP server on AWS; CD |
 | 23 | M7 | GitHub App; `adapters/trackers/jira.py` |
