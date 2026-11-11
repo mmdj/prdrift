@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.12.0 -->
+<!-- doc-sync: canonical=EN version=2.12.1 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.12.0 |
+| **Version** | 2.12.1 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-11-08 |
+| **Last updated** | 2026-11-11 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -383,6 +383,7 @@ buffer — the gate never moves.
 | OQ-13 | Open core: what becomes public for the portfolio and what stays closed for the paid subscription? Options: (a) everything private, interviewers get temporary read access; (b) two repositories — a public frame (readers, CLI, adapters, tests, eval harness, sample cases) and a private core (tuned prompts, labelled eval data, multi-tenant service, billing, integrations); (c) all code public under a source-available licence (FSL or BSL 1.1) that forbids competing commercial use. Before any repo goes public: scan the whole git history for secrets and personal data; check the licence with a lawyer before sales | week 12 (ADR, before M4 makes a repo public) | Everything private; client data and real PRDs never enter any repository |
 | OQ-14 | Merge gate: should a PR wait for a PM decision on every `MISSING` item? Owner supports: PRDrift publishes a commit status ("2 requirements without a decision") until the PM answers each item with return to development, drop or next phase. PRDrift only reports; GitHub refuses the merge only if the client makes that check required. To settle then: `.prdrift.yml` setting (off / critical only / all, default off), lead override with a reason for an absent PM, a new decision outcome "requirement dropped" (none today; `CHANGE_PRD` is M7), a change to NG-6, the F-21 question limits | week 14, with the decision loop (M5) | Not decided; NG-6 stays: advisory until then. Nothing blocks before M5, because no decision can lift a block |
 | OQ-15 | Phases of one feature under one source PRD: how are phases linked? To settle: how a PR learns the current phase, when a phase counts as closed, whether `MISSING` applies only to requirements of the current phase, what happens to phase numbers and evidence when a new PRD version arrives between phases | weeks 13–14 (draft the fields with the week-7 schema) | `phase` on the requirement (F-03), changed by `DEFER(n)`; PRs are linked only through the document, never to each other; feature state per ADR-0016 |
+| OQ-16 | Where does the check report live? Owner direction: the full report moves to the dashboard and is copied into the tracker task (Asana, later Jira); the PR gets only a status and a link to the dashboard. Proposed form of the status: a GitHub commit status / check run in the PR checks list next to CI, with a Details link to the dashboard: `pending` while checking, `success` when nothing is contradicted, `failure` on `CONTRADICTED` or undocumented behaviour; `MISSING` alone does not fail (OQ-9). It blocks a merge only if the client makes the check required (OQ-14). A CI step in the client's pipeline is not needed for GitHub; it stays the self-hosted Git mode (OQ-10). To settle: the status wording and states, whether the PR keeps any comment, what the report looks like in a tracker task, and history ("changed since the last check (commit X)", unchanged requirements folded) — on the dashboard instead of the PR comment | week 13 (with the Asana adapter) | F-14 unchanged until the dashboard exists: one PR comment, updated in place, with the full table; it is also the M4 demo |
 
 ---
 
@@ -453,3 +454,4 @@ buffer — the gate never moves.
 | 2.10.2 | 2026-11-08 | R-17 added: the PR ↔ task link is text written by the PR author. F-06 — from M5 a link counts only for a task in the connected tracker, and the PR comment names the task and PRD version used |
 | 2.11.0 | 2026-11-08 | OQ-9 decided: option C+ (`MISSING` in an open, neutral section of the PR comment, F-08, F-14). ADR-0016: feature state counts only `DONE` / `CONTRADICTED` from merged PRs, each `DONE` keeps evidence, a merged PR is recorded from the `closed` event (F-08, F-12). OQ-14 (merge gate, week 14) and OQ-15 (phases of one feature) added |
 | 2.12.0 | 2026-11-08 | ADR-0017: a source PRD is registered with PRDrift and the repository keeps only the link (F-48, F-06, F-13, flow A). A file in the repository stays supported for teams that keep specifications next to code. R-18 added (a registered copy goes stale) |
+| 2.12.1 | 2026-11-11 | OQ-16 added: where the check report lives — owner direction: full report on the dashboard + tracker task, the PR gets a status with a link; decide at week 13; F-14 unchanged until the dashboard exists |
