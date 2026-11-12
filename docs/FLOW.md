@@ -10,7 +10,7 @@ one when they clash or grow too complex): node ids carry a per-diagram prefix (`
 
 **State:** 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
 comment, updated in place by the next push; a redelivered event gave `duplicate`; `/drift check` on a
-checked commit came from the exact cache with 0 LLM calls. The week-7 database tables are drafted
+checked commit came from the exact cache with 0 LLM calls. The M2 database tables are drafted
 in [`db_schema_draft.md`](db_schema_draft.md); nothing reads or writes a database yet, all state
 is still in `data/`. 2026-11-09: a signed GitHub delivery now runs the whole check in the background and
 publishes one PR comment (see "Flow D — webhook"); repeated deliveries are dropped, an identical

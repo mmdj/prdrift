@@ -307,7 +307,7 @@ Migrations: Alembic from week 7; SQLAlchemy 2.0 (PRD OQ-5, decided). Tenant isol
 in every query + composite foreign keys `(tenant_id, id)` + the NFR-8 cross-tenant test; Postgres
 Row-Level Security from M7, before a second tenant.
 
-Week-7 draft of the M2 tables (columns, keys, indexes per query, differences from this table and
+Draft of the M2 tables (columns, keys, indexes per query, differences from this table and
 what waits): [`db_schema_draft.md`](db_schema_draft.md).
 
 ---

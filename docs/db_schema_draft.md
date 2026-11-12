@@ -1,6 +1,6 @@
-# Database schema draft — M2 (week 7)
+# Database schema draft — M2
 
-**Status:** draft on paper, 2026-11-11. No SQL, no code yet. Week 7 turns it into Alembic
+**Status:** draft on paper, 2026-11-11. No SQL, no code yet. The M2 database work turns it into Alembic
 migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
@@ -67,7 +67,7 @@ Indexes: PK only. Queries: none beyond the FKs.
 
 | Column | Type | Notes |
 |---|---|---|
-| `id` | `bigint` PK | ARCHITECTURE §10 week 7 calls it `document_id` |
+| `id` | `bigint` PK | ARCHITECTURE §10 calls it `document_id` |
 | `tenant_id` | `text NOT NULL` | |
 | `name` | `text NOT NULL` | Registered name (ADR-0017). For a `prd:` file: the repository path |
 | `kind` | `text NOT NULL` CHECK `IN ('docx', 'markdown')` | |
@@ -140,7 +140,7 @@ key of `load_requirements()` today).
 | `id` | `bigint` PK | |
 | `tenant_id` | `text NOT NULL` | |
 | `requirement_set_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_set_id)` | |
-| `req_id` | `text NOT NULL` CHECK `~ '^REQ-\d{3,}$'` | Display id, carried over by `quote_key` (ADR-0014) |
+| `req_id` | `text NOT NULL` CHECK `~ '^REQ-\d{3,}$'` | Display id, carried over by `quote_key` (ADR-0014). Three **or more** digits: the counter never reuses a number, so a long-lived document passes `REQ-999`. The code still accepts exactly three (`REQ_ID_PATTERN` in `domain/models.py`, also used by `RequirementStatus` and the HTTP API); widen it together with the counter (M2), test `REQ-999` → `REQ-1000` (review 2026-11-12) |
 | `quote_key` | `text NOT NULL` (sha256) | Identity across versions |
 | `position` | `integer NOT NULL` | Order in the document (display order is not the number) |
 | `text`, `quote` | `text NOT NULL` | |
@@ -212,7 +212,7 @@ One row per run × linked document: which approved set the PR was checked agains
 | `run_document_check_id` | `bigint NOT NULL` | Gives the run |
 | `requirement_set_id` | `bigint NOT NULL` | Copy of the check's set; the two FKs below make it equal to the requirement's set |
 | `requirement_id` | `bigint NOT NULL` | |
-| `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NEEDS_DECISION')` | `NOT_VERIFIED` added in week 9 (ADR-0015) |
+| `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NEEDS_DECISION')` | `NOT_VERIFIED` added in M3 (ADR-0015) |
 | `reason` | `text NOT NULL` | Model text, untrusted |
 | `diff_quote` | `text NULL` | Verbatim diff lines = evidence quote (ADR-0016) |
 | `evidence_file`, `evidence_symbol` | `text NULL` | ADR-0016; `NULL` until a check prompt version returns them |
@@ -281,7 +281,7 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
   `INSERT ... ON CONFLICT DO UPDATE` (a damaged entry is overwritten, as today).
 - `INDEX (last_used_at)` — query: *delete entries unused for 90 days*.
 
-### 2.13 Parallel runs of one PR — to build in week 7
+### 2.13 Parallel runs of one PR — to build with the tables (M2)
 
 Found in review 2026-11-12, still open in the file storage. Background checks run in worker
 threads with no lock, so two deliveries of one PR (a push and `/drift check`, a few seconds apart):
@@ -291,7 +291,7 @@ threads with no lock, so two deliveries of one PR (a push and `/drift check`, a 
 2. both find no PR comment on the first check and both create one — breaks F-14 "one comment";
 3. an older head that finishes last overwrites the comment of a newer head.
 
-Week-7 fix, in the database so it holds for any number of processes:
+Fix, in the database so it holds for any number of processes:
 
 - **One run per PR at a time:** a Postgres advisory lock keyed by a hash of
   `(tenant_id, repository_id, pull_request_number)` around the whole run. The second run waits,
@@ -302,6 +302,28 @@ Week-7 fix, in the database so it holds for any number of processes:
 - **No stale comment:** before publishing, the run re-reads the PR head; if it is no longer the
   checked `head_sha`, the run records `outcome = 'skipped'` and publishes nothing.
 - Test: two threads, one fake slow LLM client → exactly one LLM call and one comment.
+
+### 2.14 `pull_request_comments` — mutable, to build with the tables (M2)
+
+Found in review 2026-11-12. Today `GitHubClient.find_own_comment()` searches the PR conversation
+for our marker and stops after `MAX_COMMENTS_READ` (3000). If PRDrift first comments on a PR that
+already has more than 3000 comments, our comment is never found again, and every later run creates
+a new one (a comment on every push). Every run of a large PR also reads up to 30 pages.
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | `text NOT NULL` | |
+| `repository_id` | `bigint NOT NULL`, FK `(tenant_id, repository_id)` | |
+| `pull_request_number` | `integer NOT NULL` | |
+| `comment_id` | `bigint NOT NULL` | GitHub id of our comment |
+| `updated_at` | `timestamptz NOT NULL` | |
+
+- PK `(tenant_id, repository_id, pull_request_number)` — query: *our comment on this PR* → one
+  `PATCH` by id, no search. Written after the first `POST`, under the per-PR lock of §2.13.
+- Fallback: no row yet (a PR commented before this table existed) or GitHub answers 404 (the comment was
+  deleted) → search as today, then store the id. If the search hits the limit without finding the
+  marker, publish nothing and log an error instead of creating another comment.
+- Test: a fake GitHub with 3001 comments and ours last → one `PATCH`, no `POST`.
 
 ---
 
@@ -323,6 +345,7 @@ erDiagram
     analysis_runs ||..o{ llm_calls : "run_id, no FK"
     repositories ||--o{ webhook_deliveries : receives
     tenants ||--o{ check_cache : owns
+    repositories ||--o{ pull_request_comments : "our comment per PR"
 
     tenants {
         text tenant_id PK
@@ -402,6 +425,12 @@ erDiagram
         text cache_key PK
         jsonb check_result
     }
+    pull_request_comments {
+        text tenant_id PK
+        bigint repository_id PK
+        int pull_request_number PK
+        bigint comment_id
+    }
 ```
 
 ---
@@ -412,12 +441,12 @@ erDiagram
 |---|---|---|---|
 | D-1 | `response_cache` | `check_cache`, key parts as columns | The name the code uses (`check_cache/`); columns make invalidation by prompt or model one `DELETE` |
 | D-2 | `doc_comments` table with embedding | `snapshots.comments` JSONB | Nothing reads one comment on its own before M5 (conflicts) and no embeddings before M3. A table now = columns with no product behind them (AP-4) |
-| D-3 | `snapshots`: "file key" | Markdown in a `text` column | No S3 before M7 (week 20). A snapshot is tens of KB; Postgres stores it compressed (TOAST) |
+| D-3 | `snapshots`: "file key" | Markdown in a `text` column | No S3 before M7. A snapshot is tens of KB; Postgres stores it compressed (TOAST) |
 | D-4 | `source_documents`: name, kind, location, feature | + `repository_id` for `prd:` files, + `next_requirement_number`; no `location`, no `feature` | `prd:` files stay supported (ADR-0017). The counter makes "never reused" safe under two parallel ingests (ADR-0014). `location` arrives with Drive links (M6), `features` with the tracker (M5) |
 | D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence (M3) |
 | D-6 | `llm_calls` (ledger) | `run_id` without a FK to `analysis_runs` | Calls are written during the run, the run row at its end (INSERT only); `prdrift ingest` makes calls with no PR run at all |
 | D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy, write-once approval + `approval_source` | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check needs "last approved set of document X" in one index lookup |
-| D-8 | `webhook_deliveries`: DynamoDB with TTL from week 21 | Postgres table, deleted after 30 days | Same idea in M2 form; DynamoDB stays the week-21 plan |
+| D-8 | `webhook_deliveries`: DynamoDB with TTL from M7 | Postgres table, deleted after 30 days | Same idea in M2 form; DynamoDB stays the M7 plan |
 | D-9 | "All tables carry `tenant_id`" | + composite FKs `(tenant_id, id)`; `tenant_id` is a text slug | The FK pair makes a cross-tenant reference impossible, not only unlikely (AP-6). The slug keeps old ledger lines and cache keys (`local`) valid |
 | D-11 | — | Copied parent ids pinned by a shared composite FK (`requirement_statuses.requirement_set_id`, `requirement_sets.source_document_id`) | Two paths to one parent must agree inside a tenant too; found in review 2026-11-12 (a status could name a requirement of another set) |
 | D-10 | — | `data/sources/` copies are not moved to the database | A `prd:` file is read from the base commit on every check; the snapshot keeps what matters. Original `.docx` bytes are not stored (only `source_hash`); tracked-change write-back (week 20) re-reads the original |
@@ -428,20 +457,20 @@ erDiagram
 
 | Table or column | When | Trigger |
 |---|---|---|
-| `pull_request_merges` | week 7 per ARCHITECTURE §10, with the `closed` event (ADR-0016); not in this list — add to the week-7 day where the `closed` delivery is handled | feature state |
-| `features` | M5 (week 13) | tracker link |
+| `pull_request_merges` | M2 per ARCHITECTURE §10, with the `closed` event (ADR-0016); not in this list — add it where the `closed` delivery is handled | feature state |
+| `features` | M5 | tracker link |
 | `doc_comments`, `tracker_comments` | M5 / M3 | conflicts, embeddings |
-| `requirement_matches` | M5 (week 14) | PM-confirmed match when the quote changed |
+| `requirement_matches` | M5 | PM-confirmed match when the quote changed |
 | `findings` | M3 | evidence + confidence + tier |
 | `jobs` | M7 | SQS worker |
 | `conflicts`, `clarification_requests`, `decisions`, `actions` | M5 | decision loop |
-| `checklist_ticks` | week 8 | F-45 |
-| `test_cases` | M5 (week 15) | |
-| `figure_transcripts` | M3 / week 19 | F-46 |
-| `code_chunks`, `snapshot_sections` | M3 (week 8) | retrieval; code text is not stored at all (decision 2 in §6), only PRD sections may be |
+| `checklist_ticks` | M3 | F-45 |
+| `test_cases` | M5 | |
+| `figure_transcripts` | M3 / M6 | F-46 |
+| `code_chunks`, `snapshot_sections` | M3 | retrieval; code text is not stored at all (decision 2 in §6), only PRD sections may be |
 | `feedback_signals` | M7 (GitHub App) | acceptance |
 | `tenants.retain_diff`, `allowed_providers`, `tenant_llm_credentials` | when a tenant needs them | ADR-0003 §7.4, §7.6, §7.7 |
-| Budget columns | week 16 | PRD budget per PR |
+| Budget columns | M6 | PRD budget per PR |
 | `repositories.installation_id` | M7 (GitHub App) | |
 | Users, auth | M6 | JWT, OAuth |
 | Row-Level Security policies + app database role | M7, before a second tenant | decision 3 in §6 |
@@ -460,21 +489,21 @@ Filled in from the owner's answers.
    standard for Python services on PostgreSQL, and the key queries of §2 stay explainable as SQL
    (`ON CONFLICT` dedupe, last approved set) with `echo=True` and `EXPLAIN`.
 2. **PRD OQ-11 — client code text lives only in memory, for one run** (the PRD default, now
-   decided for M3). Retrieval is still built in full in week 8: chunking, embeddings, hybrid
+   decided for M3). Retrieval is still built in full in M3: chunking, embeddings, hybrid
    search (vector + keyword), reranking. Only the lifetime changes: code chunks, their text and
    embeddings are built per check and dropped after it (in memory, or a temporary table that dies
    with the transaction); no permanent `code_chunks` table with code text. PRD sections
    (`snapshot_sections`) are our own derived data and stay a permanent pgvector table. Why: ADR-0003 §7.4 and NFR-7 (raw input is not
    persisted), and "we do not store your code" is a selling point for regulated buyers (data
-   minimisation). Re-embedding a PR of tens of files costs seconds. Revisit only if week-8
+   minimisation). Re-embedding a PR of tens of files costs seconds. Revisit only if M3
    measurements show re-embedding is slow or costly: then a TTL table keyed by
    `(tenant_id, repository_id, blob_sha)` can be added without changing the other tables.
    `snapshot_sections` (the client's PRD, not code) is not covered by this decision.
 3. **Postgres Row-Level Security (RLS) — later, at M7**, before a second real tenant. Until then
    tenant isolation (AP-6, NFR-8) rests on two layers: every adapter query takes `tenant_id`, and
    composite FKs `(tenant_id, id)` make a cross-tenant reference impossible; the NFR-8
-   cross-tenant integration test (two tenants, every query) arrives with the tables in week 7. Why
+   cross-tenant integration test (two tenants, every query) arrives with the tables (M2). Why
    later: with one tenant (`local`) RLS protects nothing yet, and it needs per-transaction
    `SET LOCAL app.tenant_id`, a separate non-owner database role for the app and tests, and
-   session plumbing in SQLAlchemy — too much for an already full week 7 (AP-4). M7 adds the
+   session plumbing in SQLAlchemy — too much for the already full M2 database work (AP-4). M7 adds the
    policies on every table of §2 with the multi-tenant service on AWS.
