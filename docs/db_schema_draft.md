@@ -19,6 +19,11 @@ table of §7 waits (see "What waits").
   by `id` alone. Each parent has `UNIQUE (tenant_id, id)` for that. Then a row of tenant A can never
   point to a row of tenant B, even if code passes a wrong id: the database refuses it
   (isolation by construction, AP-6).
+- **A copied parent id is pinned by the same FK.** When a row keeps two paths to one parent (a
+  status names its requirement and its run's requirement set; a requirement set names its snapshot
+  and that snapshot's document), the copy goes into the composite FK of both paths, so the two can
+  never disagree: `(tenant_id, requirement_set_id, requirement_id)` → `requirements`, not
+  `(tenant_id, requirement_id)` alone. The parent gets the matching `UNIQUE (tenant_id, ..., id)`.
 - **Types.** Internal ids: `bigint GENERATED ALWAYS AS IDENTITY`. Hashes: `text` with
   `CHECK (value ~ '^[0-9a-f]{64}$')`. Git shas: `text` with a check for 40 or 64 hex characters
   (SHA-1 or SHA-256 repositories). Times: `timestamptz`, UTC. Money: `numeric(12, 6)` (a float
@@ -95,6 +100,7 @@ Indexes: PK only. Queries: none beyond the FKs.
 | `created_at` | `timestamptz NOT NULL` | |
 
 - `UNIQUE (tenant_id, id)`.
+- `UNIQUE (tenant_id, source_document_id, id)` — target of the pinned FK from `requirement_sets` (§1).
 - `UNIQUE (tenant_id, source_document_id, version_number)` — query: *latest snapshot of a document*
   (`ORDER BY version_number DESC LIMIT 1`).
 - `INDEX (tenant_id, source_hash)` — query: *same file bytes again → reuse the snapshot*
@@ -109,8 +115,8 @@ key of `load_requirements()` today).
 |---|---|---|
 | `id` | `bigint` PK | |
 | `tenant_id` | `text NOT NULL` | |
-| `snapshot_id` | `bigint NOT NULL`, FK `(tenant_id, snapshot_id)` | |
-| `source_document_id` | `bigint NOT NULL`, FK | Copy from the snapshot, so "approved set of a document" needs no join |
+| `snapshot_id` | `bigint NOT NULL` | |
+| `source_document_id` | `bigint NOT NULL` | Copy from the snapshot, so "approved set of a document" needs no join |
 | `extraction_prompt_version` | `text NOT NULL` | |
 | `provider`, `model` | `text NOT NULL` | |
 | `extraction_run_id` | `uuid NULL` | Ledger `run_id` of the extraction call, for its cost |
@@ -119,6 +125,8 @@ key of `load_requirements()` today).
 | `approved_at` | `timestamptz NULL` | Write-once |
 | `approval_source` | `text NULL` CHECK `IN ('pr_command', 'cli')` | `/drift approve` or `prdrift approve` |
 
+- FK `(tenant_id, source_document_id, snapshot_id)` → `snapshots (tenant_id, source_document_id, id)`:
+  one FK for both columns, so the copied document id always is the snapshot's document (§1).
 - `UNIQUE (tenant_id, id)`.
 - `UNIQUE (tenant_id, snapshot_id, extraction_prompt_version, provider, model)` — query: *requirements
   already extracted for this key → 0 LLM calls* (`load_requirements()`).
@@ -143,6 +151,7 @@ key of `load_requirements()` today).
 | `phase` | `integer NOT NULL DEFAULT 1` CHECK `>= 1` | |
 
 - `UNIQUE (tenant_id, id)`.
+- `UNIQUE (tenant_id, requirement_set_id, id)` — target of the pinned FK from `requirement_statuses` (§1).
 - `UNIQUE (requirement_set_id, req_id)` — one id once per set; query: *all requirements of a set in
   document order* uses it together with `position`.
 - `INDEX (tenant_id, requirement_set_id, position)` — query: *load a set for a check or the CLI*.
@@ -192,6 +201,7 @@ One row per run × linked document: which approved set the PR was checked agains
 | `undocumented_behaviour` | `jsonb NOT NULL` | List of strings; becomes `findings` rows in M3 |
 
 - `UNIQUE (tenant_id, run_id, requirement_set_id)`.
+- `UNIQUE (tenant_id, requirement_set_id, id)` — target of the pinned FK from `requirement_statuses` (§1).
 
 ### 2.9 `requirement_statuses` — INSERT only
 
@@ -199,13 +209,20 @@ One row per run × linked document: which approved set the PR was checked agains
 |---|---|---|
 | `id` | `bigint` PK | |
 | `tenant_id` | `text NOT NULL` | |
-| `run_document_check_id` | `bigint NOT NULL`, FK | Gives the run and the set |
-| `requirement_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_id)` | |
+| `run_document_check_id` | `bigint NOT NULL` | Gives the run |
+| `requirement_set_id` | `bigint NOT NULL` | Copy of the check's set; the two FKs below make it equal to the requirement's set |
+| `requirement_id` | `bigint NOT NULL` | |
 | `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NEEDS_DECISION')` | `NOT_VERIFIED` added in week 9 (ADR-0015) |
 | `reason` | `text NOT NULL` | Model text, untrusted |
 | `diff_quote` | `text NULL` | Verbatim diff lines = evidence quote (ADR-0016) |
 | `evidence_file`, `evidence_symbol` | `text NULL` | ADR-0016; `NULL` until a check prompt version returns them |
 
+- FK `(tenant_id, requirement_set_id, run_document_check_id)` → `run_document_checks (tenant_id,
+  requirement_set_id, id)` and FK `(tenant_id, requirement_set_id, requirement_id)` → `requirements
+  (tenant_id, requirement_set_id, id)`: a status can only name a requirement of the very set its run
+  checked against (§1). Without the shared column both FKs pass for a requirement of another set of
+  the same tenant, and a PR report or a requirement's history would mix two sets.
+- `UNIQUE (run_document_check_id, requirement_id)` — one status per requirement per check.
 - `INDEX (tenant_id, run_document_check_id)` — query: *statuses of one run, to render or audit it*.
 - `INDEX (tenant_id, requirement_id)` — query: *history of one requirement across PRs* (ADR-0016
   feature state, together with `pull_request_merges`, see "What waits").
@@ -263,6 +280,28 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
 - PK `(tenant_id, cache_key)` — query: *exact cache hit* (`load_cached_check_result()`); write:
   `INSERT ... ON CONFLICT DO UPDATE` (a damaged entry is overwritten, as today).
 - `INDEX (last_used_at)` — query: *delete entries unused for 90 days*.
+
+### 2.13 Parallel runs of one PR — to build in week 7
+
+Found in review 2026-11-12, still open in the file storage. Background checks run in worker
+threads with no lock, so two deliveries of one PR (a push and `/drift check`, a few seconds apart):
+
+1. both miss the exact cache and both pay the model (same in `ingest_document()` for a new PRD
+   version) — breaks AP-7 "billed once";
+2. both find no PR comment on the first check and both create one — breaks F-14 "one comment";
+3. an older head that finishes last overwrites the comment of a newer head.
+
+Week-7 fix, in the database so it holds for any number of processes:
+
+- **One run per PR at a time:** a Postgres advisory lock keyed by a hash of
+  `(tenant_id, repository_id, pull_request_number)` around the whole run. The second run waits,
+  then finds the cache entry (0 LLM calls) and updates the existing comment. Open choice: a
+  session-level lock on a dedicated connection (`pg_advisory_lock` / `pg_advisory_unlock`), so no
+  transaction stays open during the LLM call, or a claim row in a small `pull_request_locks` table
+  with an expiry, which also survives a crashed worker. Decide when the session handling is built.
+- **No stale comment:** before publishing, the run re-reads the PR head; if it is no longer the
+  checked `head_sha`, the run records `outcome = 'skipped'` and publishes nothing.
+- Test: two threads, one fake slow LLM client → exactly one LLM call and one comment.
 
 ---
 
@@ -342,6 +381,7 @@ erDiagram
     requirement_statuses {
         bigint id PK
         bigint run_document_check_id FK
+        bigint requirement_set_id FK
         bigint requirement_id FK
         text status
         text diff_quote
@@ -379,6 +419,7 @@ erDiagram
 | D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy, write-once approval + `approval_source` | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check needs "last approved set of document X" in one index lookup |
 | D-8 | `webhook_deliveries`: DynamoDB with TTL from week 21 | Postgres table, deleted after 30 days | Same idea in M2 form; DynamoDB stays the week-21 plan |
 | D-9 | "All tables carry `tenant_id`" | + composite FKs `(tenant_id, id)`; `tenant_id` is a text slug | The FK pair makes a cross-tenant reference impossible, not only unlikely (AP-6). The slug keeps old ledger lines and cache keys (`local`) valid |
+| D-11 | — | Copied parent ids pinned by a shared composite FK (`requirement_statuses.requirement_set_id`, `requirement_sets.source_document_id`) | Two paths to one parent must agree inside a tenant too; found in review 2026-11-12 (a status could name a requirement of another set) |
 | D-10 | — | `data/sources/` copies are not moved to the database | A `prd:` file is read from the base commit on every check; the snapshot keeps what matters. Original `.docx` bytes are not stored (only `source_hash`); tracked-change write-back (week 20) re-reads the original |
 
 ---
