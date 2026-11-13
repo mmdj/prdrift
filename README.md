@@ -7,8 +7,9 @@ It reads the PRD (`.docx` or Markdown), extracts the requirements with an LLM, a
 requirement whether the code change does it, misses it or breaks it. It also lists behaviour that
 the PRD does not describe.
 
-Status: first release `v0.1.0` is tagged. Today PRDrift is a command-line tool and a local HTTP API;
-a service that receives pull requests from GitHub is in progress. Product requirements: [`docs/PRD.md`](docs/PRD.md);
+Status: first release `v0.1.0` is tagged. Today PRDrift is a command-line tool and a local HTTP API
+that also takes GitHub webhooks and comments on the pull request (tested on a sandbox repository);
+all state is still in files under `data/`. Product requirements: [`docs/PRD.md`](docs/PRD.md);
 architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the flow as built:
 [`docs/FLOW.md`](docs/FLOW.md).
 
@@ -30,7 +31,7 @@ and six code changes against it, the same data the cost baseline below is measur
 - **`ingest`** reads a PRD and extracts its requirements. The result is stored under `data/`, so a
   repeat with the same file, prompt, provider and model makes no LLM call.
 - **`check`** checks a code change against the PRD's requirements: a saved diff (`--diff`) or a
-  local repository (`--repo` with `--base` and `--head`). It runs `ingest` first, so you can start
+  local repository (`--repo` with `--base` and `--head`). It runs `ingest` itself, so you can start
   with it.
 - **`ledger`** sums every LLM call in `data/ledger.jsonl` per provider and model: tokens, $, time.
 - **`config`** shows the repository settings (see "Repository config").
@@ -83,27 +84,62 @@ the server log).
 
 ### GitHub webhook
 
-`POST /v1/webhooks/github` receives signed `pull_request` and `issue_comment` deliveries. It answers
-202 at once, and the check runs in the background: settings and PRDs are read from the base commit,
-the diff is checked against every linked PRD, and the result is one PR comment, updated in place. A
-new commit or a `/drift check` comment starts a check; a repeated delivery answers `duplicate` and an
-identical check takes its result from the cache, with no LLM call. Set two values in `.env`:
+`POST /v1/webhooks/github` takes signed `pull_request` and `issue_comment` events, answers 202 at
+once and runs the check in the background. A new or reopened PR, a push, "ready for review" and a
+`/drift check` comment from the owner, a member or a collaborator start a check; drafts are skipped.
+The result is one PR comment, updated in place by the next run. A repeated delivery answers
+`duplicate`, and the same diff against the same PRD comes from the cache with no LLM call.
+
+**Setup.** Two values in `.env`:
 
 | Variable | What it is |
 |---|---|
-| `PRDRIFT_GITHUB_WEBHOOK_SECRET` | The secret of the repository's webhook; without it the route answers 503 |
-| `PRDRIFT_GITHUB_TOKEN` | A fine-grained token for that repository (see `.env.example`); without it a delivery that would start a check gets 503 |
+| `PRDRIFT_GITHUB_WEBHOOK_SECRET` | A random string; the same value goes into the webhook's Secret on GitHub. Without it the route answers 503 |
+| `PRDRIFT_GITHUB_TOKEN` | A fine-grained personal access token for the checked repository only: Contents read-only, Pull requests read and write, Metadata read-only (set by GitHub). Without it every event that would be acted on gets 503 |
 
-A failed check publishes nothing and is written to the server log with its run id, repository and PR
-number; a new push or `/drift check` starts it again. A broken `.prdrift.yml`, a linked PRD that
-cannot be read and a diff that GitHub will not return or that has more than 200 000 characters give
-a PR comment that names the problem, with no LLM call.
+On GitHub: repository Settings → Webhooks → Add webhook, content type `application/json`, the same
+secret, events "Pull requests" and "Issue comments".
+
+**Local runs.** GitHub cannot reach 127.0.0.1, so a [smee.io](https://smee.io) channel relays the
+events: put the channel URL in the webhook's Payload URL and run the relay next to the server. The
+channel is public, so use it only with a test repository.
+
+```bash
+npx smee-client --url https://smee.io/{channel} --target http://127.0.0.1:8000/v1/webhooks/github
+```
+
+**Base branch.** `.prdrift.yml` and every linked PRD are read from the base branch (the commit the
+PR goes into), never from the PR branch: a pull request cannot change its own settings or
+requirements. A PRD must be Markdown and already merged there.
+
+**The comment** (demo PRD and `case2.diff`, shortened):
+
+> **PRDrift: PRD check** · PRD: docs/criteria.md
+>
+> | REQ-ID | Status | Reason | Evidence |
+> |---|---|---|---|
+> | REQ-001 | DONE | Orders 100 or more are multiplied by 0.9, applying a 10% discount. | return total \* 0.9 |
+> | REQ-003 | DONE | Orders under 100 return the total without modification. | return total |
+>
+> **Undocumented behaviour:** None found.
+>
+> **Not implemented in this diff** (not an error, does not block the merge):
+> - REQ-002: The code applies a percentage but does not cap the discount amount at 50.
+>
+> <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · ollama/gemma4:cloud · cost unknown</sub>
+
+A broken `.prdrift.yml`, a linked PRD that is missing, empty or not Markdown, and a diff over 200 000
+characters (or one GitHub refuses as too large) give a short "check not run" comment instead, with no
+LLM call. Any other failure publishes nothing: the server log has the run id, repository and PR
+number, and a new push or `/drift check` starts the check again.
 
 ## Repository config
 
 A repository keeps its settings in `.prdrift.yml`: which PRD covers which code, ignored paths,
 critical categories, the budget per PR check and the triggers (PRD F-13). Every field is optional;
-[`cases/prdrift.yml`](cases/prdrift.yml) is a commented example.
+[`cases/prdrift.yml`](cases/prdrift.yml) is a commented example. Today the webhook uses `documents`,
+`ignored_paths` and `triggers`; `critical_categories` and `budget_usd_per_pr` are checked but not
+used yet.
 
 ```bash
 uv run prdrift config --file cases/prdrift.yml

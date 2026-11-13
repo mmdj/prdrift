@@ -8,7 +8,7 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
+**State:** 2026-11-13: README and this file checked against the code; no code changed. 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
 comment, updated in place by the next push; a redelivered event gave `duplicate`; `/drift check` on a
 checked commit came from the exact cache with 0 LLM calls. The M2 database tables are drafted
 in [`db_schema_draft.md`](db_schema_draft.md); nothing reads or writes a database yet, all state
@@ -63,10 +63,11 @@ flowchart TD
     e_parse -->|"wrong command line, missing file,<br/>--repo without --base / --head"| e_usage(["exit 2, usage on stderr"])
     e_parse -->|"ingest {prd}"| e_ingest["run_ingest(): Flow A"]
     e_parse -->|"check {prd} --diff FILE, or --repo --base --head"| e_check["run_check(): diff first (Flow C or file),<br/>then Flow A (cached), then Flow B with a new run_id"]
-    e_parse -->|"ledger"| e_ledger["run_ledger(): read_ledger()<br/>grouped by provider + model"]
+    e_parse -->|"ledger"| e_ledger["run_ledger(): read_ledger()<br/>grouped by provider + model;<br/>empty ledger: 'ledger is empty'"]
     e_check --> e_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id;<br/>first line says requirements new or reused"]
     e_check -->|"no ledger line: write failed"| e_lost(["cost unknown; exit 0"])
-    e_ledger --> e_sum
+    e_ledger --> e_ledger_sum["accounting.py sum_ledger_entries()<br/>per provider + model: calls, failed, tokens, $, median s"]
+    e_ledger_sum --> e_ok
     e_parse -->|"config --file PATH<br/>(default .prdrift.yml)"| e_config["run_config(): config.load_repository_config()<br/>no file or empty file → defaults; max 64 KB;<br/>events: no aliases, at most 10 levels;<br/>compose: no duplicate keys; then safe_load,<br/>unknown fields fail"]
     e_config -->|"valid"| e_config_ok(["stdout: settings as YAML, defaults filled in; exit 0"])
     e_config -->|"RepositoryConfigError"| e_config_fail(["exit 1, stderr: file + line,<br/>or one line per broken field"])
@@ -241,6 +242,7 @@ flowchart TD
     d_link -->|"diff over 200 000 characters (check_pr.py MAX_DIFF_CHARACTERS)"| d_problem
     d_link -->|"each linked PRD"| d_source["store_linked_document(): read at the base sha,<br/>data/sources/{sha256}/{file name}"]
     d_source -->|"not .md, not in the base commit, or empty"| d_problem
+    d_source -->|"over 1 MB, not UTF-8 or not a file (CodeHostError)"| d_error
     d_source --> d_ingest["ingest_document() with this run_id: Flow A"]
     d_ingest -->|"no requirements: no check_pr call"| d_render
     d_ingest --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>sha256 of the diff, extraction and check_pr prompt versions, provider, model"]
@@ -291,14 +293,16 @@ flowchart TD
     v_patch --> v_url(["comment html_url"])
     v_post --> v_url
     v_pr -->|"401 or 404"| v_setup(["CodeHostSetupError: names the repository, not the token"])
-    v_pr -->|"any 429; 403 with x-ratelimit-remaining 0, retry-after<br/>or 'rate limit' in the message; 5xx; timeout; network error"| v_temp(["CodeHostTemporaryError with retry_at (UTC):<br/>retry-after first, then the hourly reset"])
+    v_pr -->|"any 429; 403 with x-ratelimit-remaining 0, retry-after<br/>or 'rate limit' in the message"| v_temp(["CodeHostTemporaryError with retry_at (UTC):<br/>retry-after first, then the hourly reset;<br/>None when GitHub gives no time"])
+    v_pr -->|"5xx, timeout, network error"| v_temp2(["CodeHostTemporaryError, retry_at None"])
     v_pr -->|"403 otherwise"| v_perm(["CodeHostSetupError: check the token's permissions"])
+    v_pr -->|"any other 4xx"| v_other(["CodeHostError with GitHub's message"])
 ```
 
 The same error mapping (`raise_for_error_status()`) covers every request in the diagram, not only
-the first one. The comment body comes from `render_pull_request_comment(document_checks, run_id,
-model_name, cost_usd)` in `domain/pull_request_comment.py`, or from `render_problem_comment(problem,
-run_id)` when no check could run:
+the first one. The comment body comes from `render_pull_request_comment(document_checks, head_sha,
+run_id, model_name, cost_usd)` in `domain/pull_request_comment.py`, or from
+`render_problem_comment(problem, run_id)` when no check could run:
 
 | Part | What is in it |
 |---|---|
@@ -322,7 +326,7 @@ flowchart TD
     t_event(["PullRequestEvent or IssueCommentEvent"])
     t_event -->|"decide_trigger(event, repository_config)"| t_kind["event type"]
     t_kind -->|"pull_request"| t_pr["action is opened, synchronize, reopened<br/>or ready_for_review; on_pull_request is on; not a draft"]
-    t_kind -->|"issue_comment"| t_comment["action is created; the issue is a PR; first line is /drift check;<br/>comment_command is on; author is OWNER, MEMBER or COLLABORATOR"]
+    t_kind -->|"issue_comment"| t_comment["action is created; the issue is a PR; first line is /drift check<br/>(case and outer spaces ignored);<br/>comment_command is on; author is OWNER, MEMBER or COLLABORATOR"]
     t_pr -->|"all true"| t_start_pr(["Trigger.PULL_REQUEST"])
     t_comment -->|"all true"| t_start_comment(["Trigger.COMMENT_COMMAND"])
     t_pr -->|"first failed condition"| t_skip(["None + INFO log with the reason;<br/>the comment text is never logged"])
@@ -383,7 +387,9 @@ flowchart TD
 
 ## LLM clients (used by the accounting wrapper)
 
-`cli.py` builds one client with `make_llm_client(--provider, --model)` and passes it down;
+Every entry point builds one client with `make_llm_client(provider, model)` and passes it down: `cli.py`
+from `--provider` / `--model`, `checks.py` per request, the webhook per background run, and
+`lifespan()` once at startup only to check the settings;
 `extract_requirements()` and `check_pr()` see only the `LLMClient` port, never a provider. The three
 client classes name the port explicitly (`class AnthropicClient(LLMClient)`); test fakes match it by
 shape only (`typing.Protocol`).
@@ -447,7 +453,7 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `load_repository_config()`, `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `parse_repository_config()` (text from any source), `load_repository_config()` (from disk), `check_repository_path()` (also used by `GitHubClient.get_file_text()`), `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/diff_source.py` | `DiffSource` protocol (abstract `get_pull_request_change`); code host errors `CodeHostError` → `CodeHostSetupError`, `CodeHostTemporaryError` (`retry_at`), `DiffTooLargeError` |
 | `src/prdrift/application/publisher.py` | `Publisher` protocol (abstract `publish_pull_request_comment`, returns the comment URL) |
@@ -457,15 +463,15 @@ flowchart LR
 | `src/prdrift/application/link_pull_request.py` | `find_linked_documents()`: the PRDs a PR belongs to, by changed files and `.prdrift.yml` globs |
 | `src/prdrift/application/triggers.py` | `Trigger` (`Enum`), `decide_trigger()`: whether an event starts a check; every skip logged at INFO |
 | `src/prdrift/domain/pull_request_comment.py` | `PULL_REQUEST_COMMENT_MARKER`, `render_pull_request_comment()` and its escaping helpers |
-| `tests/unit/test_github_client.py` | `GitHubClient` through `httpx.MockTransport` with GitHub-shaped JSON from `tests/fixtures/github/`: diff + files, `per_page=100` and pagination stops (short page, empty page, 3000), 406, 401/404 without the token, rate limit (reset time, retry-after first, bare 429, message), 403 permissions, 5xx, timeout, network error, create / update (URL) / another user's marker |
+| `tests/unit/test_github_client.py` | `GitHubClient` through `httpx.MockTransport` with GitHub-shaped JSON from `tests/fixtures/github/`: diff + files, `per_page=100` and pagination stops (short page, empty page, 3000), 406, 401/404 without the token, rate limit (reset time, retry-after first, bare 429, message), 403 permissions, 5xx, timeout, network error, create / update (URL) / another user's marker; `get_file_text()`: path and ref, byte order mark, 404 → None, 1 MB limit, not UTF-8 |
 | `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`, `sum_run_entries()` (one run, shared by CLI and API); `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; the model's schema is `ExtractedRequirement`, so `req_id`, `quote_key` and `anchor_id` (filled by our code) are hidden from it |
 | `src/prdrift/domain/requirements.py` | `normalise_quote()` (whitespace, case, typography, paired Markdown marks; shared by the quote key and grounding), `collapse_whitespace()`, `make_quote_key()`, `assign_requirement_ids()`, `validate_stored_requirement()` |
 | `tests/unit/test_*.py` | One test file per module above; no test calls a real model |
-| `tests/conftest.py` | autouse fixture: the default ledger and `config.DATA_DIR` point into each test's `tmp_path` |
-| `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json`; rule 4: no `yaml.load` and its unsafe relatives in `src/` (both checked with `ast`) |
-| `tests/unit/test_cli.py` | `prdrift check` / `ledger` / `config` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
+| `tests/conftest.py` | two autouse fixtures: the default ledger and `config.DATA_DIR` point into each test's `tmp_path`; the API settings cache and `app.dependency_overrides` are cleared around every test |
+| `tests/unit/test_architecture_rules.py` | rule 5: only `accounting.py` calls `ask_for_json`; rule 4: no `yaml.load` and its unsafe relatives in `src/`; API endpoint modules do not import `config` (all checked with `ast`) |
+| `tests/unit/test_cli.py` | `prdrift ingest` / `check` / `ledger` / `config` through `cli.main()` with a fake client and a temporary `DATA_DIR`; exit codes 0, 1, 2 |
 | `tests/unit/test_api.py` | `/health` and `/v1/checks` through FastAPI's `TestClient` with a fake client: 200, 422 (incl. size limits, duplicate `req_id`), 502, 503, 504, 500 without the error text; a sent `quote_key` is replaced by the server's; startup fails on a bad provider or timeout |
 | `tests/unit/test_process_pull_request_event.py` | Flow D with fakes: full path, cache hit and miss, no link, draft, errors publish nothing, broken config, missing PRD, large diff |
 | `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `FakeGitHubClient`: DiffSource, Publisher and file reader in one object, files keyed by path and commit; `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |
