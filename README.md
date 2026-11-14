@@ -133,6 +133,43 @@ characters (or one GitHub refuses as too large) give a short "check not run" com
 LLM call. Any other failure publishes nothing: the server log has the run id, repository and PR
 number, and a new push or `/drift check` starts the check again.
 
+## Run the database
+
+PRDrift is moving its state from `data/` files to PostgreSQL with the
+[pgvector](https://github.com/pgvector/pgvector) extension. The commands below start the database
+locally in Docker; the code does not read `PRDRIFT_DATABASE_URL` yet. You need
+[Docker Desktop](https://www.docker.com/products/docker-desktop/) running.
+
+Start it once (pick your own password; the port is open only on this machine, and the named volume
+`prdrift-pgdata` keeps the data when the container is stopped or recreated):
+
+```bash
+docker run -d --name prdrift-db -e POSTGRES_USER=prdrift -e POSTGRES_PASSWORD={password} -e POSTGRES_DB=prdrift -p 127.0.0.1:5432:5432 -v prdrift-pgdata:/var/lib/postgresql/data pgvector/pgvector:pg17
+```
+
+Replace `{password}` with the password itself, without the braces, and put the same password in
+`PRDRIFT_DATABASE_URL` in `.env`.
+
+Stop and start it later (after a reboot, start Docker Desktop first):
+
+```bash
+docker stop prdrift-db
+docker start prdrift-db
+```
+
+Open `psql` inside the container and turn on pgvector (once per database):
+
+```bash
+docker exec -it prdrift-db psql -U prdrift -d prdrift
+```
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+SELECT extname, extversion FROM pg_extension;  -- lists plpgsql and vector
+```
+
+Leave `psql` with `\q`.
+
 ## Repository config
 
 A repository keeps its settings in `.prdrift.yml`: which PRD covers which code, ignored paths,
