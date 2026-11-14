@@ -1,3 +1,5 @@
+import pytest
+
 from prdrift.domain.models import CheckResult, DocumentCheckResult, RequirementStatus
 from prdrift.domain.pull_request_comment import (
     MAX_COMMENT_CHARACTERS,
@@ -20,14 +22,17 @@ def make_status(reason: str = "Matches the rule.", **fields) -> RequirementStatu
     return RequirementStatus(**values)
 
 
-def render(statuses=(), undocumented=(), cost_usd: float | None = 0.0012) -> str:
+def render(
+    statuses=(), undocumented=(), cost_usd: float | None = 0.0012, provider: str = "anthropic"
+) -> str:
     """Render a comment with fixed run id and model."""
     document_check = make_document_check("docs/prd.md", statuses, undocumented)
     return render_pull_request_comment(
         [document_check],
         head_sha=HEAD_SHA,
         run_id="run-abc",
-        model_name="groq/llama-x",
+        provider=provider,
+        model="claude-x",
         cost_usd=cost_usd,
     )
 
@@ -130,12 +135,28 @@ def test_the_footer_has_commit_run_id_model_and_cost():
     assert "commit `abcdef1`" in footer
     assert HEAD_SHA not in footer
     assert "run `run-abc`" in footer
-    assert "groq/llama-x" in footer
+    assert "anthropic/claude-x" in footer
     assert "cost $0.0012" in footer
 
 
-def test_an_unknown_cost_is_said_in_words():
-    assert "cost unknown" in render([make_status()], cost_usd=None)
+def test_an_unknown_cost_of_a_paid_provider_is_said_in_words():
+    footer = render([make_status()], cost_usd=None, provider="anthropic").splitlines()[-1]
+
+    assert "cost unknown" in footer
+
+
+@pytest.mark.parametrize("provider", ["ollama", "ollama-openai", "groq"])
+def test_a_free_provider_is_called_free_not_unknown(provider):
+    footer = render([make_status()], cost_usd=None, provider=provider).splitlines()[-1]
+
+    assert "cost n/a (free provider)" in footer
+    assert "cost unknown" not in footer
+
+
+def test_a_run_with_no_llm_call_costs_zero_on_a_free_provider_too():
+    footer = render([make_status()], cost_usd=0.0, provider="ollama").splitlines()[-1]
+
+    assert "cost $0.0000" in footer
 
 
 def test_a_long_body_is_cut_with_a_note_and_keeps_the_footer():
@@ -147,7 +168,7 @@ def test_a_long_body_is_cut_with_a_note_and_keeps_the_footer():
     assert "_Comment cut to 60000 characters; run `run-abc` has the rest._" in body
     # PRD F-14: model and cost are shown even when the comment is cut.
     assert body.splitlines()[-1].startswith("<sub>PRDrift")
-    assert "groq/llama-x" in body
+    assert "anthropic/claude-x" in body
     assert "cost $0.0012" in body
 
 
@@ -228,7 +249,8 @@ def test_each_prd_gets_its_own_section_in_one_comment():
         ],
         head_sha=HEAD_SHA,
         run_id="run-abc",
-        model_name="groq/llama-x",
+        provider="anthropic",
+        model="claude-x",
         cost_usd=0.0,
     )
 
@@ -242,7 +264,8 @@ def test_a_prd_path_from_the_config_is_made_safe():
         [make_document_check("docs/@team/[x](y)_v1.md", [make_status()])],
         head_sha=HEAD_SHA,
         run_id="run-abc",
-        model_name="m",
+        provider="anthropic",
+        model="m",
         cost_usd=0.0,
     )
 

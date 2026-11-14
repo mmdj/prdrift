@@ -5,13 +5,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from prdrift import config
+from prdrift.application import accounting
 from prdrift.application.accounting import LEDGER_FILE_NAME, read_ledger
 from prdrift.application.llm_client import (
     LLMProviderError,
     LLMResponseError,
     LLMTimeoutError,
 )
-from prdrift.domain.models import CheckResult
+from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.requirements import make_quote_key
 from prdrift.entrypoints.api import checks
 from prdrift.entrypoints.api.app import app
@@ -86,6 +87,33 @@ def test_check_returns_statuses_and_the_run_id_of_its_ledger_line(client):
     assert result["cost_usd"] is None
     ledger_entries = read_ledger(config.DATA_DIR / LEDGER_FILE_NAME)
     assert [entry.run_id for entry in ledger_entries] == [result["run_id"]]
+
+
+def test_a_paid_check_with_a_lost_ledger_line_returns_its_full_cost(client, monkeypatch):
+    def fail_to_write(entry, ledger_path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(accounting, "append_ledger_entry", fail_to_write)
+    use_fake_client(
+        FakeLLMClient(
+            CHECK_ANSWER,
+            provider="anthropic",
+            model="claude-opus-5-5",
+            input_tokens=1000,
+            output_tokens=100,
+        )
+    )
+
+    response = client.post("/v1/checks", json=make_check_body())
+
+    # The response sums the check's entries in memory, so the lost line changes nothing.
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["input_tokens"], result["output_tokens"]) == (1000, 100)
+    assert result["cost_usd"] == pytest.approx(
+        compute_cost_usd("anthropic", "claude-opus-5-5", 1000, 100)
+    )
+    assert read_ledger(config.DATA_DIR / LEDGER_FILE_NAME) == []
 
 
 def test_check_uses_the_llm_client_factory_from_the_override(client):
@@ -216,12 +244,15 @@ def test_unexpected_error_is_500_without_its_text(client, caplog):
 
 def test_server_computes_quote_key_and_ignores_the_one_sent(client, monkeypatch):
     received_requirements = []
+    real_check_pr = checks.check_pr
 
-    def fake_check_pr(requirements, diff, llm_client, run_id, ledger_path):
+    def recording_check_pr(requirements, diff, llm_client, **keyword_arguments):
+        # Records what the route passed, then runs the real check, so the run has its ledger
+        # entry like every real check.
         received_requirements.extend(requirements)
-        return CheckResult(statuses=[], undocumented_behaviour=[])
+        return real_check_pr(requirements, diff, llm_client, **keyword_arguments)
 
-    monkeypatch.setattr(checks, "check_pr", fake_check_pr)
+    monkeypatch.setattr(checks, "check_pr", recording_check_pr)
     use_fake_client(FakeLLMClient(CHECK_ANSWER))
     forged_item = make_requirement_item(quote_key="0" * 64)
 

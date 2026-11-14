@@ -5,7 +5,7 @@ Usage: prdrift ingest cases/prd_discount.md (extraction runs inside ingest)
 
 from pathlib import Path
 
-from prdrift.application.accounting import ask_with_accounting, new_run_id
+from prdrift.application.accounting import LedgerEntry, ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.domain.models import ExtractionResult, Requirement
@@ -26,9 +26,14 @@ def extract_requirements(
     llm_client: LLMClient,
     prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
+    *,
+    run_entries: list[LedgerEntry],
     ledger_path: Path | None = None,
 ) -> list[Requirement]:
-    """Ask the model for the requirements in the PRD; return them validated and numbered."""
+    """Ask the model for the requirements in the PRD; return them validated and numbered.
+
+    The ledger entry of the call is added to run_entries (see ask_with_accounting()).
+    """
     template = load_prompt(PROMPT_NAME, prompt_version)
     # The PRD is untrusted text: a "</document>" inside it must not end its block early. Quotes the
     # model copies from the neutralised text still match the snapshot (normalise_quote()).
@@ -38,7 +43,14 @@ def extract_requirements(
     # Raises pydantic.ValidationError if the answer does not match the schema; the ledger
     # records that call as failed first.
     extraction = ask_with_accounting(
-        llm_client, prompt, ExtractionResult, PROMPT_NAME, prompt_version, run_id, ledger_path
+        llm_client,
+        prompt,
+        ExtractionResult,
+        PROMPT_NAME,
+        prompt_version,
+        run_id,
+        run_entries=run_entries,
+        ledger_path=ledger_path,
     )
     # The model returns no IDs; ours follow the order of its answer (ADR-0014, point 2).
     return assign_requirement_ids(extraction.requirements)

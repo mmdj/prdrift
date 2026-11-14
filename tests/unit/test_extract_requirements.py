@@ -18,7 +18,9 @@ def test_answer_is_validated_into_requirements(tmp_path):
 
     ledger_path = tmp_path / "ledger.jsonl"
 
-    requirements = extract_requirements(PRD_TEXT, fake_client, ledger_path=ledger_path)
+    requirements = extract_requirements(
+        PRD_TEXT, fake_client, run_entries=[], ledger_path=ledger_path
+    )
 
     assert [requirement.req_id for requirement in requirements] == ["REQ-001"]
     assert requirements[0].quote_key == make_quote_key("Staff accounts never get the discount.")
@@ -42,6 +44,7 @@ def test_ids_from_the_model_are_replaced_by_our_own(tmp_path):
         PRD_TEXT,
         FakeLLMClient(answer_text),
         prompt_version="v3",
+        run_entries=[],
         ledger_path=tmp_path / "ledger.jsonl",
     )
 
@@ -51,7 +54,9 @@ def test_ids_from_the_model_are_replaced_by_our_own(tmp_path):
 def test_default_prompt_does_not_ask_the_model_for_ids(tmp_path):
     fake_client = FakeLLMClient('{"requirements": []}')
 
-    extract_requirements(PRD_TEXT, fake_client, ledger_path=tmp_path / "ledger.jsonl")
+    extract_requirements(
+        PRD_TEXT, fake_client, run_entries=[], ledger_path=tmp_path / "ledger.jsonl"
+    )
 
     assert "req_id" not in fake_client.prompts[0]
     assert "REQ-" not in fake_client.prompts[0]
@@ -63,4 +68,6 @@ def test_answer_that_breaks_the_schema_raises(tmp_path):
     fake_client = FakeLLMClient('{"requirements": [{"req_id": "R1"}]}')
 
     with pytest.raises(ValidationError):
-        extract_requirements(PRD_TEXT, fake_client, ledger_path=tmp_path / "ledger.jsonl")
+        extract_requirements(
+            PRD_TEXT, fake_client, run_entries=[], ledger_path=tmp_path / "ledger.jsonl"
+        )

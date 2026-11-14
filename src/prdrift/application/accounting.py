@@ -74,12 +74,18 @@ def ask_with_accounting[ModelT: BaseModel](
     prompt_name: str,
     prompt_version: str,
     run_id: str,
+    # "*": run_entries has no default on purpose. A caller that forgot it would make a run look
+    # cheaper than it was, so forgetting it must be a TypeError, not a silent undercount.
+    *,
+    run_entries: list[LedgerEntry],
     ledger_path: Path | None = None,
 ) -> ModelT:
     """Ask the model, validate its answer into response_model and write one ledger line.
 
     Any failure (provider error, cut answer, answer that breaks the schema) is written with
     ok=False and then raised again unchanged, so the caller sees the same exception.
+    The same entry is added to run_entries, the run's own list in memory: the caller sums it for
+    the run's cost, so a ledger line that could not be written does not change that cost.
     ledger_path None means the default ledger, LEDGER_PATH.
     """
     # Fail fast before paying: a paid model without a price stops here, not after the call.
@@ -113,6 +119,8 @@ def ask_with_accounting[ModelT: BaseModel](
             error=error,
             duration_ms=round((time.perf_counter() - start_time) * 1000),
         )
+        # Before the file write, which may fail, and for failed calls too: their tokens are paid.
+        run_entries.append(entry)
         # Only paid calls: a free provider (Groq) may report cache tokens, but costs nothing anyway.
         has_cache_tokens = bool(entry.cache_read_input_tokens or entry.cache_write_input_tokens)
         if has_cache_tokens and entry.cost_usd is not None:
@@ -228,11 +236,3 @@ def sum_ledger_entries(entries: list[LedgerEntry]) -> LedgerTotals:
         # Median, not mean: one slow "cold start" call would pull the mean far up.
         median_duration_ms=statistics.median(durations),
     )
-
-
-def sum_run_entries(run_id: str, ledger_path: Path | None = None) -> LedgerTotals | None:
-    """Add up the ledger lines of one run; None when the run has no line (the write failed)."""
-    run_entries = [entry for entry in read_ledger(ledger_path) if entry.run_id == run_id]
-    if not run_entries:
-        return None
-    return sum_ledger_entries(run_entries)

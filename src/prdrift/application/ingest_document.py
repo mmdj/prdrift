@@ -17,7 +17,7 @@ from prdrift.adapters.storage.local_files import (
     save_requirements,
     save_snapshot,
 )
-from prdrift.application.accounting import LEDGER_FILE_NAME
+from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient
 from prdrift.domain.grounding import find_ungrounded_ids
@@ -50,12 +50,15 @@ def ingest_document(
     data_dir: Path,
     prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
+    *,
+    run_entries: list[LedgerEntry],
 ) -> IngestResult:
     """Read the document into a snapshot and extract its requirements, reusing stored results.
 
     data_dir has no default: a default would be fixed when this module is imported, so a test that
     forgot it would write into the real data/ folder (tests/conftest.py cannot replace it).
-    run_id groups a new extraction with the rest of a run, so the run's cost includes it.
+    run_id and run_entries group a new extraction with the rest of a run, so the run's cost
+    includes it; reused requirements add nothing to run_entries.
     """
     # Fail fast, before any work, on a format we cannot read.
     read_snapshot = SNAPSHOT_READERS.get(path.suffix.lower())
@@ -91,6 +94,7 @@ def ingest_document(
             llm_client,
             prompt_version,
             run_id=run_id,
+            run_entries=run_entries,
             ledger_path=data_dir / LEDGER_FILE_NAME,
         )
         logger.info("requirements extracted: 1 LLM call")

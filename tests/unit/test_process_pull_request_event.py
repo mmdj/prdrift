@@ -6,6 +6,7 @@ import logging
 import pytest
 
 from prdrift.adapters.storage.local_files import get_check_cache_path
+from prdrift.application import accounting
 from prdrift.application.accounting import read_ledger
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
 from prdrift.application.diff_source import CodeHostTemporaryError, DiffTooLargeError
@@ -206,6 +207,95 @@ def test_a_run_with_no_llm_call_costs_zero_not_unknown(tmp_path, llm_client):
     run_event(github, llm_client, tmp_path)
 
     assert "cost $0.0000" in github.published[1][2]
+
+
+def test_a_run_on_a_free_provider_says_free_provider(tmp_path, llm_client):
+    # The fake is a free provider ("ollama"); its ledger lines have no price.
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    footer = github.published[0][2].splitlines()[-1]
+    assert "cost n/a (free provider)" in footer
+    assert "cost unknown" not in footer
+
+
+def fail_to_write(entry, ledger_path=None):
+    """Stand in for append_ledger_entry when the disk is full."""
+    raise OSError("disk full")
+
+
+def test_a_free_run_with_lost_ledger_lines_still_says_free_provider(
+    tmp_path, monkeypatch, llm_client
+):
+    # The footer sums the run's entries in memory, so a lost ledger line changes nothing.
+    monkeypatch.setattr(accounting, "append_ledger_entry", fail_to_write)
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    footer = github.published[0][2].splitlines()[-1]
+    assert "cost n/a (free provider)" in footer
+    assert "cost unknown" not in footer
+
+
+def make_paid_client(input_tokens: int | None = 1000, output_tokens: int | None = 100):
+    """Return a fake on a paid model: extraction and check each cost the same."""
+    return FakeLLMClient(
+        FULL_ANSWER,
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+
+
+# One extraction and one check, each with 1000 input and 100 output tokens.
+PAID_RUN_COST = 2 * compute_cost_usd("anthropic", "claude-opus-5-5", 1000, 100)
+
+
+def test_a_paid_run_with_lost_ledger_lines_still_shows_its_full_cost(tmp_path, monkeypatch):
+    monkeypatch.setattr(accounting, "append_ledger_entry", fail_to_write)
+    github = make_github()
+
+    run_event(github, make_paid_client(), tmp_path)
+
+    assert f"cost ${PAID_RUN_COST:.4f}" in github.published[0][2].splitlines()[-1]
+
+
+def test_a_paid_run_that_loses_one_of_two_lines_still_shows_its_full_cost(tmp_path, monkeypatch):
+    # Summing the ledger file would show half the price here, as if it were exact.
+    write_ledger_line = accounting.append_ledger_entry
+
+    def fail_for_the_check_call(entry, ledger_path=None):
+        if entry.prompt_name == "check_pr":
+            raise OSError("disk full")
+        write_ledger_line(entry, ledger_path)
+
+    monkeypatch.setattr(accounting, "append_ledger_entry", fail_for_the_check_call)
+    github = make_github()
+
+    run_event(github, make_paid_client(), tmp_path)
+
+    assert len(read_ledger(tmp_path / "ledger.jsonl")) == 1
+    assert f"cost ${PAID_RUN_COST:.4f}" in github.published[0][2].splitlines()[-1]
+
+
+def test_a_paid_run_shows_the_same_cost_as_its_ledger_lines(tmp_path):
+    github = make_github()
+
+    run_event(github, make_paid_client(), tmp_path)
+
+    ledger_cost = sum(entry.cost_usd for entry in read_ledger(tmp_path / "ledger.jsonl"))
+    assert f"cost ${ledger_cost:.4f}" in github.published[0][2].splitlines()[-1]
+
+
+def test_a_paid_call_without_token_counts_says_cost_unknown(tmp_path):
+    github = make_github()
+
+    run_event(github, make_paid_client(input_tokens=None, output_tokens=None), tmp_path)
+
+    assert "cost unknown" in github.published[0][2].splitlines()[-1]
 
 
 def test_new_prompt_version_is_a_cache_miss(tmp_path, llm_client):

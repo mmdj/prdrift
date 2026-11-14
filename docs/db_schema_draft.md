@@ -179,7 +179,7 @@ start is in the log, not in the table, so the row never needs an `UPDATE`.
 | `outcome` | `text NOT NULL` CHECK `IN ('published', 'problem_comment', 'failed', 'skipped')` | |
 | `error_type` | `text NULL` | Exception class name when `failed` |
 | `made_llm_call` | `boolean NOT NULL` | |
-| `cost_usd` | `numeric(12,6) NULL` | Sum from `llm_calls`; `NULL` = unknown |
+| `cost_usd` | `numeric(12,6) NULL` | Sum of the run's ledger entries kept in memory (`run_entries`), so a lost `llm_calls` row does not lower it; `NULL` = free provider, or a paid call without token counts |
 | `started_at`, `finished_at` | `timestamptz NOT NULL` | |
 
 - `UNIQUE (tenant_id, run_id)`.
@@ -245,7 +245,8 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
 | `cost_usd` | `numeric(12,6) NULL` |
 | `ok` | `boolean NOT NULL` |
 
-- `INDEX (tenant_id, run_id)` — query: *cost of one run* (`sum_run_entries()`, the PR comment footer).
+- `INDEX (tenant_id, run_id)` — query: *calls of one run* (support, audit). The PR comment footer
+  does not read it: it sums the run's entries in memory.
 - `INDEX (tenant_id, called_at)` — query: *totals per provider and model over a period*
   (`prdrift ledger`; later the budget per tenant and month, NFR-13).
 

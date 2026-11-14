@@ -176,8 +176,17 @@ def call_check_pr_once_more_after_rate_limit(
     is not made: the error goes to the caller and is recorded for this case.
     """
     ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
+    # print_report() reads the ledger file after all runs, so the entries in memory are not used.
+    run_entries: list[LedgerEntry] = []
     try:
-        return check_pr(requirements, diff, llm_client, run_id=run_id, ledger_path=ledger_path)
+        return check_pr(
+            requirements,
+            diff,
+            llm_client,
+            run_id=run_id,
+            run_entries=run_entries,
+            ledger_path=ledger_path,
+        )
     except LLMProviderError as error:
         is_short_rate_limit = (
             error.status_code == 429
@@ -190,7 +199,14 @@ def call_check_pr_once_more_after_rate_limit(
             "%s: rate limited, waiting %.0f s once", llm_client.provider, error.retry_after_seconds
         )
         time.sleep(error.retry_after_seconds)
-        return check_pr(requirements, diff, llm_client, run_id=run_id, ledger_path=ledger_path)
+        return check_pr(
+            requirements,
+            diff,
+            llm_client,
+            run_id=run_id,
+            run_entries=run_entries,
+            ledger_path=ledger_path,
+        )
 
 
 def run_one_check(

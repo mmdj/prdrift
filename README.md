@@ -126,7 +126,7 @@ requirements. A PRD must be Markdown and already merged there.
 > **Not implemented in this diff** (not an error, does not block the merge):
 > - REQ-002: The code applies a percentage but does not cap the discount amount at 50.
 >
-> <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · ollama/gemma4:cloud · cost unknown</sub>
+> <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · ollama/gemma4:cloud · cost n/a (free provider)</sub>
 
 A broken `.prdrift.yml`, a linked PRD that is missing, empty or not Markdown, and a diff over 200 000
 characters (or one GitHub refuses as too large) give a short "check not run" comment instead, with no

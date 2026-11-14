@@ -9,7 +9,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers
-from prdrift.application.accounting import LEDGER_FILE_NAME, new_run_id, sum_run_entries
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LedgerEntry,
+    new_run_id,
+    sum_ledger_entries,
+)
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, check_pr
 from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
 from prdrift.domain.models import (
@@ -123,11 +128,11 @@ class CheckResponse(BaseModel):
     run_id: str
     statuses: list[RequirementStatus]
     undocumented_behaviour: list[str]
-    # None when the ledger line of this run was lost (accounting.py logged it); the check
-    # itself worked, so the response is still 200.
-    input_tokens: int | None
-    output_tokens: int | None
-    # None for a free provider, or when the ledger line was lost.
+    # Summed from the run's entries in memory, so a ledger line that could not be written
+    # (accounting.py logged it) changes nothing here. A call without token counts adds 0.
+    input_tokens: int
+    output_tokens: int
+    # None for a free provider, or for a paid call whose token counts the provider did not send.
     cost_usd: float | None
 
 
@@ -174,11 +179,19 @@ def create_check(
         return make_error_response(
             503, f"provider {provider} is not configured on this server", run_id
         )
+    # The ledger entries of this check, in memory: the response sums them, so a ledger line that
+    # could not be written does not change the cost the caller sees.
+    run_entries: list[LedgerEntry] = []
     try:
         requirements = [requirement.to_requirement() for requirement in request.requirements]
         llm_client = make_llm_client(provider, request.model)
         check_result = check_pr(
-            requirements, request.diff, llm_client, run_id=run_id, ledger_path=ledger_path
+            requirements,
+            request.diff,
+            llm_client,
+            run_id=run_id,
+            run_entries=run_entries,
+            ledger_path=ledger_path,
         )
     # LLMTimeoutError first: it is a subclass of LLMProviderError.
     except LLMTimeoutError as error:
@@ -197,12 +210,12 @@ def create_check(
         logger.exception("run %s: unexpected error", run_id)
         return make_error_response(500, INTERNAL_ERROR_DETAIL, run_id)
 
-    run_totals = sum_run_entries(run_id, ledger_path)
+    run_totals = sum_ledger_entries(run_entries)
     return CheckResponse(
         run_id=run_id,
         statuses=check_result.statuses,
         undocumented_behaviour=check_result.undocumented_behaviour,
-        input_tokens=run_totals.input_tokens if run_totals else None,
-        output_tokens=run_totals.output_tokens if run_totals else None,
-        cost_usd=run_totals.cost_usd if run_totals else None,
+        input_tokens=run_totals.input_tokens,
+        output_tokens=run_totals.output_tokens,
+        cost_usd=run_totals.cost_usd,
     )

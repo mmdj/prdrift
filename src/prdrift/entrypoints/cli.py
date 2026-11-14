@@ -30,7 +30,6 @@ from prdrift.application.accounting import (
     new_run_id,
     read_ledger,
     sum_ledger_entries,
-    sum_run_entries,
 )
 from prdrift.application.check_pr import check_pr
 from prdrift.application.ingest_document import ingest_document
@@ -157,7 +156,8 @@ def format_run_summary(run_id: str, totals: LedgerTotals) -> str:
 def run_ingest(arguments: argparse.Namespace) -> None:
     """Ingest one PRD and print its requirements and what was reused."""
     llm_client = make_llm_client(arguments.provider, arguments.model)
-    result = ingest_document(arguments.prd, llm_client, data_dir=config.DATA_DIR)
+    # ingest prints no cost: a new extraction's cost is in the ledger, so its entry is not used.
+    result = ingest_document(arguments.prd, llm_client, data_dir=config.DATA_DIR, run_entries=[])
 
     for requirement in result.requirements:
         anchor_id = requirement.anchor_id or "-"
@@ -203,14 +203,22 @@ def run_check(arguments: argparse.Namespace) -> None:
     # The diff comes first: a typo in a branch name must stop the run before any paid LLM call.
     diff = read_diff(arguments)
     # Cached: the first run extracts the requirements, later runs reuse them (0 LLM calls).
-    ingest_result = ingest_document(arguments.prd, llm_client, data_dir=config.DATA_DIR)
+    # The extraction is not in this check's cost (see below), so its entry is not kept.
+    ingest_result = ingest_document(
+        arguments.prd, llm_client, data_dir=config.DATA_DIR, run_entries=[]
+    )
 
-    ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
     # A run id of its own, so the ledger can tell what this PR check cost; extraction is not in
     # it, because one extraction serves many PRs.
     run_id = new_run_id()
+    run_entries: list[LedgerEntry] = []
     check_result = check_pr(
-        ingest_result.requirements, diff, llm_client, run_id=run_id, ledger_path=ledger_path
+        ingest_result.requirements,
+        diff,
+        llm_client,
+        run_id=run_id,
+        run_entries=run_entries,
+        ledger_path=config.DATA_DIR / LEDGER_FILE_NAME,
     )
 
     # Said first, because the run cost below does not include a new extraction: it is paid once
@@ -221,13 +229,9 @@ def run_check(arguments: argparse.Namespace) -> None:
         print("requirements: new (extracted now; its cost is in the ledger, not in this run)")
     print_check_result(check_result)
 
-    run_totals = sum_run_entries(run_id, ledger_path)
-    if run_totals is None:
-        # The ledger write failed and accounting.py logged the lost line. The check itself
-        # worked, so this is not a failed run: say what is missing and exit with 0.
-        print(f"run {run_id}: cost unknown (ledger line lost, see the error log)")
-        return
-    print(format_run_summary(run_id, run_totals))
+    # The entries in memory, not the ledger file read back: a ledger line that could not be
+    # written (accounting.py logged it) does not change what this check cost.
+    print(format_run_summary(run_id, sum_ledger_entries(run_entries)))
 
 
 def run_ledger(arguments: argparse.Namespace) -> None:

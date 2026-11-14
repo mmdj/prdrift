@@ -39,7 +39,12 @@ def test_check_pr_validates_the_answer_and_sends_the_diff(tmp_path):
     ledger_path = tmp_path / "ledger.jsonl"
 
     check_result = check_pr(
-        [requirement], "+    rate = 0.10", fake_client, run_id="pr-7", ledger_path=ledger_path
+        [requirement],
+        "+    rate = 0.10",
+        fake_client,
+        run_id="pr-7",
+        run_entries=[],
+        ledger_path=ledger_path,
     )
 
     assert check_result.statuses[0].status == "DONE"
@@ -63,6 +68,7 @@ def test_check_pr_turns_an_ungrounded_done_into_needs_decision(tmp_path):
         [requirement],
         "+    rate = 0.10",
         FakeLLMClient(answer_text),
+        run_entries=[],
         ledger_path=tmp_path / "ledger.jsonl",
     )
 
@@ -98,7 +104,11 @@ def test_check_pr_drops_unknown_ids_and_adds_skipped_requirements(tmp_path):
     ]
 
     check_result = check_pr(
-        requirements, "+pass", FakeLLMClient(answer_text), ledger_path=tmp_path / "ledger.jsonl"
+        requirements,
+        "+pass",
+        FakeLLMClient(answer_text),
+        run_entries=[],
+        ledger_path=tmp_path / "ledger.jsonl",
     )
 
     statuses = [(status.req_id, status.status, status.reason) for status in check_result.statuses]
@@ -131,6 +141,7 @@ def test_closing_tag_in_the_diff_is_neutralised_and_a_quote_of_it_stays_grounded
         [make_requirement(text="Orders from 100 get 10% off.")],
         diff,
         fake_client,
+        run_entries=[],
         ledger_path=tmp_path / "ledger.jsonl",
     )
 
@@ -148,6 +159,7 @@ def test_placeholder_in_a_requirement_does_not_receive_the_diff(tmp_path):
         [make_requirement(text="Show {diff} only to admins.")],
         "+secret = 1",
         fake_client,
+        run_entries=[],
         ledger_path=tmp_path / "ledger.jsonl",
     )
 

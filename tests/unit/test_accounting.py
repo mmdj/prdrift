@@ -4,10 +4,10 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from prdrift.application.accounting import (
+    LedgerEntry,
     ask_with_accounting,
     new_run_id,
     read_ledger,
-    sum_run_entries,
 )
 from prdrift.application.llm_client import LLMAnswer, LLMProviderError, LLMResponseError
 from prdrift.domain.snapshot import compute_sha256
@@ -23,9 +23,24 @@ class Answer(BaseModel):
 PROMPT = "List the items."
 
 
-def ask(fake_client: FakeLLMClient, ledger_path, run_id: str = "run-1") -> Answer:
+def ask(
+    fake_client: FakeLLMClient,
+    ledger_path,
+    run_id: str = "run-1",
+    run_entries: list[LedgerEntry] | None = None,
+) -> Answer:
+    """Call the wrapper with fixed prompt names; a test that does not read run_entries skips it."""
+    if run_entries is None:
+        run_entries = []
     return ask_with_accounting(
-        fake_client, PROMPT, Answer, "list_items", "v1", run_id, ledger_path=ledger_path
+        fake_client,
+        PROMPT,
+        Answer,
+        "list_items",
+        "v1",
+        run_id,
+        run_entries=run_entries,
+        ledger_path=ledger_path,
     )
 
 
@@ -223,25 +238,57 @@ def test_failed_ledger_write_keeps_the_original_error(tmp_path):
 
 def test_default_ledger_in_tests_is_a_temporary_file(tmp_path):
     # tests/conftest.py points LEDGER_PATH into tmp_path, so a call without ledger_path is safe.
-    ask_with_accounting(make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1")
+    ask_with_accounting(
+        make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1", run_entries=[]
+    )
 
     assert len(read_ledger(tmp_path / "default_ledger.jsonl")) == 1
 
 
-def test_sum_run_entries_adds_only_the_lines_of_that_run(tmp_path):
+def test_the_entry_in_memory_is_the_same_as_the_ledger_line(tmp_path):
     ledger_path = tmp_path / "ledger.jsonl"
-    fake_client = FakeLLMClient('{"items": ["a"]}', input_tokens=10, output_tokens=2)
-    ask(fake_client, ledger_path, run_id="run-1")
-    ask(fake_client, ledger_path, run_id="run-1")
-    ask(fake_client, ledger_path, run_id="run-2")
+    run_entries: list[LedgerEntry] = []
 
-    totals = sum_run_entries("run-1", ledger_path)
+    ask(make_opus_fake(), ledger_path, run_entries=run_entries)
+    ask(make_opus_fake(), ledger_path, run_entries=run_entries)
 
-    assert (totals.call_count, totals.input_tokens, totals.output_tokens) == (2, 20, 4)
+    assert run_entries == read_ledger(ledger_path)
+    assert len(run_entries) == 2
 
 
-def test_sum_run_entries_is_none_for_a_run_without_lines(tmp_path):
-    assert sum_run_entries("lost-run", tmp_path / "ledger.jsonl") is None
+def test_a_failed_call_is_in_memory_too(tmp_path):
+    run_entries: list[LedgerEntry] = []
+    schema_breaking_client = FakeLLMClient(
+        '{"things": []}',
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1_000,
+        output_tokens=200,
+    )
+
+    with pytest.raises(ValidationError):
+        ask(schema_breaking_client, tmp_path / "ledger.jsonl", run_entries=run_entries)
+
+    # The model answered, so the tokens are paid and must count in the run's cost.
+    [entry] = run_entries
+    assert entry.ok is False
+    assert entry.cost_usd == pytest.approx(0.008)
+
+
+def test_a_failed_ledger_write_still_keeps_the_entry_in_memory(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger_path.mkdir()
+    run_entries: list[LedgerEntry] = []
+
+    ask(make_opus_fake(), ledger_path, run_entries=run_entries)
+
+    [entry] = run_entries
+    assert entry.cost_usd == pytest.approx(0.008)
+
+
+def test_forgetting_run_entries_is_an_error_not_a_silent_undercount(tmp_path):
+    with pytest.raises(TypeError, match="run_entries"):
+        ask_with_accounting(make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1")
 
 
 def test_broken_ledger_line_is_skipped_with_a_warning(tmp_path, caplog):

@@ -8,7 +8,11 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-13: README and this file checked against the code; no code changed. 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
+**State:** 2026-11-14: a run's cost (PR comment footer, `prdrift check`, `POST /v1/checks`) is summed
+from its ledger entries in memory: `ask_with_accounting()` adds every entry, failed calls included,
+to the run's `run_entries` list before it writes the ledger file, so a lost ledger line no longer
+lowers the cost or makes it unknown; `sum_run_entries()` is gone. The footer says
+"cost n/a (free provider)" for a free provider, as the CLI does. 2026-11-13: README and this file checked against the code; no code changed. 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
 comment, updated in place by the next push; a redelivered event gave `duplicate`; `/drift check` on a
 checked commit came from the exact cache with 0 LLM calls. The M2 database tables are drafted
 in [`db_schema_draft.md`](db_schema_draft.md); nothing reads or writes a database yet, all state
@@ -64,8 +68,7 @@ flowchart TD
     e_parse -->|"ingest {prd}"| e_ingest["run_ingest(): Flow A"]
     e_parse -->|"check {prd} --diff FILE, or --repo --base --head"| e_check["run_check(): diff first (Flow C or file),<br/>then Flow A (cached), then Flow B with a new run_id"]
     e_parse -->|"ledger"| e_ledger["run_ledger(): read_ledger()<br/>grouped by provider + model;<br/>empty ledger: 'ledger is empty'"]
-    e_check --> e_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id;<br/>first line says requirements new or reused"]
-    e_check -->|"no ledger line: write failed"| e_lost(["cost unknown; exit 0"])
+    e_check --> e_sum["accounting.py sum_ledger_entries(run_entries)<br/>the check's entries in memory, also when the<br/>ledger write failed; first line says requirements new or reused"]
     e_ledger --> e_ledger_sum["accounting.py sum_ledger_entries()<br/>per provider + model: calls, failed, tokens, $, median s"]
     e_ledger_sum --> e_ok
     e_parse -->|"config --file PATH<br/>(default .prdrift.yml)"| e_config["run_config(): config.load_repository_config()<br/>no file or empty file → defaults; max 64 KB;<br/>events: no aliases, at most 10 levels;<br/>compose: no duplicate keys; then safe_load,<br/>unknown fields fail"]
@@ -123,8 +126,8 @@ flowchart TD
     h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])
     h_body -->|"provider not in list_ready_providers():<br/>no API key on this server"| h_503(["503 'provider X is not configured<br/>on this server' + run_id"])
     h_body --> h_route["checks.py create_check(): new run_id,<br/>to_requirement(): quote_key computed on the server<br/>(a sent one is ignored),<br/>factory from Depends(get_llm_client_factory)<br/>(provider or settings.llm_provider),<br/>ledger in Depends(get_data_dir),<br/>check_pr(): Flow B"]
-    h_route --> h_sum["accounting.py sum_run_entries()<br/>ledger lines of this run_id"]
-    h_sum --> h_ok(["200 CheckResponse: run_id, statuses,<br/>undocumented behaviour, tokens, cost_usd<br/>(null tokens when the ledger line was lost)"])
+    h_route --> h_sum["accounting.py sum_ledger_entries(run_entries)<br/>the check's entries in memory"]
+    h_sum --> h_ok(["200 CheckResponse: run_id, statuses,<br/>undocumented behaviour, tokens, cost_usd<br/>(null cost: free provider or no token counts)"])
     h_route -->|"LLMTimeoutError"| h_504(["504 + run_id"])
     h_route -->|"LLMResponseError, LLMProviderError,<br/>answer breaks CheckResult"| h_502(["502 + run_id"])
     h_route -->|"anything else"| h_500(["500 'internal error, see the server log' + run_id;<br/>full error only in the log"])
@@ -301,7 +304,7 @@ flowchart TD
 
 The same error mapping (`raise_for_error_status()`) covers every request in the diagram, not only
 the first one. The comment body comes from `render_pull_request_comment(document_checks, head_sha,
-run_id, model_name, cost_usd)` in `domain/pull_request_comment.py`, or from
+run_id, provider, model, cost_usd)` in `domain/pull_request_comment.py`, or from
 `render_problem_comment(problem, run_id)` when no check could run:
 
 | Part | What is in it |
@@ -311,7 +314,7 @@ run_id, model_name, cost_usd)` in `domain/pull_request_comment.py`, or from
 | Table | `REQ-ID \| Status \| Reason \| Evidence` for every status except `MISSING`; "No requirements were checked." when there are no statuses at all |
 | Undocumented behaviour | one list line per item; "None found." when empty |
 | Not implemented in this diff | only when there are `MISSING` items: an open section with neutral wording (forgotten or planned for a later PR, no merge block; PRD OQ-9) and one list line per item |
-| Footer | short commit id (a later push can make the comment out of date; there is no debounce yet), run id, provider/model, cost ("cost unknown" when the ledger has no price or lost the line; $0.0000 when the run made no LLM call); kept when the comment is cut |
+| Footer | short commit id (a later push can make the comment out of date; there is no debounce yet), run id, provider/model, cost summed from the run's ledger entries in memory, so a lost ledger line changes nothing (the dollar amount; "cost n/a (free provider)" when the run's provider is in `FREE_PROVIDERS`, as in the CLI; "cost unknown" when no call of a paid run came back with token counts (a run where only some calls lack them shows the sum of the priced ones); $0.0000 when the run made no LLM call); kept when the comment is cut |
 | Model text (reason, evidence, behaviour), PRD path, problem text | marker removed (repeated until none is left), `\` doubled, `<` `>` as `&lt;` `&gt;`, Markdown marks (square brackets, `!`, the backtick, `*`, `_`, `~`) with a backslash (no links, images or bold; a bare URL is still linked by GitHub), `@` + zero-width space; in a cell `\|` escaped and new lines as `<br>`; a list item is one line, and a leading `#`, `+`, `-` or `1.` is escaped |
 | Size | the part above the footer is cut so the whole comment fits 60 000 characters, with a note naming the run (GitHub's limit is 65 536) |
 
@@ -370,7 +373,7 @@ text (ADR-0003 §1, §7).
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    g_caller(["extract_requirements() or check_pr()<br/>prompt, response model, prompt name and version, run_id"])
+    g_caller(["extract_requirements() or check_pr()<br/>prompt, response model, prompt name and version, run_id,<br/>run_entries (required: the run's list in memory)"])
     g_caller --> g_price["domain/cost.py<br/>check_price_is_known()"]
     g_price -->|"paid model without a price"| g_noprice(["ValueError before any call"])
     g_price --> g_call["LLMClient.ask_for_json()<br/>see LLM clients"]
@@ -379,6 +382,7 @@ flowchart TD
     g_validate -->|"ValidationError"| g_line
     g_validate -->|"valid"| g_line["application/accounting.py LedgerEntry<br/>tokens, cache tokens, ms, cost_usd, ok, error_type,<br/>model_version, input_hash, tenant_id, stop_reason"]
     g_line --> g_cost["domain/cost.py<br/>compute_cost_usd(): None for free providers"]
+    g_line --> g_memory(["run_entries.append(), before the file write and<br/>for failed calls too; the caller sums the list<br/>for the run's cost (footer, CLI, API)"])
     g_line --> g_file(["data/ledger.jsonl, one JSON line per call;<br/>read_ledger() reads it back,<br/>skips a broken line with a WARNING"])
     g_line -->|"write fails: OSError"| g_lost(["ERROR log with the whole line;<br/>the answer or the original error still goes on"])
     g_file -->|"failed call"| g_raise(["the same exception reaches the caller"])
@@ -464,7 +468,7 @@ flowchart LR
 | `src/prdrift/application/triggers.py` | `Trigger` (`Enum`), `decide_trigger()`: whether an event starts a check; every skip logged at INFO |
 | `src/prdrift/domain/pull_request_comment.py` | `PULL_REQUEST_COMMENT_MARKER`, `render_pull_request_comment()` and its escaping helpers |
 | `tests/unit/test_github_client.py` | `GitHubClient` through `httpx.MockTransport` with GitHub-shaped JSON from `tests/fixtures/github/`: diff + files, `per_page=100` and pagination stops (short page, empty page, 3000), 406, 401/404 without the token, rate limit (reset time, retry-after first, bare 429, message), 403 permissions, 5xx, timeout, network error, create / update (URL) / another user's marker; `get_file_text()`: path and ref, byte order mark, 404 → None, 1 MB limit, not UTF-8 |
-| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals`, `sum_run_entries()` (one run, shared by CLI and API); `data/ledger.jsonl` |
+| `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals` (also of one run's `run_entries`, for the footer, CLI and API); `data/ledger.jsonl` |
 | `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
 | `src/prdrift/domain/models.py` | All data shapes; the model's schema is `ExtractedRequirement`, so `req_id`, `quote_key` and `anchor_id` (filled by our code) are hidden from it |
 | `src/prdrift/domain/requirements.py` | `normalise_quote()` (whitespace, case, typography, paired Markdown marks; shared by the quote key and grounding), `collapse_whitespace()`, `make_quote_key()`, `assign_requirement_ids()`, `validate_stored_requirement()` |

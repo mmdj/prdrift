@@ -6,6 +6,7 @@ from prdrift import config
 from prdrift.application import accounting
 from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, append_ledger_entry
 from prdrift.application.llm_client import LLMResponseError, LLMTimeoutError
+from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange
 from prdrift.entrypoints import cli
 from tests.fakes import FakeLLMClient
@@ -42,8 +43,8 @@ CHECK_ANSWER = json.dumps(
 class ScriptedLLMClient(FakeLLMClient):
     """A fake that gives the next answer from a list on every call: extraction, then check."""
 
-    def __init__(self, answer_texts: list[str]) -> None:
-        super().__init__(answer_texts[0])
+    def __init__(self, answer_texts: list[str], **fake_options) -> None:
+        super().__init__(answer_texts[0], **fake_options)
         self.answer_texts = answer_texts
 
     def ask_for_json(self, prompt, json_schema):
@@ -223,7 +224,35 @@ def test_lost_ledger_line_does_not_fail_the_check(tmp_path, monkeypatch, capsys)
     output = capsys.readouterr().out
     assert exit_code == 0
     assert "REQ-001 | DONE" in output
-    assert "cost unknown (ledger line lost, see the error log)" in output
+    # The summary comes from the run's entries in memory, so the lost line changes nothing.
+    assert "cost n/a (free provider)" in output.splitlines()[-1]
+    assert "cost unknown" not in output
+
+
+def test_a_paid_check_with_a_lost_ledger_line_prints_its_full_cost(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    paid_client = ScriptedLLMClient(
+        [EXTRACTION_ANSWER, CHECK_ANSWER],
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1000,
+        output_tokens=100,
+    )
+    use_fake_client(monkeypatch, paid_client)
+
+    def fail_to_write(entry, ledger_path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(accounting, "append_ledger_entry", fail_to_write)
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    # The run is the check call only: the extraction's cost stays outside it.
+    check_cost = compute_cost_usd("anthropic", "claude-opus-5-5", 1000, 100)
+    summary = capsys.readouterr().out.splitlines()[-1]
+    assert exit_code == 0
+    assert "1000 in / 100 out tokens" in summary
+    assert f"cost ${check_cost:.4f}" in summary
 
 
 def test_ingest_prints_requirements_and_what_was_reused(tmp_path, monkeypatch, capsys):

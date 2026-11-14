@@ -34,8 +34,8 @@ from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
+    LedgerEntry,
     new_run_id,
-    read_ledger,
     sum_ledger_entries,
 )
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
@@ -152,10 +152,16 @@ def run_once(
     run_id = new_run_id()
     ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
     requirements: list[Requirement] = []
+    run_entries: list[LedgerEntry] = []
     error_text = None
     try:
         requirements = extract_requirements(
-            prd_markdown, llm_client, prompt_version, run_id=run_id, ledger_path=ledger_path
+            prd_markdown,
+            llm_client,
+            prompt_version,
+            run_id=run_id,
+            run_entries=run_entries,
+            ledger_path=ledger_path,
         )
     except (ValidationError, LLMResponseError, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server are setup errors, not results: stop the eval.
@@ -164,8 +170,9 @@ def run_once(
         # A broken answer or a temporary provider failure (429, 5xx) is a result too:
         # record it and let the other repeats run.
         error_text = str(error).splitlines()[0]
-    run_entries = [entry for entry in read_ledger(ledger_path) if entry.run_id == run_id]
-    # No entries only when the ledger write failed (accounting.py logged the lost line).
+    # The call's entry is in memory even when the ledger write failed. Every error caught above
+    # comes after the call, so the list is never empty here; the check stays as a guard in case
+    # the except clause grows.
     totals = sum_ledger_entries(run_entries) if run_entries else None
 
     key_phrases = [expected.phrase for expected in expected_phrases]

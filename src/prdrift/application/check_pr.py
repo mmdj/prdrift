@@ -6,7 +6,7 @@ Usage: prdrift check cases/criteria.md --diff cases/case3.diff
 import logging
 from pathlib import Path
 
-from prdrift.application.accounting import ask_with_accounting, new_run_id
+from prdrift.application.accounting import LedgerEntry, ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.domain.grounding import find_status_problems
@@ -94,9 +94,14 @@ def check_pr(
     llm_client: LLMClient,
     prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
+    *,
+    run_entries: list[LedgerEntry],
     ledger_path: Path | None = None,
 ) -> CheckResult:
-    """Ask the model for the status of every requirement in this diff and return it checked."""
+    """Ask the model for the status of every requirement in this diff and return it checked.
+
+    The ledger entry of the call is added to run_entries (see ask_with_accounting()).
+    """
     template = load_prompt(PROMPT_NAME, prompt_version)
     requirements_text = format_requirements_for_prompt(requirements)
     # Both blocks are untrusted text (the PRD and the PR author's code): a closing tag inside them
@@ -113,7 +118,14 @@ def check_pr(
     # Raises pydantic.ValidationError if the answer does not match the schema; the ledger
     # records that call as failed first.
     model_result = ask_with_accounting(
-        llm_client, prompt, CheckResult, PROMPT_NAME, prompt_version, run_id, ledger_path
+        llm_client,
+        prompt,
+        CheckResult,
+        PROMPT_NAME,
+        prompt_version,
+        run_id,
+        run_entries=run_entries,
+        ledger_path=ledger_path,
     )
     # The gate checks quotes against the original diff: a quote copied from the neutralised text
     # still matches, because normalise_quote() folds "<\/" back to "</".

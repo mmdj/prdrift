@@ -40,7 +40,9 @@ def write_prd(tmp_path: Path, text: str = PRD_TEXT) -> Path:
 
 
 def ingest(path: Path, fake_client: FakeLLMClient, data_dir: Path, prompt_version: str = "v1"):
-    return ingest_document(path, fake_client, prompt_version=prompt_version, data_dir=data_dir)
+    return ingest_document(
+        path, fake_client, prompt_version=prompt_version, data_dir=data_dir, run_entries=[]
+    )
 
 
 def test_second_ingest_reuses_everything(tmp_path):

@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
-from prdrift.application.accounting import new_run_id
+from prdrift.application.accounting import LedgerEntry, new_run_id
 from prdrift.application.check_pr import check_pr
 from prdrift.application.extract_requirements import extract_requirements
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
@@ -71,8 +71,12 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
     start_time = time.perf_counter()
     # One run id for all calls of this eval, so the ledger shows what the whole run cost.
     run_id = new_run_id()
+    # This spike prints no cost; the whole run is in the ledger under run_id.
+    run_entries: list[LedgerEntry] = []
     try:
-        requirements = extract_requirements(criteria_markdown, llm_client, run_id=run_id)
+        requirements = extract_requirements(
+            criteria_markdown, llm_client, run_id=run_id, run_entries=run_entries
+        )
     except ANSWER_ERRORS as error:
         if not is_rejected_answer(error):
             raise
@@ -89,7 +93,9 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
         diff = (CASES_DIR / f"{case_name}.diff").read_text(encoding="utf-8")
         print(f"=== {case_name} ===")
         try:
-            check_result = check_pr(requirements, diff, llm_client, run_id=run_id)
+            check_result = check_pr(
+                requirements, diff, llm_client, run_id=run_id, run_entries=run_entries
+            )
             answers = actual_answers(check_result)
         except ANSWER_ERRORS as error:
             if not is_rejected_answer(error):

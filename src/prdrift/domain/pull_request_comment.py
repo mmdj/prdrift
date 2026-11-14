@@ -16,6 +16,7 @@ text is untrusted (rule 4). Before it goes into the comment it is made harmless:
 import re
 from collections.abc import Sequence
 
+from prdrift.domain.cost import FREE_PROVIDERS
 from prdrift.domain.models import DocumentCheckResult, RequirementStatus
 
 # Hidden in the rendered comment; the publisher finds our comment by it on the next run.
@@ -78,11 +79,15 @@ def make_list_item(text: str) -> str:
     return NUMBERED_LIST_START.sub(r"\1\\\2", line)
 
 
-def format_cost(cost_usd: float | None) -> str:
-    """Return the run's cost for the footer, or "cost unknown" when the ledger has no price."""
-    if cost_usd is None:
-        return "cost unknown"
-    return f"cost ${cost_usd:.4f}"
+def format_cost(cost_usd: float | None, provider: str) -> str:
+    """Return the run's cost for the footer: the dollar amount, "n/a (free provider)" or unknown."""
+    if cost_usd is not None:
+        return f"cost ${cost_usd:.4f}"
+    # None comes from a free provider or from a paid call without token counts. One run uses one
+    # provider, so the provider name tells the two apart. The words match the CLI.
+    if provider in FREE_PROVIDERS:
+        return "cost n/a (free provider)"
+    return "cost unknown"
 
 
 def cut_to_comment_limit(main_part: str, footer: str, run_id: str) -> str:
@@ -146,17 +151,18 @@ def render_pull_request_comment(
     *,
     head_sha: str,
     run_id: str,
-    model_name: str,
+    provider: str,
+    model: str,
     cost_usd: float | None,
 ) -> str:
     """Return the Markdown body of the PR comment: marker, one section per PRD, footer."""
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
     main_part = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n{sections}"
     # The commit tells a reader when a newer push has made this comment out of date. head_sha,
-    # run_id and model_name are ours, not the model's, so they go in as they are.
+    # run_id, provider and model are ours, not the model's, so they go in as they are.
     footer = (
         f"<sub>PRDrift · commit `{head_sha[:SHORT_COMMIT_SHA_CHARACTERS]}` · run `{run_id}` · "
-        f"{model_name} · {format_cost(cost_usd)}</sub>"
+        f"{provider}/{model} · {format_cost(cost_usd, provider)}</sub>"
     )
     return cut_to_comment_limit(main_part, footer, run_id)
 

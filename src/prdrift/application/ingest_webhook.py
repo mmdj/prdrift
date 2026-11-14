@@ -11,7 +11,6 @@ import hmac
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from prdrift.adapters.storage.local_files import (
@@ -22,8 +21,9 @@ from prdrift.adapters.storage.local_files import (
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
+    LedgerEntry,
     new_run_id,
-    sum_run_entries,
+    sum_ledger_entries,
 )
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
 from prdrift.application.diff_source import DiffSource, DiffTooLargeError
@@ -66,14 +66,6 @@ class LinkedDocumentError(Exception):
 
 class DiffOverLimitError(Exception):
     """The diff is too long for one paid check; the message goes into the PR comment."""
-
-
-@dataclass(frozen=True)
-class DocumentRun:
-    """What checking one linked PRD gave, and whether it needed the model."""
-
-    document_check: DocumentCheckResult
-    made_llm_call: bool
 
 
 def verify_github_signature(secret: str, body: bytes, header: str | None) -> bool:
@@ -167,21 +159,26 @@ def check_document(
     data_dir: Path,
     check_prompt_version: str,
     run_id: str,
-) -> DocumentRun:
-    """Check the diff against one stored PRD, or take the same check from the exact cache."""
+    run_entries: list[LedgerEntry],
+) -> DocumentCheckResult:
+    """Check the diff against one stored PRD, or take the same check from the exact cache.
+
+    Every LLM call made here adds its ledger entry to run_entries; a cached step adds none.
+    """
     ingest_result = ingest_document(
-        source_path, llm_client, data_dir, prompt_version=EXTRACTION_PROMPT_VERSION, run_id=run_id
+        source_path,
+        llm_client,
+        data_dir,
+        prompt_version=EXTRACTION_PROMPT_VERSION,
+        run_id=run_id,
+        run_entries=run_entries,
     )
-    made_llm_call = not ingest_result.reused_requirements
 
     # A check with no requirements would pay for the whole diff and could report nothing.
     if not ingest_result.requirements:
         logger.info("run %s: %s has no requirements: no check", run_id, document_name)
         empty_result = CheckResult(statuses=[], undocumented_behaviour=[])
-        return DocumentRun(
-            DocumentCheckResult(document_name=document_name, check_result=empty_result),
-            made_llm_call,
-        )
+        return DocumentCheckResult(document_name=document_name, check_result=empty_result)
 
     cache_key = make_check_cache_key(
         content_hash=ingest_result.snapshot.content_hash,
@@ -199,9 +196,9 @@ def check_document(
             llm_client,
             prompt_version=check_prompt_version,
             run_id=run_id,
+            run_entries=run_entries,
             ledger_path=data_dir / LEDGER_FILE_NAME,
         )
-        made_llm_call = True
         try:
             save_cached_check_result(cache_key, check_result, data_dir)
         except OSError:
@@ -211,21 +208,17 @@ def check_document(
     else:
         logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
 
-    return DocumentRun(
-        DocumentCheckResult(document_name=document_name, check_result=check_result),
-        made_llm_call,
-    )
+    return DocumentCheckResult(document_name=document_name, check_result=check_result)
 
 
-def find_run_cost(run_id: str, data_dir: Path, made_llm_call: bool) -> float | None:
-    """Return what this run cost in USD, or None when the cost is not known."""
-    # Without a call the ledger has no line for this run, and that means $0, not "unknown".
-    if not made_llm_call:
+def compute_run_cost(run_entries: list[LedgerEntry]) -> float | None:
+    """Return what the run cost in USD; None for a free provider or a call without token counts."""
+    # A run that took everything from the caches made no call, and that means $0, not "unknown".
+    if not run_entries:
         return 0.0
-    run_totals = sum_run_entries(run_id, data_dir / LEDGER_FILE_NAME)
-    if run_totals is None:
-        return None
-    return run_totals.cost_usd
+    # The entries in memory, not the ledger file read back: a ledger line that could not be
+    # written must not make the run look cheaper.
+    return sum_ledger_entries(run_entries).cost_usd
 
 
 def build_checks_comment(
@@ -241,12 +234,14 @@ def build_checks_comment(
     run_id: str,
 ) -> str:
     """Check the diff against every linked PRD and return one comment with a section per PRD."""
-    document_runs = []
+    # The ledger entries of this run, in memory, for the cost in the footer.
+    run_entries: list[LedgerEntry] = []
+    document_checks = []
     for document in linked_documents:
         source_path = store_linked_document(
             document, repository, base_sha, read_file_text, data_dir
         )
-        document_runs.append(
+        document_checks.append(
             check_document(
                 document_name=document.prd,
                 source_path=source_path,
@@ -255,15 +250,16 @@ def build_checks_comment(
                 data_dir=data_dir,
                 check_prompt_version=check_prompt_version,
                 run_id=run_id,
+                run_entries=run_entries,
             )
         )
-    made_llm_call = any(document_run.made_llm_call for document_run in document_runs)
     return render_pull_request_comment(
-        [document_run.document_check for document_run in document_runs],
+        document_checks,
         head_sha=code_change.head_sha,
         run_id=run_id,
-        model_name=f"{llm_client.provider}/{llm_client.model}",
-        cost_usd=find_run_cost(run_id, data_dir, made_llm_call),
+        provider=llm_client.provider,
+        model=llm_client.model,
+        cost_usd=compute_run_cost(run_entries),
     )
 
 
