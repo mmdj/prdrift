@@ -182,14 +182,18 @@ uv run --env-file .env alembic upgrade head
 the SQL without running it, add `--sql`. To look at one table, open `psql` as above and type
 `\d+ requirements`.
 
-The migration tests need an empty database of their own, because every test ends with a
-downgrade that drops the tables. Create it once and name it in `PRDRIFT_TEST_DATABASE_URL`
-(see `.env.example`); without that variable the tests are skipped:
+The database tests in `tests/integration/` need an empty database of their own: they migrate it
+once per run, roll back every test's rows, and drop the tables at the end. Create it once and
+name it in `PRDRIFT_TEST_DATABASE_URL` in `.env` (see `.env.example`):
 
 ```bash
 docker exec prdrift-db createdb -U prdrift prdrift_test
-uv run --env-file .env pytest tests/integration/test_postgres_migrations.py
+uv run --env-file .env pytest tests/integration
 ```
+
+Without that variable, or with the container stopped, the database tests are skipped with the
+reason, so `uv run pytest` works without Docker. CI runs them on a PostgreSQL service container
+and sets `PRDRIFT_TEST_DATABASE_REQUIRED=1`, which turns that skip into a failure.
 
 ## Repository config
 

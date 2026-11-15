@@ -18,6 +18,26 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
+
+    # A PostgreSQL next to the job for tests/integration, the same image as the local container
+    # (README, "Run the database"). It lives only while the job runs and is reachable only from
+    # it, so its password is not a secret.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: prdrift
+          POSTGRES_PASSWORD: prdrift_ci
+          POSTGRES_DB: prdrift_test
+        ports:
+          - 5432:5432
+        # The job waits until the database answers, so the tests never meet a starting server.
+        options: >-
+          --health-cmd "pg_isready -U prdrift -d prdrift_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Get the code
         uses: actions/checkout@v7
@@ -41,8 +61,13 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check .
 
+      # REQUIRED=1: without the database the integration tests fail instead of being skipped, so
+      # a green run always means they ran.
       - name: Tests
         run: uv run pytest
+        env:
+          PRDRIFT_TEST_DATABASE_URL: postgresql+psycopg://prdrift:prdrift_ci@127.0.0.1:5432/prdrift_test
+          PRDRIFT_TEST_DATABASE_REQUIRED: "1"
 
       - name: PRD.md and PRD.ru.md in sync
         run: uv run python scripts/check_docs_sync.py

@@ -167,7 +167,8 @@ prdrift/
 ├── tests/                          # conftest.py (data/ → tmp_path; API dependency overrides and
 │                                   #   settings cache reset per test), fakes.py (FakeLLMClient),
 │                                   #   unit/, contract/, integration/ (real git; Postgres via
-│                                   #   PRDRIFT_TEST_DATABASE_URL)
+│                                   #   PRDRIFT_TEST_DATABASE_URL: conftest.py migrates once and
+│                                   #   rolls back each test; a service container in CI)
 ├── cases/                          # hand-labelled PRDs, diffs, expected statuses (used by experiments/ and tests)
 ├── scripts/                        # check_docs_sync.py (PRD.md ↔ PRD.ru.md)
 ├── data/                           # git-ignored, until Postgres (wk 7): ledger.jsonl,
@@ -362,7 +363,7 @@ and after the call so a retry never duplicates a subtask or comment.
 | Tests | `pytest`: unit → contract (recorded fixtures, no live LLM) → integration (Postgres in Docker) | 3 (first unit tests), 11 (suite) |
 | Architecture rule | `import-linter` | 11 |
 | Pre-commit | `pre-commit` (ruff, docs sync check) | 11 |
-| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync per push (5); types and import-linter (8 / 11); smoke eval gate on PRs that touch `prompts/` or `src/` (11), full evals on manual trigger; deploy (22) | 5 / 22 |
+| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync per push (5); integration tests on a PostgreSQL service container, failing instead of skipping without it (7); types and import-linter (8 / 11); smoke eval gate on PRs that touch `prompts/` or `src/` (11), full evals on manual trigger; deploy (22) | 5 / 22 |
 | Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
 | Decisions | ADR per architectural decision | 2 |
 | Code conventions | ADR-0012: descriptive names, plain English, idiomatic Python, `logging` not `print` | 3 |

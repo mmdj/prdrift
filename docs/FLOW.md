@@ -13,7 +13,8 @@ the SQLAlchemy classes of `tenants`, `repositories`, `source_documents`, `snapsh
 `requirement_sets` and `requirements` (draft §2.1–§2.6), and Alembic revision `0001` creates them
 with the tenant `local` (`uv run --env-file .env alembic upgrade head`). `config.read_database_url()`
 reads `PRDRIFT_DATABASE_URL` for Alembic only; no flow reads or writes the database yet, all state
-is still in `data/`. 2026-11-14: a run's cost (PR comment footer, `prdrift check`, `POST /v1/checks`) is summed
+is still in `data/`. CI runs the migration and every key and check of these tables on a PostgreSQL
+service container (`tests/integration/`). 2026-11-14: a run's cost (PR comment footer, `prdrift check`, `POST /v1/checks`) is summed
 from its ledger entries in memory: `ask_with_accounting()` adds every entry, failed calls included,
 to the run's `run_entries` list before it writes the ledger file, so a lost ledger line no longer
 lowers the cost or makes it unknown; `sum_run_entries()` is gone. The footer says
@@ -469,7 +470,7 @@ flowchart LR
 | `src/prdrift/application/webhook_events.py` | Pydantic models of the GitHub payload fields PRDrift reads; a module of its own so that `triggers.py` and `ingest_webhook.py` do not import each other |
 | `src/prdrift/application/ingest_webhook.py` | `verify_github_signature()`, `process_pull_request_event()` (Flow D), `make_check_cache_key()` |
 | `src/prdrift/adapters/storage/postgres.py` | `Base` (naming convention, `str` → `text`, `datetime` → `timestamptz`) and the table classes `TenantRow`, `RepositoryRow`, `SourceDocumentRow`, `SnapshotRow`, `RequirementSetRow`, `RequirementRow`; no queries yet. Used only by `alembic/env.py` and the tests |
-| `alembic/env.py`, `alembic/versions/0001_*.py` | Migrations: the URL from `config.read_database_url()`, `target_metadata = Base.metadata`; revision `0001` = the six tables + seed tenant `local`, `downgrade()` drops them. `tests/unit/test_postgres_tables.py` compares its offline SQL with the models; `tests/integration/test_postgres_migrations.py` runs it on a real database |
+| `alembic/env.py`, `alembic/versions/0001_*.py` | Migrations: the URL from `config.read_database_url()`, `target_metadata = Base.metadata`; revision `0001` = the six tables + seed tenant `local`, `downgrade()` drops them. `tests/unit/test_postgres_tables.py` compares its offline SQL with the models; on a real database (`tests/integration/conftest.py`: one upgrade per run, a rolled-back transaction per test; in CI a service container) `test_postgres_migrations.py` checks upgrade, schema and downgrade, `test_postgres_constraints.py` every key and check of the six tables |
 | `src/prdrift/adapters/storage/local_files.py` | snapshots, requirements, `save_source_document()`, `remember_delivery()`, exact cache; every write is atomic, with a temporary file of its own and no newline translation |
 | `src/prdrift/application/link_pull_request.py` | `find_linked_documents()`: the PRDs a PR belongs to, by changed files and `.prdrift.yml` globs |
 | `src/prdrift/application/triggers.py` | `Trigger` (`Enum`), `decide_trigger()`: whether an event starts a check; every skip logged at INFO |
