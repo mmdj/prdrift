@@ -69,6 +69,15 @@ GITHUB_WEBHOOK_SECRET = os.environ.get("PRDRIFT_GITHUB_WEBHOOK_SECRET") or None
 # the webhook secret. Never log this value, and never put it in an error message.
 GITHUB_TOKEN = os.environ.get("PRDRIFT_GITHUB_TOKEN") or None
 
+# SQLAlchemy URL of the PostgreSQL database, e.g. "postgresql+psycopg://prdrift:...@127.0.0.1:5432/
+# prdrift" ("+psycopg" names the driver). None when unset or empty. Checked by read_database_url()
+# only where the database is used (Alembic today), for the same reason as LLM_PROVIDER: programs
+# that keep their state in data/ must still run without it. The URL holds the password, so never
+# log it.
+DATABASE_URL = os.environ.get("PRDRIFT_DATABASE_URL") or None
+# The placeholder that .env.example puts where the password goes.
+DATABASE_PASSWORD_PLACEHOLDER = "{password}"
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
@@ -90,6 +99,25 @@ def read_llm_timeout_seconds() -> float:
             f"got {LLM_TIMEOUT_SECONDS_TEXT!r}"
         )
     return timeout_seconds
+
+
+def read_database_url() -> str:
+    """Return PRDRIFT_DATABASE_URL; fail fast when it is missing or still holds the placeholder."""
+    if DATABASE_URL is None:
+        # uv does not read .env by itself, so a forgotten --env-file looks like a missing URL.
+        raise ValueError(
+            "PRDRIFT_DATABASE_URL is not set; put the database URL in .env "
+            "(see .env.example and 'Run the database' in README.md) "
+            "and run with 'uv run --env-file .env ...'"
+        )
+    if DATABASE_PASSWORD_PLACEHOLDER in DATABASE_URL:
+        # Without this check the database answers "password authentication failed", which
+        # sends people looking for a wrong password instead of a missing one.
+        raise ValueError(
+            f"PRDRIFT_DATABASE_URL still contains {DATABASE_PASSWORD_PLACEHOLDER}; "
+            "replace it with the database password"
+        )
+    return DATABASE_URL
 
 
 def configure_logging() -> None:

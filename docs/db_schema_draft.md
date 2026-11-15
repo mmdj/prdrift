@@ -1,7 +1,8 @@
 # Database schema draft — M2
 
-**Status:** draft on paper, 2026-11-11. No SQL, no code yet. The M2 database work turns it into Alembic
-migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
+**Status:** draft on paper, 2026-11-11. 2026-11-15: §2.1–§2.6 built as code
+(`src/prdrift/adapters/storage/postgres.py`, Alembic revision `alembic/versions/0001_*.py`); §2.7–§2.14
+still on paper. The M2 database work turns the rest into Alembic migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
 (registered documents).

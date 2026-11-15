@@ -100,6 +100,8 @@ flowchart TB
 prdrift/
 ├── pyproject.toml / uv.lock       # deps, ruff, mypy, pytest, import-linter
 ├── README.md · CLAUDE.md · .env.example
+├── alembic.ini · alembic/          # database migrations: env.py (URL from config, Base.metadata),
+│                                   #   versions/NNNN_*.py (0001 = tenants … requirements)
 ├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, FLOW.md (as built), adr/,
 │                                   #   scaling_notes.md, THREAT_MODEL.md (week 17)
 ├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
@@ -149,7 +151,8 @@ prdrift/
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, changed files with per-file
 │   │   │                           #   patches, comments, check runs; ADR-0015)
 │   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
-│   │   ├── storage/                #   postgres.py + migrations/, local_files.py, s3_files.py
+│   │   ├── storage/                #   postgres.py (SQLAlchemy table classes *Row; migrations in
+│   │   │                           #   alembic/ at the root), local_files.py, s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
 │   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py, checklist_markdown.py
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
@@ -163,7 +166,8 @@ prdrift/
 ├── evals/                          # generator.py, cases/, run_evals.py, reports/
 ├── tests/                          # conftest.py (data/ → tmp_path; API dependency overrides and
 │                                   #   settings cache reset per test), fakes.py (FakeLLMClient),
-│                                   #   unit/, contract/, integration/ (real git, later Postgres)
+│                                   #   unit/, contract/, integration/ (real git; Postgres via
+│                                   #   PRDRIFT_TEST_DATABASE_URL)
 ├── cases/                          # hand-labelled PRDs, diffs, expected statuses (used by experiments/ and tests)
 ├── scripts/                        # check_docs_sync.py (PRD.md ↔ PRD.ru.md)
 ├── data/                           # git-ignored, until Postgres (wk 7): ledger.jsonl,

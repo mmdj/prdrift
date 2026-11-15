@@ -51,6 +51,45 @@ def test_bad_timeout_in_the_environment_does_not_break_import(monkeypatch):
     assert run_config_module()["LLM_TIMEOUT_SECONDS_TEXT"] == "soon"
 
 
+def test_missing_database_url_does_not_break_import(monkeypatch):
+    # Programs that keep their state in data/ must run without a database.
+    monkeypatch.delenv("PRDRIFT_DATABASE_URL", raising=False)
+
+    assert run_config_module()["DATABASE_URL"] is None
+
+
+def test_empty_database_url_counts_as_not_set(monkeypatch):
+    monkeypatch.setenv("PRDRIFT_DATABASE_URL", "")
+
+    assert run_config_module()["DATABASE_URL"] is None
+
+
+def test_missing_database_url_raises_naming_the_variable(monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)
+
+    with pytest.raises(ValueError, match="PRDRIFT_DATABASE_URL is not set"):
+        config.read_database_url()
+
+
+def test_database_url_with_the_example_placeholder_raises(monkeypatch):
+    # Copied from .env.example without putting the password in.
+    monkeypatch.setattr(
+        config, "DATABASE_URL", "postgresql+psycopg://prdrift:{password}@127.0.0.1:5432/prdrift"
+    )
+
+    with pytest.raises(ValueError, match="still contains") as error_info:
+        config.read_database_url()
+    # The message must not repeat the URL: a real one carries the password.
+    assert "127.0.0.1" not in str(error_info.value)
+
+
+def test_database_url_is_returned_unchanged(monkeypatch):
+    database_url = "postgresql+psycopg://prdrift:secret@127.0.0.1:5432/prdrift"
+    monkeypatch.setattr(config, "DATABASE_URL", database_url)
+
+    assert config.read_database_url() == database_url
+
+
 def test_empty_webhook_secret_counts_as_not_set(monkeypatch):
     # .env.example has "PRDRIFT_GITHUB_WEBHOOK_SECRET=": an empty key would let anyone sign.
     monkeypatch.setenv("PRDRIFT_GITHUB_WEBHOOK_SECRET", "")

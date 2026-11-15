@@ -8,7 +8,12 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-14: a run's cost (PR comment footer, `prdrift check`, `POST /v1/checks`) is summed
+**State:** 2026-11-15: the first database tables exist as code: `adapters/storage/postgres.py` holds
+the SQLAlchemy classes of `tenants`, `repositories`, `source_documents`, `snapshots`,
+`requirement_sets` and `requirements` (draft §2.1–§2.6), and Alembic revision `0001` creates them
+with the tenant `local` (`uv run --env-file .env alembic upgrade head`). `config.read_database_url()`
+reads `PRDRIFT_DATABASE_URL` for Alembic only; no flow reads or writes the database yet, all state
+is still in `data/`. 2026-11-14: a run's cost (PR comment footer, `prdrift check`, `POST /v1/checks`) is summed
 from its ledger entries in memory: `ask_with_accounting()` adds every entry, failed calls included,
 to the run's `run_entries` list before it writes the ledger file, so a lost ledger line no longer
 lowers the cost or makes it unknown; `sum_run_entries()` is gone. The footer says
@@ -457,12 +462,14 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `parse_repository_config()` (text from any source), `load_repository_config()` (from disk), `check_repository_path()` (also used by `GitHubClient.get_file_text()`), `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), database URL (`DATABASE_URL`, `read_database_url()`: missing or `{password}` placeholder → error), run mode (`PRDRIFT_ENV`), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `parse_repository_config()` (text from any source), `load_repository_config()` (from disk), `check_repository_path()` (also used by `GitHubClient.get_file_text()`), `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/diff_source.py` | `DiffSource` protocol (abstract `get_pull_request_change`); code host errors `CodeHostError` → `CodeHostSetupError`, `CodeHostTemporaryError` (`retry_at`), `DiffTooLargeError` |
 | `src/prdrift/application/publisher.py` | `Publisher` protocol (abstract `publish_pull_request_comment`, returns the comment URL) |
 | `src/prdrift/application/webhook_events.py` | Pydantic models of the GitHub payload fields PRDrift reads; a module of its own so that `triggers.py` and `ingest_webhook.py` do not import each other |
 | `src/prdrift/application/ingest_webhook.py` | `verify_github_signature()`, `process_pull_request_event()` (Flow D), `make_check_cache_key()` |
+| `src/prdrift/adapters/storage/postgres.py` | `Base` (naming convention, `str` → `text`, `datetime` → `timestamptz`) and the table classes `TenantRow`, `RepositoryRow`, `SourceDocumentRow`, `SnapshotRow`, `RequirementSetRow`, `RequirementRow`; no queries yet. Used only by `alembic/env.py` and the tests |
+| `alembic/env.py`, `alembic/versions/0001_*.py` | Migrations: the URL from `config.read_database_url()`, `target_metadata = Base.metadata`; revision `0001` = the six tables + seed tenant `local`, `downgrade()` drops them. `tests/unit/test_postgres_tables.py` compares its offline SQL with the models; `tests/integration/test_postgres_migrations.py` runs it on a real database |
 | `src/prdrift/adapters/storage/local_files.py` | snapshots, requirements, `save_source_document()`, `remember_delivery()`, exact cache; every write is atomic, with a temporary file of its own and no newline translation |
 | `src/prdrift/application/link_pull_request.py` | `find_linked_documents()`: the PRDs a PR belongs to, by changed files and `.prdrift.yml` globs |
 | `src/prdrift/application/triggers.py` | `Trigger` (`Enum`), `decide_trigger()`: whether an event starts a check; every skip logged at INFO |

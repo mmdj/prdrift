@@ -137,7 +137,8 @@ number, and a new push or `/drift check` starts the check again.
 
 PRDrift is moving its state from `data/` files to PostgreSQL with the
 [pgvector](https://github.com/pgvector/pgvector) extension. The commands below start the database
-locally in Docker; the code does not read `PRDRIFT_DATABASE_URL` yet. You need
+locally in Docker; only the migrations read `PRDRIFT_DATABASE_URL` so far, every flow still keeps
+its state in `data/`. You need
 [Docker Desktop](https://www.docker.com/products/docker-desktop/) running.
 
 Start it once (pick your own password; the port is open only on this machine, and the named volume
@@ -169,6 +170,26 @@ SELECT extname, extversion FROM pg_extension;  -- lists plpgsql and vector
 ```
 
 Leave `psql` with `\q`.
+
+Create the tables (Alembic runs every migration in `alembic/versions/` that the database does not
+have yet; the first one creates the tenant `local`):
+
+```bash
+uv run --env-file .env alembic upgrade head
+```
+
+`uv run --env-file .env alembic downgrade base` removes them again, with all their rows. To see
+the SQL without running it, add `--sql`. To look at one table, open `psql` as above and type
+`\d+ requirements`.
+
+The migration tests need an empty database of their own, because every test ends with a
+downgrade that drops the tables. Create it once and name it in `PRDRIFT_TEST_DATABASE_URL`
+(see `.env.example`); without that variable the tests are skipped:
+
+```bash
+docker exec prdrift-db createdb -U prdrift prdrift_test
+uv run --env-file .env pytest tests/integration/test_postgres_migrations.py
+```
 
 ## Repository config
 
