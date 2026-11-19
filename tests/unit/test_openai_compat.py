@@ -6,6 +6,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 
 from prdrift.adapters.llm.openai_compat import (
+    MAX_ANSWER_TOKENS,
     SDK_MAX_RETRIES,
     OpenAICompatibleClient,
     can_use_strict_mode,
@@ -194,3 +195,33 @@ def test_groq_schema_failure_is_a_bad_answer_not_a_setup_error(monkeypatch):
     # LLMResponseError, not LLMProviderError(400): the baseline records it and goes on.
     with pytest.raises(LLMResponseError, match="did not match the JSON schema"):
         client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+
+def test_answer_limit_is_sent_as_max_completion_tokens_by_default(monkeypatch):
+    # Without a limit Groq stops a reasoning model at 2048 tokens (DRIFT-28).
+    client = OpenAICompatibleClient(
+        "groq", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1", "key"
+    )
+    sent_request = use_fake_create(monkeypatch, client, "stop", '{"items": []}')
+
+    client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+    assert sent_request["max_completion_tokens"] == MAX_ANSWER_TOKENS
+    assert "max_tokens" not in sent_request
+
+
+def test_answer_limit_can_use_the_older_field_name(monkeypatch):
+    # Ollama's OpenAI endpoint knows only "max_tokens".
+    client = OpenAICompatibleClient(
+        "ollama-openai",
+        "gemma4:cloud",
+        "http://localhost:11434/v1",
+        "ollama",
+        answer_limit_field="max_tokens",
+    )
+    sent_request = use_fake_create(monkeypatch, client, "stop", '{"items": []}')
+
+    client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+    assert sent_request["max_tokens"] == MAX_ANSWER_TOKENS
+    assert "max_completion_tokens" not in sent_request

@@ -8,7 +8,7 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-19 (later): on Postgres a new version of a document keeps the requirement
+**State:** 2026-11-19 (latest): the OpenAI-compatible adapter sends an explicit answer limit (16,000 tokens): Groq's default of 2048 cut the answers of the reasoning model gpt-oss-20b. 2026-11-19 (later): on Postgres a new version of a document keeps the requirement
 ids of its previous version by `quote_key` and gives new requirements the next free number,
 never a used one (`carry_over_requirement_ids()`, ADR-0014 point 4); `save_ingest_result()`
 returns the stored requirements, and `ingest_document()` uses them, so the PR comment shows the
@@ -429,7 +429,7 @@ flowchart TD
     l_factory -.->|"list_ready_providers(): no key needed or key set"| l_ready(["cli.py timeout hint"])
     l_factory -->|"unknown provider, no API key, bad timeout"| l_err(["ValueError before any call"])
     l_factory -->|"ollama"| l_native["adapters/llm/ollama_client.py<br/>OllamaClient: format=schema, num_ctx"]
-    l_factory -->|"ollama-openai, groq"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format"]
+    l_factory -->|"ollama-openai, groq"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format,<br/>answer limit MAX_ANSWER_TOKENS = 16000 (max_completion_tokens; max_tokens for ollama-openai)"]
     l_factory -->|"anthropic, ANTHROPIC_API_KEY"| l_claude["adapters/llm/anthropic_client.py<br/>AnthropicClient: output_config json_schema,<br/>schema via anthropic.transform_schema()"]
     l_native --> l_ollama(["Ollama: localhost:11434"])
     l_compat --> l_ollama2(["Ollama /v1 or api.groq.com"])

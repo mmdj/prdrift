@@ -28,6 +28,15 @@ from prdrift.config import DEFAULT_LLM_TIMEOUT_SECONDS, LLM_CONNECT_TIMEOUT_SECO
 # "json_object" - the provider only promises valid JSON, the schema goes into the prompt text.
 SchemaMode = Literal["json_schema", "json_object"]
 
+# Upper limit for one answer, thinking included. Without it a server uses its own default, and
+# Groq's is 2048 tokens: gpt-oss is a reasoning model whose thinking counts as output, so a PRD of
+# nine requirements already hit the limit (2026-11-19). 16000 is the same value as the Anthropic
+# adapter and stays under Groq's maximum for gpt-oss-20b (65,536 output tokens, Groq model docs).
+MAX_ANSWER_TOKENS = 16_000
+# The request field that carries the limit. Groq and OpenAI use "max_completion_tokens" ("max_tokens"
+# is deprecated there); Ollama's OpenAI endpoint accepts only "max_tokens".
+AnswerLimitField = Literal["max_completion_tokens", "max_tokens"]
+
 # Retries the SDK makes after a failed request; see the comment in OpenAICompatibleClient.__init__.
 SDK_MAX_RETRIES = 1
 
@@ -74,11 +83,13 @@ class OpenAICompatibleClient(LLMClient):
         api_key: str,
         schema_mode: SchemaMode = "json_schema",
         timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
+        answer_limit_field: AnswerLimitField = "max_completion_tokens",
     ) -> None:
         self.provider = provider
         self.model = model
         self.base_url = base_url
         self.schema_mode = schema_mode
+        self.answer_limit_field = answer_limit_field
         # The SDK itself retries 429 and 5xx answers, so we add no retry loop here.
         # timeout is per attempt, and the SDK also retries a timed-out request. With its default
         # of 2 retries a dead provider would hold us 3 x timeout_seconds (15 min at 300 s), so we
@@ -114,6 +125,8 @@ class OpenAICompatibleClient(LLMClient):
     def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         """Send the prompt as one user message; return the answer text with tokens and time."""
         message_text, response_format = self.build_request(prompt, json_schema)
+        # Passed by its name for this server: ** turns the dict into one keyword argument.
+        answer_limit = {self.answer_limit_field: MAX_ANSWER_TOKENS}
         start_time = time.perf_counter()
         try:
             response = self.sdk_client.chat.completions.create(
@@ -122,6 +135,7 @@ class OpenAICompatibleClient(LLMClient):
                 response_format=response_format,
                 # temperature 0 makes answers as repeatable as possible, same as the Ollama adapter.
                 temperature=0,
+                **answer_limit,
             )
         except APIStatusError as error:
             if error.code == SCHEMA_FAILURE_CODE:

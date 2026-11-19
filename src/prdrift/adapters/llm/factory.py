@@ -78,6 +78,8 @@ def make_llm_client(provider: str, model: str | None = None) -> LLMClient:
             OLLAMA_OPENAI_BASE_URL,
             api_key="ollama",
             timeout_seconds=timeout_seconds,
+            # Ollama's OpenAI endpoint does not know "max_completion_tokens".
+            answer_limit_field="max_tokens",
         )
     # Paid and cloud providers: check the key now, before any work, not at the first request.
     if provider == "groq":

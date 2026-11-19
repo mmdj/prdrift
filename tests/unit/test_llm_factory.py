@@ -36,6 +36,7 @@ def test_groq_with_key_uses_the_default_model(monkeypatch):
 
     assert isinstance(client, OpenAICompatibleClient)
     assert client.model == DEFAULT_MODELS["groq"]
+    assert client.answer_limit_field == "max_completion_tokens"
 
 
 def test_ollama_openai_uses_the_local_base_url():
@@ -44,6 +45,8 @@ def test_ollama_openai_uses_the_local_base_url():
     assert isinstance(client, OpenAICompatibleClient)
     assert client.provider == "ollama-openai"
     assert client.base_url == OLLAMA_OPENAI_BASE_URL
+    # Ollama's OpenAI endpoint does not accept "max_completion_tokens".
+    assert client.answer_limit_field == "max_tokens"
 
 
 def test_ollama_with_explicit_model():
