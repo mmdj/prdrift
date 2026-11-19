@@ -1,9 +1,11 @@
-"""PostgreSQL tables of PRDrift as SQLAlchemy 2.0 classes (docs/db_schema_draft.md §1, §2.1-§2.6).
+"""PostgreSQL storage of PRDrift: the tables as SQLAlchemy 2.0 classes and the SnapshotStore.
 
-Only the table definitions live here, no queries and no domain logic: the storage functions that
-read and write these rows come later. The pydantic models in domain/ stay separate from these
-classes (AP-2), and every class name ends with "Row" so the two are never mixed up. There are no
-relationship() attributes: nothing loads related rows yet, so nothing can load them unnoticed.
+The tables follow docs/db_schema_draft.md §1, §2.1-§2.6. PostgresSnapshotStore at the end of the
+file implements the SnapshotStore port (application/snapshot_store.py) and is the only code that
+reads and writes these rows. The pydantic models in domain/ stay separate from these classes
+(AP-2), and every class name ends with "Row" so the two are never mixed up. There are no
+relationship() attributes: the store loads related rows with its own queries, so nothing can load
+them unnoticed.
 
 Alembic builds its migrations from Base.metadata (alembic/env.py). A change here needs a new
 revision in alembic/versions/; the migration test against a real database fails while they differ.
@@ -16,14 +18,17 @@ Rules of the draft (§1) that shape every table:
   harder migration.
 """
 
+import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, ClassVar, get_args
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Connection,
     DateTime,
+    Engine,
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
@@ -32,14 +37,19 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    select,
 )
 
 # Renamed on import: "text" is also a column of the requirements table.
 from sqlalchemy import text as sql_text
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from prdrift.domain.models import Category, SourceKind
+from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
+from prdrift.domain.models import Category, Requirement, Snapshot, SourceKind
+from prdrift.domain.requirements import validate_stored_requirement
+
+logger = logging.getLogger(__name__)
 
 # Names for keys, checks and indexes that are not named by hand. Without them Postgres invents
 # names, and a later migration that drops a constraint would not know its name. Keys over many
@@ -329,3 +339,269 @@ class RequirementRow(Base):
     ambiguous: Mapped[bool]
     ambiguity_reason: Mapped[str | None]
     phase: Mapped[int] = mapped_column(server_default=sql_text("1"))
+
+
+def convert_snapshot_row(snapshot_row: SnapshotRow) -> Snapshot:
+    """Turn a snapshots row back into the domain Snapshot."""
+    return Snapshot.model_validate(
+        {
+            "source_kind": snapshot_row.source_kind,
+            "source_name": snapshot_row.source_name,
+            "source_hash": snapshot_row.source_hash,
+            "content_hash": snapshot_row.content_hash,
+            "markdown": snapshot_row.markdown,
+            "anchors": snapshot_row.anchors,
+            "comments": snapshot_row.comments,
+        }
+    )
+
+
+def convert_requirement_row(requirement_row: RequirementRow) -> Requirement:
+    """Turn a requirements row back into the domain Requirement, with its quote_key computed again."""
+    # The same rule as the files: the key comes from the quote again, so a row saved before the
+    # quote normalisation changed still matches the requirements of a new extraction.
+    return validate_stored_requirement(
+        {
+            "req_id": requirement_row.req_id,
+            "text": requirement_row.text,
+            "quote": requirement_row.quote,
+            "anchor_id": requirement_row.anchor_id,
+            "category": requirement_row.category,
+            "critical": requirement_row.critical,
+            "ambiguous": requirement_row.ambiguous,
+            "ambiguity_reason": requirement_row.ambiguity_reason,
+            "phase": requirement_row.phase,
+        }
+    )
+
+
+def parse_run_id(run_id: str | None) -> uuid.UUID | None:
+    """Return the ledger run id as a UUID for the uuid column, or None when it is not one."""
+    if run_id is None:
+        return None
+    try:
+        return uuid.UUID(run_id)
+    except ValueError:
+        # The extraction is already paid: an odd run id must not lose its requirements. Only the
+        # link to the ledger is lost, and the log says so.
+        logger.warning("run id %r is not a UUID: the requirement set is saved without it", run_id)
+        return None
+
+
+class PostgresSnapshotStore:
+    """Snapshots and requirement sets in PostgreSQL (the SnapshotStore port).
+
+    Every query filters by tenant_id (AP-6). Until documents are registered by name (ADR-0017),
+    a snapshot belongs to the document named after its file, created on its first ingest.
+    """
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        # An Engine in the program. Tests pass a Connection inside a transaction that they roll
+        # back, so no test leaves rows behind.
+        self.bind = bind
+
+    def open_session(self) -> Session:
+        """Return a new Session; inside a test's transaction it works in a SAVEPOINT."""
+        # create_savepoint matters only for a Connection that is already in a transaction: a
+        # failed save then rolls back its own SAVEPOINT and leaves the test's transaction usable.
+        return Session(self.bind, join_transaction_mode="create_savepoint")
+
+    def find_snapshot_by_source_hash(self, tenant_id: str, source_hash: str) -> Snapshot | None:
+        """Return the newest snapshot made from a file with these bytes, or None."""
+        query = (
+            select(SnapshotRow)
+            .where(SnapshotRow.tenant_id == tenant_id, SnapshotRow.source_hash == source_hash)
+            .order_by(SnapshotRow.id.desc())
+            .limit(1)
+        )
+        with self.open_session() as session:
+            snapshot_row = session.scalars(query).first()
+            if snapshot_row is None:
+                return None
+            return convert_snapshot_row(snapshot_row)
+
+    def load_requirements(self, tenant_id: str, key: ExtractionKey) -> list[Requirement] | None:
+        """Return the requirements stored for this key, or None if they were never extracted."""
+        # A key names a snapshot text, not a snapshot row: the same Markdown from another file
+        # (a re-saved .docx) reuses the requirements, as with the files.
+        set_query = (
+            select(RequirementSetRow.id)
+            .join(
+                SnapshotRow,
+                (SnapshotRow.tenant_id == RequirementSetRow.tenant_id)
+                & (SnapshotRow.id == RequirementSetRow.snapshot_id),
+            )
+            .where(
+                RequirementSetRow.tenant_id == tenant_id,
+                SnapshotRow.content_hash == key.content_hash,
+                RequirementSetRow.extraction_prompt_version == key.prompt_version,
+                RequirementSetRow.provider == key.provider,
+                RequirementSetRow.model == key.model,
+            )
+            .order_by(RequirementSetRow.id.desc())
+            .limit(1)
+        )
+        with self.open_session() as session:
+            requirement_set_id = session.scalars(set_query).first()
+            if requirement_set_id is None:
+                return None
+            requirements_query = (
+                select(RequirementRow)
+                .where(
+                    RequirementRow.tenant_id == tenant_id,
+                    RequirementRow.requirement_set_id == requirement_set_id,
+                )
+                .order_by(RequirementRow.position)
+            )
+            requirement_rows = session.scalars(requirements_query).all()
+            return [convert_requirement_row(row) for row in requirement_rows]
+
+    def save_ingest_result(
+        self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
+    ) -> None:
+        """Store the snapshot unless it is stored already, and the new requirement set with it.
+
+        One transaction: when any insert fails, none of the rows stays.
+        """
+        with self.open_session() as session, session.begin():
+            snapshot_row = self.find_snapshot_row(session, tenant_id, snapshot)
+            if snapshot_row is None:
+                snapshot_row = self.find_or_add_snapshot_row(session, tenant_id, snapshot)
+            if requirement_set is not None:
+                self.add_requirement_set(session, tenant_id, snapshot_row, requirement_set)
+
+    def find_snapshot_row(
+        self, session: Session, tenant_id: str, snapshot: Snapshot
+    ) -> SnapshotRow | None:
+        """Return the stored row of this snapshot (same file bytes, same Markdown), or None."""
+        query = (
+            select(SnapshotRow)
+            .where(
+                SnapshotRow.tenant_id == tenant_id,
+                SnapshotRow.source_hash == snapshot.source_hash,
+                SnapshotRow.content_hash == snapshot.content_hash,
+            )
+            .order_by(SnapshotRow.id.desc())
+            .limit(1)
+        )
+        return session.scalars(query).first()
+
+    def lock_document_row(
+        self, session: Session, tenant_id: str, snapshot: Snapshot
+    ) -> SourceDocumentRow:
+        """Return the document named after the snapshot's file, created if new, locked to the end."""
+        # ON CONFLICT DO NOTHING: two parallel first ingests of one file both try to create the
+        # document, and the second one must not fail. index_where names the partial unique index
+        # of the documents outside a repository.
+        create_statement = (
+            insert(SourceDocumentRow)
+            .values(
+                tenant_id=tenant_id,
+                name=snapshot.source_name,
+                kind=snapshot.source_kind,
+                created_at=datetime.now(UTC),
+            )
+            .on_conflict_do_nothing(
+                index_elements=["tenant_id", "name"],
+                index_where=SourceDocumentRow.repository_id.is_(None),
+            )
+        )
+        session.execute(create_statement)
+        # FOR UPDATE: a second ingest of the same document waits here until this transaction
+        # ends, so two new versions can never get the same version number.
+        lock_query = (
+            select(SourceDocumentRow)
+            .where(
+                SourceDocumentRow.tenant_id == tenant_id,
+                SourceDocumentRow.name == snapshot.source_name,
+                SourceDocumentRow.repository_id.is_(None),
+            )
+            .with_for_update()
+        )
+        return session.scalars(lock_query).one()
+
+    def find_or_add_snapshot_row(
+        self, session: Session, tenant_id: str, snapshot: Snapshot
+    ) -> SnapshotRow:
+        """Lock the snapshot's document, then return its stored row or insert the next version."""
+        document_row = self.lock_document_row(session, tenant_id, snapshot)
+        # Looked up again under the lock: a parallel ingest of the same file may have stored the
+        # snapshot while this one waited for the lock, and a second row would be a false version.
+        stored_row = self.find_snapshot_row(session, tenant_id, snapshot)
+        if stored_row is not None:
+            return stored_row
+        last_version_query = select(func.max(SnapshotRow.version_number)).where(
+            SnapshotRow.tenant_id == tenant_id,
+            SnapshotRow.source_document_id == document_row.id,
+        )
+        # max() of no rows is NULL: the first version of a document.
+        last_version_number = session.scalar(last_version_query) or 0
+        snapshot_row = SnapshotRow(
+            tenant_id=tenant_id,
+            source_document_id=document_row.id,
+            version_number=last_version_number + 1,
+            source_kind=snapshot.source_kind,
+            source_name=snapshot.source_name,
+            source_hash=snapshot.source_hash,
+            content_hash=snapshot.content_hash,
+            markdown=snapshot.markdown,
+            # mode="json": tuples become lists, the form JSONB stores.
+            anchors=[anchor.model_dump(mode="json") for anchor in snapshot.anchors],
+            comments=[comment.model_dump(mode="json") for comment in snapshot.comments],
+            created_at=datetime.now(UTC),
+        )
+        session.add(snapshot_row)
+        # flush() sends the INSERT now, so Postgres gives the row the id the set below needs.
+        session.flush()
+        return snapshot_row
+
+    def add_requirement_set(
+        self,
+        session: Session,
+        tenant_id: str,
+        snapshot_row: SnapshotRow,
+        requirement_set: RequirementSet,
+    ) -> None:
+        """Insert one requirement set and its requirements in document order."""
+        key = requirement_set.key
+        # ON CONFLICT DO NOTHING on the extraction key: when a parallel ingest saved the same
+        # extraction first, its set stays and this one adds nothing instead of failing.
+        set_statement = (
+            insert(RequirementSetRow)
+            .values(
+                tenant_id=tenant_id,
+                snapshot_id=snapshot_row.id,
+                source_document_id=snapshot_row.source_document_id,
+                extraction_prompt_version=key.prompt_version,
+                provider=key.provider,
+                model=key.model,
+                extraction_run_id=parse_run_id(requirement_set.extraction_run_id),
+                created_at=datetime.now(UTC),
+            )
+            .on_conflict_do_nothing(constraint="uq_requirement_sets_extraction_key")
+            .returning(RequirementSetRow.id)
+        )
+        requirement_set_id = session.scalar(set_statement)
+        if requirement_set_id is None:
+            logger.info("requirement set already stored by another ingest: kept the stored one")
+            return
+        for position, requirement in enumerate(requirement_set.requirements):
+            session.add(
+                RequirementRow(
+                    tenant_id=tenant_id,
+                    requirement_set_id=requirement_set_id,
+                    req_id=requirement.req_id,
+                    quote_key=requirement.quote_key,
+                    position=position,
+                    text=requirement.text,
+                    quote=requirement.quote,
+                    anchor_id=requirement.anchor_id,
+                    category=requirement.category,
+                    critical=requirement.critical,
+                    ambiguous=requirement.ambiguous,
+                    ambiguity_reason=requirement.ambiguity_reason,
+                    phase=requirement.phase,
+                )
+            )
+        # Sent before the commit, so a refused row fails inside this transaction.
+        session.flush()

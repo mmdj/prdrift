@@ -9,9 +9,14 @@ Layout:
     data/check_cache/<cache_key>.json                one CheckResult (exact cache, AP-7)
     data/webhook_deliveries.jsonl                    the delivery ids seen last (AP-7)
 
-Plain functions, no storage interface: there is only one implementation until S3 is added (AP-3).
-data_dir has no default: the caller always says where the data lives, so a test can never write
-into the real data/ folder by forgetting it.
+LocalFileStore implements the SnapshotStore port (application/snapshot_store.py) on top of the
+plain functions below; adapters/storage/postgres.py is the second implementation. Webhook
+deliveries, the check cache and the copies of repository PRDs stay plain functions until they get
+a table too. data_dir has no default: the caller always says where the data lives, so a test can
+never write into the real data/ folder by forgetting it.
+
+Files have one tenant, the local one: tenant_id is not part of a path, and LocalFileStore refuses
+any other tenant instead of handing it the local data.
 """
 
 import json
@@ -19,6 +24,8 @@ import logging
 import uuid
 from pathlib import Path, PurePosixPath
 
+from prdrift.application.accounting import LOCAL_TENANT_ID
+from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
 from prdrift.domain.models import CheckResult, Requirement, Snapshot
 from prdrift.domain.requirements import validate_stored_requirement
 from prdrift.domain.snapshot import compute_sha256
@@ -203,3 +210,66 @@ def save_cached_check_result(cache_key: str, check_result: CheckResult, data_dir
     cache_path = get_check_cache_path(cache_key, data_dir)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomically(cache_path, check_result.model_dump_json(indent=2))
+
+
+class LocalFileStore:
+    """Snapshots and requirement sets as files under one data folder (the SnapshotStore port)."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+
+    def refuse_other_tenant(self, tenant_id: str) -> None:
+        """Raise ValueError for any tenant but the local one: the files keep no tenant apart."""
+        # Without this check a second tenant would silently read and overwrite the local data.
+        if tenant_id != LOCAL_TENANT_ID:
+            raise ValueError(
+                f"file storage keeps only the tenant {LOCAL_TENANT_ID!r}, got {tenant_id!r}; "
+                "use PRDRIFT_STORAGE=postgres for more tenants"
+            )
+
+    def find_snapshot_by_source_hash(self, tenant_id: str, source_hash: str) -> Snapshot | None:
+        """Return the stored snapshot made from a file with these bytes, or None."""
+        self.refuse_other_tenant(tenant_id)
+        return find_snapshot_by_source_hash(source_hash, self.data_dir)
+
+    def load_requirements(self, tenant_id: str, key: ExtractionKey) -> list[Requirement] | None:
+        """Return the requirements stored for this key, or None if they were never extracted."""
+        self.refuse_other_tenant(tenant_id)
+        return load_requirements(
+            key.content_hash, key.prompt_version, key.provider, key.model, self.data_dir
+        )
+
+    def save_ingest_result(
+        self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
+    ) -> None:
+        """Write the snapshot, then the new requirement set, each file atomically.
+
+        Two files cannot be written in one step. The snapshot goes first: a crash between the two
+        leaves a snapshot without requirements, and the next ingest then extracts them again.
+        """
+        self.refuse_other_tenant(tenant_id)
+        save_snapshot(snapshot, self.data_dir)
+        if requirement_set is None:
+            return
+        key = requirement_set.key
+        save_requirements(
+            key.content_hash,
+            key.prompt_version,
+            key.provider,
+            key.model,
+            requirement_set.requirements,
+            self.data_dir,
+        )
+
+    # Not part of the port: the webhook flow gets these three as plain functions (bound methods).
+    def save_source_document(self, text: str, repository_path: str) -> Path:
+        """Store a PRD read from a repository and return the path of the copy."""
+        return save_source_document(text, repository_path, self.data_dir)
+
+    def load_cached_check_result(self, cache_key: str) -> CheckResult | None:
+        """Return the stored check for this key, or None."""
+        return load_cached_check_result(cache_key, self.data_dir)
+
+    def save_cached_check_result(self, cache_key: str, check_result: CheckResult) -> None:
+        """Store one finished check under its exact-cache key."""
+        save_cached_check_result(cache_key, check_result, self.data_dir)

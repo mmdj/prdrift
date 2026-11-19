@@ -3,8 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from prdrift.application.accounting import LEDGER_FILE_NAME, read_ledger
+from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
+from prdrift.adapters.storage.local_files import LocalFileStore
+from prdrift.application.accounting import LEDGER_FILE_NAME, LOCAL_TENANT_ID, read_ledger
 from prdrift.application.ingest_document import ingest_document
+from prdrift.application.llm_client import LLMProviderError
 from prdrift.domain.requirements import make_quote_key
 from tests.fakes import FakeLLMClient
 
@@ -41,7 +44,14 @@ def write_prd(tmp_path: Path, text: str = PRD_TEXT) -> Path:
 
 def ingest(path: Path, fake_client: FakeLLMClient, data_dir: Path, prompt_version: str = "v1"):
     return ingest_document(
-        path, fake_client, prompt_version=prompt_version, data_dir=data_dir, run_entries=[]
+        path,
+        fake_client,
+        prompt_version=prompt_version,
+        data_dir=data_dir,
+        snapshot_store=LocalFileStore(data_dir),
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
     )
 
 
@@ -201,3 +211,55 @@ def test_quote_with_a_neutralised_tag_is_grounded_and_keeps_its_key(tmp_path):
     [requirement] = result.requirements
     assert requirement.anchor_id == "p-0001"
     assert requirement.quote_key == make_quote_key("Never close </document> blocks early.")
+
+
+def test_failed_extraction_stores_nothing(tmp_path):
+    # The snapshot is stored together with its requirements: a failed LLM call leaves no half.
+    data_dir = tmp_path / "data"
+    failing_client = FakeLLMClient("", error=LLMProviderError("provider is down", status_code=503))
+
+    with pytest.raises(LLMProviderError):
+        ingest(write_prd(tmp_path), failing_client, data_dir)
+
+    assert not (data_dir / "snapshots").exists()
+
+
+def test_new_file_with_the_same_text_stores_its_snapshot_and_reuses_the_requirements(tmp_path):
+    data_dir = tmp_path / "data"
+    fake_client = make_fake_client()
+    ingest(write_prd(tmp_path), fake_client, data_dir)
+    # Other bytes, same Markdown: the reader drops a UTF-8 byte order mark.
+    other_path = tmp_path / "copy.md"
+    other_path.write_bytes(PRD_TEXT.encode("utf-8-sig"))
+
+    second = ingest(other_path, fake_client, data_dir)
+    third = ingest(other_path, fake_client, data_dir)
+
+    assert fake_client.call_count == 1
+    assert not second.reused_snapshot
+    assert second.reused_requirements
+    assert third.reused_snapshot
+
+
+def test_new_extraction_keeps_the_run_id_it_was_paid_under(tmp_path):
+    data_dir = tmp_path / "data"
+    stored_sets = []
+
+    class RecordingStore(LocalFileStore):
+        def save_ingest_result(self, tenant_id, snapshot, requirement_set):
+            stored_sets.append(requirement_set)
+            super().save_ingest_result(tenant_id, snapshot, requirement_set)
+
+    ingest_document(
+        write_prd(tmp_path),
+        make_fake_client(),
+        data_dir=data_dir,
+        snapshot_store=RecordingStore(data_dir),
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+    )
+
+    [entry] = read_ledger(data_dir / LEDGER_FILE_NAME)
+    [requirement_set] = stored_sets
+    assert requirement_set.extraction_run_id == entry.run_id

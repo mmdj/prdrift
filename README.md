@@ -137,8 +137,10 @@ number, and a new push or `/drift check` starts the check again.
 
 PRDrift is moving its state from `data/` files to PostgreSQL with the
 [pgvector](https://github.com/pgvector/pgvector) extension. The commands below start the database
-locally in Docker; only the migrations read `PRDRIFT_DATABASE_URL` so far, every flow still keeps
-its state in `data/`. You need
+locally in Docker. With `PRDRIFT_STORAGE=postgres` in `.env`, `prdrift ingest`, `prdrift check`
+and the webhook keep snapshots and requirements in the database (run the migrations first, see
+below); the default `PRDRIFT_STORAGE=files` keeps them in `data/`. Webhook deliveries, the check
+cache and the LLM ledger stay in `data/` either way. You need
 [Docker Desktop](https://www.docker.com/products/docker-desktop/) running.
 
 Start it once (pick your own password; the port is open only on this machine, and the named volume

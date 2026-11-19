@@ -349,3 +349,11 @@ def test_server_does_not_start_with_a_bad_timeout(monkeypatch):
 
     with pytest.raises(ValueError, match="PRDRIFT_LLM_TIMEOUT_SECONDS"), TestClient(app):
         pass
+
+
+def test_server_does_not_start_with_postgres_storage_and_no_database_url(monkeypatch):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(config, "DATABASE_URL", None)
+
+    with pytest.raises(ValueError, match="PRDRIFT_DATABASE_URL is not set"), TestClient(app):
+        pass

@@ -2,7 +2,6 @@
 
 import json
 import logging
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -12,6 +11,7 @@ from pydantic import ValidationError
 from prdrift.adapters.storage.local_files import remember_delivery
 from prdrift.application.accounting import new_run_id
 from prdrift.application.ingest_webhook import (
+    WebhookStorage,
     process_pull_request_event,
     verify_github_signature,
 )
@@ -24,6 +24,7 @@ from prdrift.entrypoints.api.dependencies import (
     get_github_client_factory,
     get_llm_client_factory,
     get_settings,
+    get_webhook_storage,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ def run_check_in_background(
     delivery_id: str,
     github_token: str,
     llm_provider: str,
-    data_dir: Path,
+    storage: WebhookStorage,
     make_github_client: GitHubClientFactory,
     make_llm_client: LLMClientFactory,
 ) -> None:
@@ -83,7 +84,7 @@ def run_check_in_background(
                 github_client,
                 github_client.get_file_text,
                 llm_client,
-                data_dir,
+                storage,
                 run_id=run_id,
             )
     # process_pull_request_event() logs its own errors; this catches a client that cannot be built.
@@ -110,6 +111,7 @@ async def receive_github_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
     settings: Annotated[ApiSettings, Depends(get_settings)],
+    storage: Annotated[WebhookStorage, Depends(get_webhook_storage)],
     make_github_client: Annotated[GitHubClientFactory, Depends(get_github_client_factory)],
     make_llm_client: Annotated[LLMClientFactory, Depends(get_llm_client_factory)],
 ) -> JSONResponse:
@@ -207,7 +209,7 @@ async def receive_github_webhook(
         delivery_id,
         github_token,
         settings.llm_provider,
-        settings.data_dir,
+        storage,
         make_github_client,
         make_llm_client,
     )

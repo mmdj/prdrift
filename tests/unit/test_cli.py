@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
 from prdrift.application import accounting
@@ -398,3 +399,54 @@ def test_config_prints_a_hebrew_path_as_it_is(tmp_path, capsys):
 
     assert exit_code == 0
     assert f"- prd: {hebrew_path}" in capsys.readouterr().out
+
+
+class UnreachableDatabaseStore:
+    """A snapshot store whose first query fails the way SQLAlchemy reports a database error."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def find_snapshot_by_source_hash(self, tenant_id, source_hash):
+        raise self.error
+
+
+def use_failing_store(monkeypatch, error):
+    # cli.py did "from ... import make_snapshot_store", so the name to replace lives in cli.
+    monkeypatch.setattr(
+        cli, "make_snapshot_store", lambda storage, data_dir: UnreachableDatabaseStore(error)
+    )
+
+
+def test_database_without_tables_exits_1_with_the_migration_hint(tmp_path, monkeypatch, capsys):
+    prd_path = tmp_path / "prd.md"
+    prd_path.write_text(PRD_TEXT, encoding="utf-8")
+    fake_client = FakeLLMClient(EXTRACTION_ANSWER)
+    use_fake_client(monkeypatch, fake_client)
+    missing_table = Exception('relation "snapshots" does not exist\nLINE 2: FROM snapshots')
+    use_failing_store(monkeypatch, ProgrammingError("SELECT ...", {}, missing_table))
+
+    exit_code = cli.main(["ingest", str(prd_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.err == (
+        'error: database error: relation "snapshots" does not exist; if the tables are missing, '
+        "run 'uv run --env-file .env alembic upgrade head'\n"
+    )
+    assert fake_client.call_count == 0
+
+
+def test_unreachable_database_exits_1_with_one_line(tmp_path, monkeypatch, capsys):
+    prd_path = tmp_path / "prd.md"
+    prd_path.write_text(PRD_TEXT, encoding="utf-8")
+    use_fake_client(monkeypatch, FakeLLMClient(EXTRACTION_ANSWER))
+    refused = Exception("connection refused")
+    use_failing_store(monkeypatch, OperationalError("SELECT ...", {}, refused))
+
+    exit_code = cli.main(["ingest", str(prd_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.err.startswith("error: cannot reach the database in PRDRIFT_DATABASE_URL")
+    assert len(captured.err.splitlines()) == 1

@@ -25,6 +25,26 @@ def test_wrong_provider_in_the_environment_does_not_break_import(monkeypatch):
     assert run_config_module()["LLM_PROVIDER"] == "grok"
 
 
+def test_storage_defaults_to_files(monkeypatch):
+    monkeypatch.delenv("PRDRIFT_STORAGE", raising=False)
+
+    assert run_config_module()["STORAGE"] == "files"
+
+
+def test_storage_reads_postgres(monkeypatch):
+    monkeypatch.setenv("PRDRIFT_STORAGE", "postgres")
+
+    assert run_config_module()["STORAGE"] == "postgres"
+
+
+def test_unknown_storage_stops_the_program_at_import(monkeypatch):
+    # Unlike the provider: a typo here would silently keep the state in files.
+    monkeypatch.setenv("PRDRIFT_STORAGE", "postgress")
+
+    with pytest.raises(ValueError, match="PRDRIFT_STORAGE must be 'files' or 'postgres'"):
+        run_config_module()
+
+
 def test_timeout_defaults_to_300_seconds(monkeypatch):
     monkeypatch.setattr(config, "LLM_TIMEOUT_SECONDS_TEXT", str(config.DEFAULT_LLM_TIMEOUT_SECONDS))
 

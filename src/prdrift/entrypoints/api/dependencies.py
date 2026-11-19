@@ -1,4 +1,4 @@
-"""What the API endpoints get from outside: settings, the LLM client factory, the GitHub client.
+"""What the API endpoints get from outside: settings, the storage, the LLM and GitHub clients.
 
 Endpoints ask for these with Depends(...) and never read `config` themselves, so a test replaces
 any of them through app.dependency_overrides, without patching module names.
@@ -13,9 +13,14 @@ from typing import Annotated
 from fastapi import Depends
 
 from prdrift import config
+from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import make_llm_client
+from prdrift.adapters.storage.factory import make_snapshot_store
+from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.vcs.github import GitHubClient
+from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.llm_client import LLMClient
+from prdrift.application.snapshot_store import SnapshotStore
 
 # The shape of make_llm_client(): a provider name and an optional model give a ready client.
 LLMClientFactory = Callable[[str, str | None], LLMClient]
@@ -29,6 +34,8 @@ class ApiSettings:
 
     llm_provider: str
     data_dir: Path
+    # "files" or "postgres" (PRDRIFT_STORAGE).
+    storage: str
     # repr=False: the secret and the token must not appear when settings are printed or logged.
     github_webhook_secret: str | None = field(repr=False)
     github_token: str | None = field(repr=False)
@@ -42,6 +49,7 @@ def get_settings() -> ApiSettings:
     return ApiSettings(
         llm_provider=config.LLM_PROVIDER,
         data_dir=config.DATA_DIR,
+        storage=config.STORAGE,
         github_webhook_secret=config.GITHUB_WEBHOOK_SECRET,
         github_token=config.GITHUB_TOKEN,
     )
@@ -63,3 +71,27 @@ def get_github_client_factory() -> GitHubClientFactory:
     # closes its own client. When the code after "yield" runs has changed between FastAPI versions
     # (0.106-0.117 ran it before the response, so a background task found the client closed).
     return GitHubClient
+
+
+# One store per storage kind and folder for the whole server run: the Postgres store holds the
+# engine with its connection pool, and a new engine per delivery would open new connections every
+# time. Keyed by the arguments, so a test with another data folder gets a store of its own.
+@lru_cache
+def get_snapshot_store(storage: str, data_dir: Path) -> SnapshotStore:
+    """Return the snapshot store for these settings, built on the first call and reused after it."""
+    return make_snapshot_store(storage, data_dir)
+
+
+def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)]) -> WebhookStorage:
+    """Return where webhook runs keep snapshots, requirements, PRD copies and the check cache."""
+    # The PRD copies and the check cache stay files for now; only snapshots and requirement sets
+    # follow PRDRIFT_STORAGE.
+    local_store = LocalFileStore(settings.data_dir)
+    return WebhookStorage(
+        snapshot_store=get_snapshot_store(settings.storage, settings.data_dir),
+        snapshot_readers=SNAPSHOT_READERS,
+        save_source_document=local_store.save_source_document,
+        load_cached_check_result=local_store.load_cached_check_result,
+        save_cached_check_result=local_store.save_cached_check_result,
+        data_dir=settings.data_dir,
+    )

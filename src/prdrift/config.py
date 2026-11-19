@@ -78,6 +78,13 @@ DATABASE_URL = os.environ.get("PRDRIFT_DATABASE_URL") or None
 # The placeholder that .env.example puts where the password goes.
 DATABASE_PASSWORD_PLACEHOLDER = "{password}"
 
+# Where snapshots and requirement sets live: "files" under DATA_DIR (default) or "postgres" at
+# DATABASE_URL. Checked here, like RUN_MODE: a typo must not silently keep the state in files.
+STORAGE_KINDS = ("files", "postgres")
+STORAGE = os.environ.get("PRDRIFT_STORAGE", "files")
+if STORAGE not in STORAGE_KINDS:
+    raise ValueError(f"PRDRIFT_STORAGE must be 'files' or 'postgres', got {STORAGE!r}")
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a

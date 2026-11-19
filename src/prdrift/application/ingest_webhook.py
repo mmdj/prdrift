@@ -10,14 +10,10 @@ import hashlib
 import hmac
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from prdrift.adapters.storage.local_files import (
-    load_cached_check_result,
-    save_cached_check_result,
-    save_source_document,
-)
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
@@ -28,10 +24,11 @@ from prdrift.application.accounting import (
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
 from prdrift.application.diff_source import DiffSource, DiffTooLargeError
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
-from prdrift.application.ingest_document import ingest_document
+from prdrift.application.ingest_document import SnapshotReader, ingest_document
 from prdrift.application.link_pull_request import find_linked_documents
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher
+from prdrift.application.snapshot_store import SnapshotStore
 from prdrift.application.triggers import decide_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import (
@@ -58,6 +55,27 @@ REPOSITORY_DOCUMENT_SUFFIX = ".md"
 # Reads (repository, path, commit) and returns the file's text, or None when the file is not there.
 # A plain function type, not a port: GitHub is the only implementation (AP-3).
 FileTextReader = Callable[[str, str, str], str | None]
+# Stores the text of a PRD read from a repository under its repository path; returns the copy's
+# path. Plain function types too: the copies and the check cache have only the file
+# implementation until they get tables (AP-3).
+SourceDocumentSaver = Callable[[str, str], Path]
+# Returns the check stored under an exact-cache key, or None.
+CachedCheckLoader = Callable[[str], CheckResult | None]
+# Stores one finished check under its exact-cache key.
+CachedCheckSaver = Callable[[str, CheckResult], None]
+
+
+@dataclass(frozen=True)
+class WebhookStorage:
+    """Where one webhook run reads and writes its data; the entry point builds it."""
+
+    snapshot_store: SnapshotStore
+    snapshot_readers: Mapping[str, SnapshotReader]
+    save_source_document: SourceDocumentSaver
+    load_cached_check_result: CachedCheckLoader
+    save_cached_check_result: CachedCheckSaver
+    # The LLM ledger; it moves to a table later.
+    data_dir: Path
 
 
 class LinkedDocumentError(Exception):
@@ -103,9 +121,9 @@ def store_linked_document(
     repository: str,
     base_sha: str,
     read_file_text: FileTextReader,
-    data_dir: Path,
+    save_source_document: SourceDocumentSaver,
 ) -> Path:
-    """Read a linked PRD at the base commit and return the path of its copy under data/sources/."""
+    """Read a linked PRD at the base commit, store a copy and return the copy's path."""
     if PurePosixPath(document.prd).suffix.lower() != REPOSITORY_DOCUMENT_SUFFIX:
         raise LinkedDocumentError(
             f"{document.prd}: only Markdown PRDs ({REPOSITORY_DOCUMENT_SUFFIX}) can be read from "
@@ -121,7 +139,7 @@ def store_linked_document(
     # Before the paid extraction: there is nothing to extract from an empty file.
     if not document_text.strip():
         raise LinkedDocumentError(f"{document.prd}: the file is empty")
-    return save_source_document(document_text, document.prd, data_dir)
+    return save_source_document(document_text, document.prd)
 
 
 def make_check_cache_key(
@@ -156,7 +174,7 @@ def check_document(
     source_path: Path,
     diff: str,
     llm_client: LLMClient,
-    data_dir: Path,
+    storage: WebhookStorage,
     check_prompt_version: str,
     run_id: str,
     run_entries: list[LedgerEntry],
@@ -168,9 +186,12 @@ def check_document(
     ingest_result = ingest_document(
         source_path,
         llm_client,
-        data_dir,
+        storage.data_dir,
         prompt_version=EXTRACTION_PROMPT_VERSION,
         run_id=run_id,
+        snapshot_store=storage.snapshot_store,
+        snapshot_readers=storage.snapshot_readers,
+        tenant_id=LOCAL_TENANT_ID,
         run_entries=run_entries,
     )
 
@@ -188,7 +209,7 @@ def check_document(
         provider=llm_client.provider,
         model=llm_client.model,
     )
-    check_result = load_cached_check_result(cache_key, data_dir)
+    check_result = storage.load_cached_check_result(cache_key)
     if check_result is None:
         check_result = check_pr(
             ingest_result.requirements,
@@ -197,10 +218,10 @@ def check_document(
             prompt_version=check_prompt_version,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=data_dir / LEDGER_FILE_NAME,
+            ledger_path=storage.data_dir / LEDGER_FILE_NAME,
         )
         try:
-            save_cached_check_result(cache_key, check_result, data_dir)
+            storage.save_cached_check_result(cache_key, check_result)
         except OSError:
             # The check is already paid: a full disk must not lose its comment. The next run on
             # this diff only pays once more.
@@ -229,7 +250,7 @@ def build_checks_comment(
     base_sha: str,
     read_file_text: FileTextReader,
     llm_client: LLMClient,
-    data_dir: Path,
+    storage: WebhookStorage,
     check_prompt_version: str,
     run_id: str,
 ) -> str:
@@ -239,7 +260,7 @@ def build_checks_comment(
     document_checks = []
     for document in linked_documents:
         source_path = store_linked_document(
-            document, repository, base_sha, read_file_text, data_dir
+            document, repository, base_sha, read_file_text, storage.save_source_document
         )
         document_checks.append(
             check_document(
@@ -247,7 +268,7 @@ def build_checks_comment(
                 source_path=source_path,
                 diff=code_change.diff,
                 llm_client=llm_client,
-                data_dir=data_dir,
+                storage=storage,
                 check_prompt_version=check_prompt_version,
                 run_id=run_id,
                 run_entries=run_entries,
@@ -268,7 +289,7 @@ def build_comment_for_event(
     diff_source: DiffSource,
     read_file_text: FileTextReader,
     llm_client: LLMClient,
-    data_dir: Path,
+    storage: WebhookStorage,
     check_prompt_version: str,
     run_id: str,
 ) -> str | None:
@@ -320,7 +341,7 @@ def build_comment_for_event(
             base_sha=base_sha,
             read_file_text=read_file_text,
             llm_client=llm_client,
-            data_dir=data_dir,
+            storage=storage,
             check_prompt_version=check_prompt_version,
             run_id=run_id,
         )
@@ -341,7 +362,7 @@ def process_pull_request_event(
     publisher: Publisher,
     read_file_text: FileTextReader,
     llm_client: LLMClient,
-    data_dir: Path,
+    storage: WebhookStorage,
     check_prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
 ) -> None:
@@ -358,7 +379,7 @@ def process_pull_request_event(
     # old comment as it was: half a result would look like a full one (ARCHITECTURE §8).
     try:
         comment_body = build_comment_for_event(
-            event, diff_source, read_file_text, llm_client, data_dir, check_prompt_version, run_id
+            event, diff_source, read_file_text, llm_client, storage, check_prompt_version, run_id
         )
         if comment_body is None:
             return

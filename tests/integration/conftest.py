@@ -18,7 +18,7 @@ from typing import NoReturn
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, create_engine, inspect
+from sqlalchemy import Connection, Engine, create_engine, inspect
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -105,17 +105,23 @@ def migrated_database(alembic_config: Config) -> Iterator[Engine]:
 
 
 @pytest.fixture
-def session(migrated_database: Engine) -> Iterator[Session]:
-    """Return a Session inside a transaction that is rolled back after the test.
+def connection(migrated_database: Engine) -> Iterator[Connection]:
+    """Return a connection inside a transaction that is rolled back after the test."""
+    connection = migrated_database.connect()
+    transaction = connection.begin()
+    yield connection
+    transaction.rollback()
+    connection.close()
+
+
+@pytest.fixture
+def session(connection: Connection) -> Iterator[Session]:
+    """Return a Session inside the test's transaction, which is rolled back after the test.
 
     join_transaction_mode="create_savepoint": the Session works in a SAVEPOINT inside the outer
     transaction, so a test that expects an IntegrityError leaves the outer transaction usable,
     and the final rollback still removes every row the test wrote.
     """
-    connection = migrated_database.connect()
-    transaction = connection.begin()
     session = Session(bind=connection, join_transaction_mode="create_savepoint")
     yield session
     session.close()
-    transaction.rollback()
-    connection.close()

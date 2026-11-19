@@ -131,3 +131,51 @@ def test_the_unsafe_yaml_check_finds_yaml_load(tmp_path):
     )
 
     assert find_unsafe_yaml_uses(sample_path) == [2, 3]
+
+
+APPLICATION_DIR = SOURCE_DIR / "application"
+
+
+def find_adapter_imports(path: Path) -> list[int]:
+    """Return the line numbers where a Python file imports prdrift.adapters in any form."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    line_numbers = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module is not None:
+            # "from prdrift.adapters.x import y" or "from prdrift import adapters".
+            imported_names = [alias.name for alias in node.names]
+            if node.module.startswith("prdrift.adapters") or (
+                node.module == "prdrift" and "adapters" in imported_names
+            ):
+                line_numbers.append(node.lineno)
+        # "import prdrift.adapters.x".
+        elif isinstance(node, ast.Import) and any(
+            alias.name.startswith("prdrift.adapters") for alias in node.names
+        ):
+            line_numbers.append(node.lineno)
+    return sorted(line_numbers)
+
+
+def test_application_does_not_import_adapters():
+    # Dependency rule (ARCHITECTURE §4): application/ names what it needs as ports and plain
+    # function types; the entry points pass the adapters in.
+    adapter_imports = []
+    for path in sorted(APPLICATION_DIR.rglob("*.py")):
+        for line_number in find_adapter_imports(path):
+            adapter_imports.append(f"{path.relative_to(SOURCE_DIR)}:{line_number}")
+
+    assert adapter_imports == []
+
+
+def test_the_adapter_import_check_finds_every_import_form(tmp_path):
+    # Guards the test above: if the search broke, it would pass on any code.
+    sample_path = tmp_path / "sample.py"
+    sample_path.write_text(
+        "from prdrift import adapters\n"
+        "import prdrift.adapters.storage.local_files\n"
+        "from prdrift.adapters.storage.local_files import LocalFileStore\n"
+        "from prdrift.application import accounting\n",
+        encoding="utf-8",
+    )
+
+    assert find_adapter_imports(sample_path) == [1, 2, 3]

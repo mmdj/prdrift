@@ -19,12 +19,16 @@ from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
+from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
+from prdrift.adapters.storage.factory import make_snapshot_store
 from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
+    LOCAL_TENANT_ID,
     LedgerEntry,
     LedgerTotals,
     new_run_id,
@@ -32,8 +36,13 @@ from prdrift.application.accounting import (
     sum_ledger_entries,
 )
 from prdrift.application.check_pr import check_pr
-from prdrift.application.ingest_document import ingest_document
-from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
+from prdrift.application.ingest_document import IngestResult, ingest_document
+from prdrift.application.llm_client import (
+    LLMClient,
+    LLMProviderError,
+    LLMResponseError,
+    LLMTimeoutError,
+)
 from prdrift.domain.models import CheckResult, Requirement
 from prdrift.domain.requirements import collapse_whitespace
 
@@ -43,8 +52,12 @@ logger = logging.getLogger(__name__)
 # exit code 1. pydantic's ValidationError is a ValueError too; it is listed for the reader.
 # LLMProviderError (bad key, provider down, no answer in time) is the same kind of failure, so it
 # is here as well. config.RepositoryConfigError (a broken .prdrift.yml) is a ValueError too.
+# OperationalError: PRDRIFT_STORAGE=postgres and the database is down or refuses the login.
+# ProgrammingError: the database has no PRDrift tables yet (the migrations were not run).
 EXPECTED_ERRORS = (
     GitCommandError,
+    OperationalError,
+    ProgrammingError,
     LLMResponseError,
     LLMProviderError,
     ValidationError,
@@ -153,11 +166,27 @@ def format_run_summary(run_id: str, totals: LedgerTotals) -> str:
     )
 
 
+def ingest_prd(prd_path: Path, llm_client: LLMClient) -> IngestResult:
+    """Ingest one PRD into the storage that PRDRIFT_STORAGE names."""
+    # Built on every call, not at import: tests replace config.DATA_DIR before they run a command.
+    snapshot_store = make_snapshot_store(config.STORAGE, config.DATA_DIR)
+    # No run_entries kept: a new extraction's cost is in the ledger under its own run id.
+    return ingest_document(
+        prd_path,
+        llm_client,
+        data_dir=config.DATA_DIR,
+        snapshot_store=snapshot_store,
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+    )
+
+
 def run_ingest(arguments: argparse.Namespace) -> None:
     """Ingest one PRD and print its requirements and what was reused."""
     llm_client = make_llm_client(arguments.provider, arguments.model)
     # ingest prints no cost: a new extraction's cost is in the ledger, so its entry is not used.
-    result = ingest_document(arguments.prd, llm_client, data_dir=config.DATA_DIR, run_entries=[])
+    result = ingest_prd(arguments.prd, llm_client)
 
     for requirement in result.requirements:
         anchor_id = requirement.anchor_id or "-"
@@ -204,9 +233,7 @@ def run_check(arguments: argparse.Namespace) -> None:
     diff = read_diff(arguments)
     # Cached: the first run extracts the requirements, later runs reuse them (0 LLM calls).
     # The extraction is not in this check's cost (see below), so its entry is not kept.
-    ingest_result = ingest_document(
-        arguments.prd, llm_client, data_dir=config.DATA_DIR, run_entries=[]
-    )
+    ingest_result = ingest_prd(arguments.prd, llm_client)
 
     # A run id of its own, so the ledger can tell what this PR check cost; extraction is not in
     # it, because one extraction serves many PRs.
@@ -295,6 +322,21 @@ def describe_error(error: Exception) -> str:
     if isinstance(error, config.RepositoryConfigError):
         # Already says the file and the line or field; one line per problem, kept as it is.
         return str(error)
+    if isinstance(error, OperationalError):
+        # The driver's message can name the host and the user; the URL with its password is
+        # never in it, but one line without details is enough to act on.
+        return (
+            "cannot reach the database in PRDRIFT_DATABASE_URL: "
+            "is it running, and are the database name, user and password right?"
+        )
+    if isinstance(error, ProgrammingError):
+        # The first line of the database's own message, e.g. 'relation "snapshots" does not
+        # exist'. Not only a missing table raises this error, so the hint does not replace it.
+        database_message = str(error.orig).splitlines()[0]
+        return (
+            f"database error: {database_message}; if the tables are missing, run "
+            "'uv run --env-file .env alembic upgrade head'"
+        )
     if isinstance(error, ValidationError):
         # pydantic's own message has one line per broken field; the count is enough here.
         return f"the model's answer does not match {error.title} ({error.error_count()} errors)"

@@ -5,6 +5,7 @@ import pytest
 
 from prdrift.adapters.storage import local_files
 from prdrift.adapters.storage.local_files import (
+    LocalFileStore,
     find_snapshot_by_source_hash,
     get_check_cache_path,
     get_requirements_path,
@@ -19,6 +20,7 @@ from prdrift.adapters.storage.local_files import (
     save_source_document,
     write_text_atomically,
 )
+from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
 from prdrift.domain.models import CheckResult, RequirementStatus, Snapshot
 from tests.fakes import make_requirement
 
@@ -174,3 +176,58 @@ def test_damaged_cache_file_gives_none_and_a_warning(tmp_path, caplog, content):
 
     assert load_cached_check_result("key", tmp_path) is None
     assert "ignored a damaged check cache file" in caplog.text
+
+
+def test_local_file_store_round_trip_uses_the_same_files_as_the_functions(tmp_path):
+    store = LocalFileStore(tmp_path)
+    snapshot = make_snapshot()
+    key = ExtractionKey(
+        content_hash=snapshot.content_hash,
+        prompt_version="v5",
+        provider="ollama",
+        model="gemma4:cloud",
+    )
+    requirements = [make_requirement()]
+
+    store.save_ingest_result("local", snapshot, RequirementSet(key=key, requirements=requirements))
+
+    assert store.find_snapshot_by_source_hash("local", snapshot.source_hash) == snapshot
+    assert store.load_requirements("local", key) == requirements
+    # The same layout as before the store existed, so data/ from older runs is still reused.
+    assert get_requirements_path(snapshot.content_hash, *CACHE_KEY, tmp_path).is_file()
+
+
+def test_local_file_store_without_a_new_set_writes_only_the_snapshot(tmp_path):
+    store = LocalFileStore(tmp_path)
+    snapshot = make_snapshot()
+
+    store.save_ingest_result("local", snapshot, None)
+
+    assert store.find_snapshot_by_source_hash("local", snapshot.source_hash) == snapshot
+    assert not (get_snapshot_dir(snapshot.content_hash, tmp_path) / "requirements").exists()
+
+
+@pytest.mark.parametrize(
+    "call_store",
+    [
+        lambda store, snapshot, key: store.find_snapshot_by_source_hash(
+            "other", snapshot.source_hash
+        ),
+        lambda store, snapshot, key: store.load_requirements("other", key),
+        lambda store, snapshot, key: store.save_ingest_result("other", snapshot, None),
+    ],
+    ids=["find", "load", "save"],
+)
+def test_local_file_store_refuses_another_tenant(tmp_path, call_store):
+    store = LocalFileStore(tmp_path)
+    snapshot = make_snapshot()
+    store.save_ingest_result("local", snapshot, None)
+    key = ExtractionKey(
+        content_hash=snapshot.content_hash,
+        prompt_version="v5",
+        provider="ollama",
+        model="gemma4:cloud",
+    )
+
+    with pytest.raises(ValueError, match="file storage keeps only the tenant 'local', got 'other'"):
+        call_store(store, snapshot, key)

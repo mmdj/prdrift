@@ -2,15 +2,21 @@
 
 import json
 import logging
+from dataclasses import replace
 
 import pytest
 
-from prdrift.adapters.storage.local_files import get_check_cache_path
+from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
+from prdrift.adapters.storage.local_files import LocalFileStore, get_check_cache_path
 from prdrift.application import accounting
 from prdrift.application.accounting import read_ledger
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
 from prdrift.application.diff_source import CodeHostTemporaryError, DiffTooLargeError
-from prdrift.application.ingest_webhook import make_check_cache_key, process_pull_request_event
+from prdrift.application.ingest_webhook import (
+    WebhookStorage,
+    make_check_cache_key,
+    process_pull_request_event,
+)
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange
@@ -112,16 +118,30 @@ def make_github(config_text=CONFIG_TEXT, **fields):
     return FakeGitHubClient(files=files, **fields)
 
 
-def run_event(github, llm_client, data_dir, event=None, run_id=RUN_ID, **options):
+def make_file_storage(data_dir):
+    local_store = LocalFileStore(data_dir)
+    return WebhookStorage(
+        snapshot_store=local_store,
+        snapshot_readers=SNAPSHOT_READERS,
+        save_source_document=local_store.save_source_document,
+        load_cached_check_result=local_store.load_cached_check_result,
+        save_cached_check_result=local_store.save_cached_check_result,
+        data_dir=data_dir,
+    )
+
+
+def run_event(github, llm_client, data_dir, event=None, run_id=RUN_ID, storage=None, **options):
     if event is None:
         event = make_pull_request_event()
+    if storage is None:
+        storage = make_file_storage(data_dir)
     process_pull_request_event(
         event,
         github,
         github,
         github.get_file_text,
         llm_client,
-        data_dir,
+        storage,
         run_id=run_id,
         **options,
     )
@@ -379,14 +399,14 @@ def test_damaged_cache_file_is_logged_and_the_check_runs_again(tmp_path, llm_cli
     assert "ignored a damaged check cache file" in caplog.text
 
 
-def test_failed_cache_write_still_publishes_the_paid_result(tmp_path, llm_client, monkeypatch):
+def test_failed_cache_write_still_publishes_the_paid_result(tmp_path, llm_client):
     def fail_to_save(*arguments):
         raise OSError("disk full")
 
-    monkeypatch.setattr("prdrift.application.ingest_webhook.save_cached_check_result", fail_to_save)
+    storage = replace(make_file_storage(tmp_path), save_cached_check_result=fail_to_save)
     github = make_github()
 
-    run_event(github, llm_client, tmp_path)
+    run_event(github, llm_client, tmp_path, storage=storage)
 
     assert len(github.published) == 1
 

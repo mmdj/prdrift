@@ -24,18 +24,23 @@ from fastapi import FastAPI
 from prdrift import config
 from prdrift.adapters.llm.factory import make_llm_client
 from prdrift.entrypoints.api import checks, health, webhooks
-from prdrift.entrypoints.api.dependencies import get_settings
+from prdrift.entrypoints.api.dependencies import get_settings, get_snapshot_store
 from prdrift.entrypoints.api.health import PRDRIFT_VERSION
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Configure logging and check the server's LLM settings once, when the server starts."""
+    """Configure logging and check the LLM and storage settings once, when the server starts."""
     config.configure_logging()
+    settings = get_settings()
     # Fail fast (ADR-0012): building the default client checks the provider name, the timeout
     # and the API key, with no network call. A typo in .env stops the server here, instead of
     # turning every request into a 500.
-    make_llm_client(get_settings().llm_provider)
+    make_llm_client(settings.llm_provider)
+    # The same for the storage: PRDRIFT_STORAGE=postgres without PRDRIFT_DATABASE_URL stops the
+    # server here. The store is kept (lru_cache), so the first delivery reuses it; its engine
+    # connects only on the first query.
+    get_snapshot_store(settings.storage, settings.data_dir)
     yield
 
 
