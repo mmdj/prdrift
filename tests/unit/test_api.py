@@ -357,3 +357,30 @@ def test_server_does_not_start_with_postgres_storage_and_no_database_url(monkeyp
 
     with pytest.raises(ValueError, match="PRDRIFT_DATABASE_URL is not set"), TestClient(app):
         pass
+
+
+def test_requirement_id_with_four_digits_is_checked(client):
+    fake_client = FakeLLMClient(CHECK_ANSWER)
+    use_fake_client(fake_client)
+
+    response = client.post(
+        "/v1/checks", json=make_check_body(requirements=[make_requirement_item(req_id="REQ-1000")])
+    )
+
+    assert response.status_code == 200
+    assert fake_client.call_count == 1
+
+
+def test_requirement_id_with_two_digits_is_422(client):
+    fake_client = FakeLLMClient(CHECK_ANSWER)
+    use_fake_client(fake_client)
+
+    # Changed after the item is built: the helper builds a Requirement, which refuses this id.
+    item = make_requirement_item(req_id="REQ-001")
+    item["req_id"] = "REQ-01"
+
+    response = client.post("/v1/checks", json=make_check_body(requirements=[item]))
+
+    assert response.status_code == 422
+    assert "req_id" in response.text
+    assert fake_client.call_count == 0

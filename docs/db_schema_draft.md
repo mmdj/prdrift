@@ -141,7 +141,7 @@ key of `load_requirements()` today).
 | `id` | `bigint` PK | |
 | `tenant_id` | `text NOT NULL` | |
 | `requirement_set_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_set_id)` | |
-| `req_id` | `text NOT NULL` CHECK `~ '^REQ-\d{3,}$'` | Display id, carried over by `quote_key` (ADR-0014). Three **or more** digits: the counter never reuses a number, so a long-lived document passes `REQ-999`. The code still accepts exactly three (`REQ_ID_PATTERN` in `domain/models.py`, also used by `RequirementStatus` and the HTTP API); widen it together with the counter (M2), test `REQ-999` → `REQ-1000` (review 2026-11-12) |
+| `req_id` | `text NOT NULL` CHECK `~ '^REQ-\d{3,}$'` | Display id, carried over by `quote_key` (ADR-0014). Three **or more** digits: the counter never reuses a number, so a long-lived document passes `REQ-999`. `REQ_ID_PATTERN` in `domain/models.py` (used by `Requirement`, `RequirementStatus` and the HTTP API) is the same `[0-9]{3,}` |
 | `quote_key` | `text NOT NULL` (sha256) | Identity across versions |
 | `position` | `integer NOT NULL` | Order in the document (display order is not the number) |
 | `text`, `quote` | `text NOT NULL` | |

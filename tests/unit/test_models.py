@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from prdrift.domain.models import CheckResult, ExtractionResult, Requirement
+from prdrift.domain.models import CheckResult, ExtractionResult, Requirement, RequirementStatus
 
 # Any sha256 hex digest will do: these tests check the model, not how the key is made.
 QUOTE_KEY = "a" * 64
@@ -104,3 +104,25 @@ def test_unknown_status_is_rejected():
     """
     with pytest.raises(ValidationError):
         CheckResult.model_validate_json(raw_json)
+
+
+@pytest.mark.parametrize("req_id", ["REQ-001", "REQ-999", "REQ-1000", "REQ-12345"])
+def test_requirement_and_status_accept_three_or_more_digits(req_id):
+    requirement = Requirement(
+        req_id=req_id, text="x", quote="x", quote_key=QUOTE_KEY, category="limit"
+    )
+    status = RequirementStatus(req_id=req_id, status="DONE", reason="Done.")
+
+    assert requirement.req_id == req_id
+    assert status.req_id == req_id
+
+
+# "\u0661\u0662\u0663" is 123 in Arabic-Indic digits: \d would accept it, the database refuses it.
+@pytest.mark.parametrize(
+    "req_id", ["REQ-01", "REQ-1", "req-001", "REQ-001 ", "REQ-\u0661\u0662\u0663"]
+)
+def test_requirement_and_status_refuse_other_ids(req_id):
+    with pytest.raises(ValidationError, match="req_id"):
+        Requirement(req_id=req_id, text="x", quote="x", quote_key=QUOTE_KEY, category="limit")
+    with pytest.raises(ValidationError, match="req_id"):
+        RequirementStatus(req_id=req_id, status="DONE", reason="Done.")

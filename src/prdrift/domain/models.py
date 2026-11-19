@@ -15,7 +15,10 @@ Category = Literal["functional", "limit", "ui", "data", "security", "other"]
 # done. NOT_IN_THIS_PR: the PR does not touch it. NEEDS_DECISION: unclear, a human must decide.
 Status = Literal["DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NEEDS_DECISION"]
 
-REQ_ID_PATTERN = r"^REQ-\d{3}$"
+# "REQ-" plus three or more digits: the counter never reuses a number, so a long-lived document
+# goes past REQ-999 (ADR-0014). [0-9], not \d: \d also accepts digits of other scripts (Arabic-
+# Indic digits, for example), and the database CHECK (adapters/storage/postgres.py) refuses them.
+REQ_ID_PATTERN = r"^REQ-[0-9]{3,}$"
 # A sha256 hex digest: exactly 64 characters 0-9 and a-f.
 QUOTE_KEY_PATTERN = r"^[0-9a-f]{64}$"
 
@@ -44,7 +47,7 @@ class Requirement(ExtractedRequirement):
     Only ExtractedRequirement is sent to the model, so the model never sees these fields.
     """
 
-    # Display ID like "REQ-001": "REQ-" plus exactly three digits, assigned by domain/requirements.py.
+    # Display ID like "REQ-001" or "REQ-1000" (REQ_ID_PATTERN), assigned by domain/requirements.py.
     req_id: str = Field(pattern=REQ_ID_PATTERN)
     # sha256 of the normalised quote: the same requirement in another run has the same key.
     quote_key: str = Field(pattern=QUOTE_KEY_PATTERN)

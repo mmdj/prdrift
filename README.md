@@ -227,8 +227,8 @@ code 1.
 
 ## How requirement IDs work
 
-The model returns requirements without numbers; our code numbers them `REQ-001`, `REQ-002`, … and
-never renumbers. Identity across runs is a hash of the normalised quote (`quote_key`), not the
+The model returns requirements without numbers; our code numbers them `REQ-001`, `REQ-002`, … (three
+digits or more, so `REQ-1000` follows `REQ-999`) and never renumbers. Identity across runs is a hash of the normalised quote (`quote_key`), not the
 number ([ADR-0014](docs/adr/0014-requirement-ids-assigned-by-code.md)).
 
 ## Cost baseline

@@ -181,3 +181,12 @@ def test_stored_requirement_with_a_null_quote_fails_validation():
 def test_stored_requirement_without_a_quote_fails_validation():
     with pytest.raises(ValidationError, match="quote"):
         validate_stored_requirement({"req_id": "REQ-001", "text": "x", "category": "limit"})
+
+
+def test_numbering_goes_past_999_with_four_digits():
+    extracted = [make_extracted(f"Rule {number}.") for number in range(1, 1001)]
+
+    requirements = assign_requirement_ids(extracted)
+
+    assert requirements[998].req_id == "REQ-999"
+    assert requirements[999].req_id == "REQ-1000"
