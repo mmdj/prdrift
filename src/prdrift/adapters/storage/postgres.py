@@ -47,7 +47,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
 from prdrift.domain.models import Category, Requirement, Snapshot, SourceKind
-from prdrift.domain.requirements import validate_stored_requirement
+from prdrift.domain.requirements import (
+    carry_over_requirement_ids,
+    read_requirement_number,
+    validate_stored_requirement,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -445,39 +449,40 @@ class PostgresSnapshotStore:
             requirement_set_id = session.scalars(set_query).first()
             if requirement_set_id is None:
                 return None
-            requirements_query = (
-                select(RequirementRow)
-                .where(
-                    RequirementRow.tenant_id == tenant_id,
-                    RequirementRow.requirement_set_id == requirement_set_id,
-                )
-                .order_by(RequirementRow.position)
-            )
-            requirement_rows = session.scalars(requirements_query).all()
-            return [convert_requirement_row(row) for row in requirement_rows]
+            return self.load_requirement_rows(session, tenant_id, requirement_set_id)
 
     def save_ingest_result(
         self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
-    ) -> None:
+    ) -> list[Requirement] | None:
         """Store the snapshot unless it is stored already, and the new requirement set with it.
 
-        One transaction: when any insert fails, none of the rows stays.
+        One transaction: when any insert fails, none of the rows stays. Returns the requirements
+        with the ids of the document's previous version carried over (ADR-0014), or None when
+        requirement_set is None.
         """
         with self.open_session() as session, session.begin():
-            snapshot_row = self.find_snapshot_row(session, tenant_id, snapshot)
+            # Locked first, for the whole transaction: every save of one document waits for the
+            # one before it, so two parallel ingests can never take the same version number or
+            # the same requirement number.
+            document_row = self.lock_document_row(session, tenant_id, snapshot)
+            snapshot_row = self.find_snapshot_row(session, tenant_id, document_row.id, snapshot)
             if snapshot_row is None:
-                snapshot_row = self.find_or_add_snapshot_row(session, tenant_id, snapshot)
-            if requirement_set is not None:
-                self.add_requirement_set(session, tenant_id, snapshot_row, requirement_set)
+                snapshot_row = self.add_snapshot_row(session, tenant_id, document_row, snapshot)
+            if requirement_set is None:
+                return None
+            return self.add_requirement_set(
+                session, tenant_id, document_row, snapshot_row, requirement_set
+            )
 
     def find_snapshot_row(
-        self, session: Session, tenant_id: str, snapshot: Snapshot
+        self, session: Session, tenant_id: str, document_id: int, snapshot: Snapshot
     ) -> SnapshotRow | None:
-        """Return the stored row of this snapshot (same file bytes, same Markdown), or None."""
+        """Return the document's stored row of this snapshot (same bytes, same Markdown), or None."""
         query = (
             select(SnapshotRow)
             .where(
                 SnapshotRow.tenant_id == tenant_id,
+                SnapshotRow.source_document_id == document_id,
                 SnapshotRow.source_hash == snapshot.source_hash,
                 SnapshotRow.content_hash == snapshot.content_hash,
             )
@@ -507,8 +512,7 @@ class PostgresSnapshotStore:
             )
         )
         session.execute(create_statement)
-        # FOR UPDATE: a second ingest of the same document waits here until this transaction
-        # ends, so two new versions can never get the same version number.
+        # FOR UPDATE: a second save of the same document waits here until this transaction ends.
         lock_query = (
             select(SourceDocumentRow)
             .where(
@@ -520,16 +524,14 @@ class PostgresSnapshotStore:
         )
         return session.scalars(lock_query).one()
 
-    def find_or_add_snapshot_row(
-        self, session: Session, tenant_id: str, snapshot: Snapshot
+    def add_snapshot_row(
+        self,
+        session: Session,
+        tenant_id: str,
+        document_row: SourceDocumentRow,
+        snapshot: Snapshot,
     ) -> SnapshotRow:
-        """Lock the snapshot's document, then return its stored row or insert the next version."""
-        document_row = self.lock_document_row(session, tenant_id, snapshot)
-        # Looked up again under the lock: a parallel ingest of the same file may have stored the
-        # snapshot while this one waited for the lock, and a second row would be a false version.
-        stored_row = self.find_snapshot_row(session, tenant_id, snapshot)
-        if stored_row is not None:
-            return stored_row
+        """Insert the snapshot as the next version of its document and return the new row."""
         last_version_query = select(func.max(SnapshotRow.version_number)).where(
             SnapshotRow.tenant_id == tenant_id,
             SnapshotRow.source_document_id == document_row.id,
@@ -555,41 +557,119 @@ class PostgresSnapshotStore:
         session.flush()
         return snapshot_row
 
+    def load_requirement_rows(
+        self, session: Session, tenant_id: str, requirement_set_id: int
+    ) -> list[Requirement]:
+        """Return the requirements of one set in document order."""
+        query = (
+            select(RequirementRow)
+            .where(
+                RequirementRow.tenant_id == tenant_id,
+                RequirementRow.requirement_set_id == requirement_set_id,
+            )
+            .order_by(RequirementRow.position)
+        )
+        return [convert_requirement_row(row) for row in session.scalars(query)]
+
+    def find_requirement_set_id(
+        self, session: Session, tenant_id: str, snapshot_row: SnapshotRow, key: ExtractionKey
+    ) -> int | None:
+        """Return the id of the snapshot's set for this extraction key, or None."""
+        query = select(RequirementSetRow.id).where(
+            RequirementSetRow.tenant_id == tenant_id,
+            RequirementSetRow.snapshot_id == snapshot_row.id,
+            RequirementSetRow.extraction_prompt_version == key.prompt_version,
+            RequirementSetRow.provider == key.provider,
+            RequirementSetRow.model == key.model,
+        )
+        return session.scalar(query)
+
+    def load_previous_requirements(
+        self, session: Session, tenant_id: str, document_id: int
+    ) -> list[Requirement]:
+        """Return the requirements of the document's last stored set, or [] for a new document."""
+        # The last stored set, whatever its prompt or model. Once sets are approved, the ids are
+        # carried over from the last approved set instead (ADR-0014, point 4).
+        query = (
+            select(RequirementSetRow.id)
+            .where(
+                RequirementSetRow.tenant_id == tenant_id,
+                RequirementSetRow.source_document_id == document_id,
+            )
+            .order_by(RequirementSetRow.id.desc())
+            .limit(1)
+        )
+        last_set_id = session.scalar(query)
+        if last_set_id is None:
+            return []
+        return self.load_requirement_rows(session, tenant_id, last_set_id)
+
+    def find_next_free_number(
+        self, session: Session, tenant_id: str, document_row: SourceDocumentRow
+    ) -> int:
+        """Return the next requirement number that no set of the document has ever used."""
+        # Two sources, because each one alone can be wrong:
+        # - the counter is raised with every new set, so it still remembers numbers whose rows are
+        #   gone, for example when old sets are deleted after their retention period;
+        # - the highest stored number covers sets saved before the counter was kept, which left it
+        #   at 1 while they hold REQ-001 and up.
+        query = (
+            select(RequirementRow.req_id)
+            .join(
+                RequirementSetRow,
+                (RequirementSetRow.tenant_id == RequirementRow.tenant_id)
+                & (RequirementSetRow.id == RequirementRow.requirement_set_id),
+            )
+            .where(
+                RequirementRow.tenant_id == tenant_id,
+                RequirementSetRow.source_document_id == document_row.id,
+            )
+        )
+        used_numbers = [read_requirement_number(req_id) for req_id in session.scalars(query)]
+        highest_used_number = max(used_numbers, default=0)
+        # The larger of the two is free by both rules.
+        return max(document_row.next_requirement_number, highest_used_number + 1)
+
     def add_requirement_set(
         self,
         session: Session,
         tenant_id: str,
+        document_row: SourceDocumentRow,
         snapshot_row: SnapshotRow,
         requirement_set: RequirementSet,
-    ) -> None:
-        """Insert one requirement set and its requirements in document order."""
+    ) -> list[Requirement]:
+        """Insert one requirement set with carried-over ids, raise the counter, return the set."""
         key = requirement_set.key
-        # ON CONFLICT DO NOTHING on the extraction key: when a parallel ingest saved the same
-        # extraction first, its set stays and this one adds nothing instead of failing.
-        set_statement = (
-            insert(RequirementSetRow)
-            .values(
-                tenant_id=tenant_id,
-                snapshot_id=snapshot_row.id,
-                source_document_id=snapshot_row.source_document_id,
-                extraction_prompt_version=key.prompt_version,
-                provider=key.provider,
-                model=key.model,
-                extraction_run_id=parse_run_id(requirement_set.extraction_run_id),
-                created_at=datetime.now(UTC),
-            )
-            .on_conflict_do_nothing(constraint="uq_requirement_sets_extraction_key")
-            .returning(RequirementSetRow.id)
-        )
-        requirement_set_id = session.scalar(set_statement)
-        if requirement_set_id is None:
+        # A parallel ingest that made the same extraction saved it while this one waited for the
+        # document lock: its set and its ids stay, and this one adds nothing.
+        stored_set_id = self.find_requirement_set_id(session, tenant_id, snapshot_row, key)
+        if stored_set_id is not None:
             logger.info("requirement set already stored by another ingest: kept the stored one")
-            return
-        for position, requirement in enumerate(requirement_set.requirements):
+            return self.load_requirement_rows(session, tenant_id, stored_set_id)
+
+        previous_requirements = self.load_previous_requirements(session, tenant_id, document_row.id)
+        next_free_number = self.find_next_free_number(session, tenant_id, document_row)
+        requirements, next_free_number = carry_over_requirement_ids(
+            previous_requirements, requirement_set.requirements, next_free_number
+        )
+
+        set_row = RequirementSetRow(
+            tenant_id=tenant_id,
+            snapshot_id=snapshot_row.id,
+            source_document_id=snapshot_row.source_document_id,
+            extraction_prompt_version=key.prompt_version,
+            provider=key.provider,
+            model=key.model,
+            extraction_run_id=parse_run_id(requirement_set.extraction_run_id),
+            created_at=datetime.now(UTC),
+        )
+        session.add(set_row)
+        session.flush()
+        for position, requirement in enumerate(requirements):
             session.add(
                 RequirementRow(
                     tenant_id=tenant_id,
-                    requirement_set_id=requirement_set_id,
+                    requirement_set_id=set_row.id,
                     req_id=requirement.req_id,
                     quote_key=requirement.quote_key,
                     position=position,
@@ -603,5 +683,8 @@ class PostgresSnapshotStore:
                     phase=requirement.phase,
                 )
             )
+        # The document row is locked, so raising its counter here cannot race another ingest.
+        document_row.next_requirement_number = next_free_number
         # Sent before the commit, so a refused row fails inside this transaction.
         session.flush()
+        return requirements

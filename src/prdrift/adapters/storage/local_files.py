@@ -241,16 +241,18 @@ class LocalFileStore:
 
     def save_ingest_result(
         self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
-    ) -> None:
+    ) -> list[Requirement] | None:
         """Write the snapshot, then the new requirement set, each file atomically.
 
         Two files cannot be written in one step. The snapshot goes first: a crash between the two
         leaves a snapshot without requirements, and the next ingest then extracts them again.
+        The files know no document across versions (a folder per snapshot text), so the ids stay
+        as the extraction numbered them: carrying them over needs PRDRIFT_STORAGE=postgres.
         """
         self.refuse_other_tenant(tenant_id)
         save_snapshot(snapshot, self.data_dir)
         if requirement_set is None:
-            return
+            return None
         key = requirement_set.key
         save_requirements(
             key.content_hash,
@@ -260,6 +262,7 @@ class LocalFileStore:
             requirement_set.requirements,
             self.data_dir,
         )
+        return requirement_set.requirements
 
     # Not part of the port: the webhook flow gets these three as plain functions (bound methods).
     def save_source_document(self, text: str, repository_path: str) -> Path:

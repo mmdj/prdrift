@@ -104,7 +104,6 @@ def ingest_document(
     for requirement in requirements:
         anchor = find_anchor_for_quote(snapshot, requirement.quote)
         requirement.anchor_id = anchor.anchor_id if anchor else None
-    ungrounded_ids = find_ungrounded_ids(requirements, snapshot.markdown)
 
     # Step 3: store what is new, in one call at the end. The snapshot waits for the extraction:
     # when the LLM call fails, nothing is stored, and the next ingest only converts the file
@@ -115,7 +114,16 @@ def ingest_document(
             key=extraction_key, requirements=requirements, extraction_run_id=run_id
         )
     if not reused_snapshot or new_requirement_set is not None:
-        snapshot_store.save_ingest_result(tenant_id, snapshot, new_requirement_set)
+        stored_requirements = snapshot_store.save_ingest_result(
+            tenant_id, snapshot, new_requirement_set
+        )
+        # The store may give new requirements the ids of the document's earlier version
+        # (ADR-0014): everything after this line, the PR comment included, uses the stored ids.
+        if stored_requirements is not None:
+            requirements = stored_requirements
+
+    # After the save, so the ungrounded ids are the stored ones.
+    ungrounded_ids = find_ungrounded_ids(requirements, snapshot.markdown)
 
     return IngestResult(
         snapshot=snapshot,

@@ -55,11 +55,15 @@ class SnapshotStore(Protocol):
     @abstractmethod
     def save_ingest_result(
         self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
-    ) -> None:
+    ) -> list[Requirement] | None:
         """Store the snapshot unless it is stored already, and the new requirement set with it.
+
+        Return the requirements as stored: a store that knows the document's earlier versions
+        gives them the ids carried over by quote_key (ADR-0014), so the caller must use these and
+        not the ones it passed in. Return None when requirement_set is None (reused requirements).
 
         The requirement set is never stored without its snapshot. A store may keep the snapshot
         when saving the set fails: the next ingest then reuses the snapshot and extracts the
-        requirements again. requirement_set is None when the requirements were reused.
+        requirements again.
         """
         ...

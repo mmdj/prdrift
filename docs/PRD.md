@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.13.1 -->
+<!-- doc-sync: canonical=EN version=2.13.2 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.13.1 |
+| **Version** | 2.13.2 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-11-12 |
+| **Last updated** | 2026-11-19 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -136,7 +136,7 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 |---|---|---|---|
 | F-01 | Source PRD ingestion (docx, Markdown) | M1 | A `.docx` is converted automatically into a **canonical Markdown snapshot** with anchors (heading/paragraph ids) back to the original and its review comments stored alongside. Markdown input is accepted as-is (tests, evals). Humans never edit the snapshot |
 | F-02 | Change detection and one-way sync | M1 → M2 | Each snapshot has a content hash (plus source revision id when available). Re-conversion and re-extraction happen only when the original changes; otherwise all work uses the stored snapshot and requirement list. Sync is one-way: original → snapshot |
-| F-03 | Requirement extraction | M1 | Atomic, testable requirements: `REQ-ID` (assigned by our code as a plain counter, never reused or renumbered; the model returns no ID; the same requirement is recognised across runs by a hash of its normalised quote — ADR-0014), text, verbatim source quote + anchor, category, `critical` flag, `ambiguous` flag with reason, phase (default 1). **Categories v1:** `functional` (behaviour, logic), `limit` (numbers, bounds, default values), `security` (access, auth), `data` (fields, formats, storage), `ui` (texts, screens; often invisible in a backend diff), `other` (safety valve, so nothing is forced into a wrong category). `limit` and `security` match the critical categories of ADR-0003; clients choose theirs in `.prdrift.yml` (F-13). `performance` is left out on purpose (rarely verifiable from a diff → `other`); a Non-Goal is a kind of requirement, not a category. Review with evals at weeks 10–11: if `other` > ~15–20 % of requirements or category agreement (model vs hand labels) is low, revise the list |
+| F-03 | Requirement extraction | M1 | Atomic, testable requirements: `REQ-ID` (assigned by our code as a plain counter, never reused or renumbered; the model returns no ID; the same requirement is recognised across runs by a hash of its normalised quote — ADR-0014; carrying IDs over between versions of a document needs the database storage, `PRDRIFT_STORAGE=postgres`: the file storage of local runs numbers every version from `REQ-001`), text, verbatim source quote + anchor, category, `critical` flag, `ambiguous` flag with reason, phase (default 1). **Categories v1:** `functional` (behaviour, logic), `limit` (numbers, bounds, default values), `security` (access, auth), `data` (fields, formats, storage), `ui` (texts, screens; often invisible in a backend diff), `other` (safety valve, so nothing is forced into a wrong category). `limit` and `security` match the critical categories of ADR-0003; clients choose theirs in `.prdrift.yml` (F-13). `performance` is left out on purpose (rarely verifiable from a diff → `other`); a Non-Goal is a kind of requirement, not a category. Review with evals at weeks 10–11: if `other` > ~15–20 % of requirements or category agreement (model vs hand labels) is low, revise the list |
 | F-04 | Requirement-set approval | M2 → M4 | A human approves or edits the list per document version (`/drift approve` command or file at M2, Streamlit at M4, dashboard at M8). PR checks use only approved lists |
 | F-05 | Small-task fallback | M2 | Tasks without a source PRD: requirements extracted from task text, flagged "AI-extracted, not written by a human" |
 | F-06 | PR ↔ feature linking | M2 | PR → task via key or URL in title, branch or body; task → source PRD via link; or mapping in `.prdrift.yml`. PR text is written by the PR author (R-17): from M5 a link counts only for a task in the connected tracker, and the PR comment names the task and PRD version used. In the mapping a document is named (registered, F-48) or is a file in the repository |
@@ -457,3 +457,4 @@ buffer — the gate never moves.
 | 2.12.1 | 2026-11-11 | OQ-16 added: where the check report lives — owner direction: full report on the dashboard + tracker task, the PR gets a status with a link; decide at week 13; F-14 unchanged until the dashboard exists |
 | 2.13.0 | 2026-11-11 | M2 database schema drafted (`docs/db_schema_draft.md`). OQ-5 decided: SQLAlchemy 2.0 + Alembic. OQ-11 decided: client code text only in memory for one run. Postgres Row-Level Security added at M7, before a second tenant; until then isolation = `tenant_id` in every query + composite foreign keys + the NFR-8 cross-tenant test |
 | 2.13.1 | 2026-11-12 | OQ-10 note corrected: Rovo Dev checks acceptance criteria on GitHub too (opt-in), not only on Bitbucket. R-11 re-checked: Qodo Spec Agent and Prelint check a PR against a spec document; position sharpened |
+| 2.13.2 | 2026-11-19 | F-03: requirement IDs are carried over between document versions in the database storage (`PRDRIFT_STORAGE=postgres`); the file storage of local runs numbers every version from `REQ-001` (no document identity across versions) |

@@ -7,11 +7,15 @@ from prdrift.domain.models import ExtractedRequirement
 from prdrift.domain.requirements import (
     MAX_MARKED_TEXT_LENGTH,
     assign_requirement_ids,
+    carry_over_requirement_ids,
     collapse_whitespace,
+    format_requirement_id,
     make_quote_key,
     normalise_quote,
+    read_requirement_number,
     validate_stored_requirement,
 )
+from tests.fakes import make_requirement
 
 QUOTE = "The discount is never more than 50."
 
@@ -190,3 +194,111 @@ def test_numbering_goes_past_999_with_four_digits():
 
     assert requirements[998].req_id == "REQ-999"
     assert requirements[999].req_id == "REQ-1000"
+
+
+def ids_of(requirements):
+    return [requirement.req_id for requirement in requirements]
+
+
+def test_first_version_is_numbered_from_the_next_free_number():
+    new = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-002", quote="b")]
+
+    renumbered, next_number = carry_over_requirement_ids([], new, next_number=1)
+
+    assert ids_of(renumbered) == ["REQ-001", "REQ-002"]
+    assert next_number == 3
+
+
+def test_unchanged_quote_keeps_its_id_and_a_new_one_at_the_top_gets_the_next_number():
+    previous = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-002", quote="b")]
+    # The extraction numbers from REQ-001 again; a new requirement stands first.
+    new = [
+        make_requirement("REQ-001", quote="new rule"),
+        make_requirement("REQ-002", quote="a"),
+        make_requirement("REQ-003", quote="b"),
+    ]
+
+    renumbered, next_number = carry_over_requirement_ids(previous, new, next_number=3)
+
+    assert ids_of(renumbered) == ["REQ-003", "REQ-001", "REQ-002"]
+    assert next_number == 4
+
+
+def test_edited_quote_gets_a_new_id():
+    previous = [make_requirement("REQ-001", quote="Orders of 100 get 10% off.")]
+    new = [make_requirement("REQ-001", quote="Orders of 200 get 10% off.")]
+
+    renumbered, next_number = carry_over_requirement_ids(previous, new, next_number=2)
+
+    assert ids_of(renumbered) == ["REQ-002"]
+    assert next_number == 3
+
+
+def test_cosmetic_edit_of_a_quote_keeps_its_id():
+    previous = [make_requirement("REQ-001", quote="Orders of 100 get 10% off.")]
+    new = [make_requirement("REQ-001", quote="Orders  of 100 get **10%** off.")]
+
+    renumbered, _ = carry_over_requirement_ids(previous, new, next_number=2)
+
+    assert ids_of(renumbered) == ["REQ-001"]
+
+
+def test_removed_requirement_id_is_not_given_to_a_new_one():
+    # REQ-002 was removed in this version; the counter is already past it.
+    previous = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-003", quote="c")]
+    new = [
+        make_requirement("REQ-001", quote="a"),
+        make_requirement("REQ-002", quote="c"),
+        make_requirement("REQ-003", quote="d"),
+    ]
+
+    renumbered, next_number = carry_over_requirement_ids(previous, new, next_number=4)
+
+    assert ids_of(renumbered) == ["REQ-001", "REQ-003", "REQ-004"]
+    assert next_number == 5
+
+
+def test_two_requirements_from_one_sentence_take_the_old_ids_in_order():
+    previous = [make_requirement("REQ-004", quote="a"), make_requirement("REQ-005", quote="a")]
+    new = [
+        make_requirement("REQ-001", quote="a", text="First half."),
+        make_requirement("REQ-002", quote="a", text="Second half."),
+        make_requirement("REQ-003", quote="a", text="A third one."),
+    ]
+
+    renumbered, next_number = carry_over_requirement_ids(previous, new, next_number=6)
+
+    assert ids_of(renumbered) == ["REQ-004", "REQ-005", "REQ-006"]
+    assert next_number == 7
+
+
+def test_carry_over_keeps_the_other_fields_and_leaves_the_input_as_it_was():
+    previous = [make_requirement("REQ-007", quote="a")]
+    new = [
+        make_requirement("REQ-001", quote="a", category="limit", critical=True, anchor_id="p-0003")
+    ]
+
+    [renumbered], _ = carry_over_requirement_ids(previous, new, next_number=8)
+
+    assert renumbered.req_id == "REQ-007"
+    assert (renumbered.category, renumbered.critical, renumbered.anchor_id) == (
+        "limit",
+        True,
+        "p-0003",
+    )
+    assert new[0].req_id == "REQ-001"
+
+
+def test_counter_past_999_gives_four_digits():
+    renumbered, next_number = carry_over_requirement_ids(
+        [], [make_requirement("REQ-001", quote="a")], next_number=1000
+    )
+
+    assert ids_of(renumbered) == ["REQ-1000"]
+    assert next_number == 1001
+
+
+def test_requirement_number_is_read_back_from_its_id():
+    assert read_requirement_number("REQ-007") == 7
+    assert read_requirement_number("REQ-1000") == 1000
+    assert format_requirement_id(7) == "REQ-007"

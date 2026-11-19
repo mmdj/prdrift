@@ -263,3 +263,33 @@ def test_new_extraction_keeps_the_run_id_it_was_paid_under(tmp_path):
     [entry] = read_ledger(data_dir / LEDGER_FILE_NAME)
     [requirement_set] = stored_sets
     assert requirement_set.extraction_run_id == entry.run_id
+
+
+def test_result_carries_the_ids_the_store_gave(tmp_path):
+    # A store that knows an earlier version renumbers on save; the result and the ungrounded ids
+    # must show the stored ids, or the PR comment would name the extraction's numbers.
+    data_dir = tmp_path / "data"
+
+    class RenumberingStore(LocalFileStore):
+        def save_ingest_result(self, tenant_id, snapshot, requirement_set):
+            super().save_ingest_result(tenant_id, snapshot, requirement_set)
+            if requirement_set is None:
+                return None
+            return [
+                requirement.model_copy(update={"req_id": f"REQ-{number:03d}"})
+                for number, requirement in enumerate(requirement_set.requirements, start=41)
+            ]
+
+    result = ingest_document(
+        write_prd(tmp_path),
+        make_fake_client(),
+        data_dir=data_dir,
+        snapshot_store=RenumberingStore(data_dir),
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+    )
+
+    assert [requirement.req_id for requirement in result.requirements] == ["REQ-041", "REQ-042"]
+    # The second answer's quote is not in the PRD.
+    assert result.ungrounded_ids == ["REQ-042"]

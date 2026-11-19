@@ -8,7 +8,12 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-19: snapshots and requirement sets go through the `SnapshotStore` port
+**State:** 2026-11-19 (later): on Postgres a new version of a document keeps the requirement
+ids of its previous version by `quote_key` and gives new requirements the next free number,
+never a used one (`carry_over_requirement_ids()`, ADR-0014 point 4); `save_ingest_result()`
+returns the stored requirements, and `ingest_document()` uses them, so the PR comment shows the
+stored ids. The check cache key contains the requirement list. Files still number every
+extraction from `REQ-001`. Earlier on 2026-11-19: snapshots and requirement sets go through the `SnapshotStore` port
 (`application/snapshot_store.py`): `PRDRIFT_STORAGE=files` (default) keeps them in `data/` through
 `LocalFileStore`, `PRDRIFT_STORAGE=postgres` in the six tables through `PostgresSnapshotStore`
 (snapshot, set and requirements in one transaction; the document is named after the file until
@@ -182,9 +187,9 @@ flowchart TD
     a_post["Anchors and grounding, every run"]
     a_post --> a_anchor["domain/snapshot.py<br/>find_anchor_for_quote()"]
     a_post --> a_ground["domain/grounding.py<br/>find_ungrounded_ids()<br/>same normalise_quote() as the key"]
-    a_post -->|"new snapshot or new extraction"| a_save["SnapshotStore save_ingest_result():<br/>the snapshot unless stored + the new RequirementSet (with its run id)"]
+    a_post -->|"new snapshot or new extraction"| a_save["SnapshotStore save_ingest_result():<br/>the snapshot unless stored + the new RequirementSet (with its run id);<br/>returns the stored requirements, then find_ungrounded_ids() on them"]
     a_save -->|"files"| a_data(["data/snapshots/{content_hash}/snapshot.json, snapshot.md,<br/>requirements/{prompt}__{provider}__{model}.json"])
-    a_save -->|"postgres, one transaction"| a_tables(["source_documents (by file name), snapshots (next version),<br/>requirement_sets, requirements"])
+    a_save -->|"postgres, one transaction"| a_tables(["source_documents (by file name, FOR UPDATE), snapshots (next version),<br/>requirement_sets, requirements: ids carried over from the last stored set<br/>(domain/requirements.py carry_over_requirement_ids()), counter raised"])
     a_post --> a_out(["IngestResult: one line per requirement + reuse summary"])
 ```
 
@@ -264,7 +269,7 @@ flowchart TD
     d_source -->|"over 1 MB, not UTF-8 or not a file (CodeHostError)"| d_error
     d_source --> d_ingest["ingest_document() with this run_id and the WebhookStorage<br/>snapshot store (entrypoints/api/dependencies.py get_webhook_storage()): Flow A"]
     d_ingest -->|"no requirements: no check_pr call"| d_render
-    d_ingest --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>sha256 of the diff, extraction and check_pr prompt versions, provider, model"]
+    d_ingest --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>requirement list (ids, texts, quotes), sha256 of the diff,<br/>extraction and check_pr prompt versions, provider, model"]
     d_key --> d_cache["WebhookStorage.load_cached_check_result (LocalFileStore):<br/>data/check_cache/{key}.json; a damaged file is logged and ignored"]
     d_cache -->|"hit: 0 LLM calls"| d_render
     d_cache -->|"miss"| d_check["check_pr() with this run_id: Flow B, then save to the cache"]
@@ -482,7 +487,7 @@ flowchart LR
 | `src/prdrift/application/snapshot_store.py` | `SnapshotStore` protocol (`find_snapshot_by_source_hash`, `load_requirements`, `save_ingest_result`; every method takes `tenant_id`), `ExtractionKey`, `RequirementSet` |
 | `src/prdrift/adapters/storage/factory.py` | `make_snapshot_store()`: `LocalFileStore` or `PostgresSnapshotStore` (engine from `read_database_url()`, 5 s connect timeout) |
 | `src/prdrift/adapters/documents/snapshot_readers.py` | `SNAPSHOT_READERS`: `.docx` and `.md` reader, passed into `ingest_document()` by the entry points |
-| `src/prdrift/adapters/storage/postgres.py` | `Base` (naming convention, `str` → `text`, `datetime` → `timestamptz`), the table classes `TenantRow`, `RepositoryRow`, `SourceDocumentRow`, `SnapshotRow`, `RequirementSetRow`, `RequirementRow`, and `PostgresSnapshotStore` (document by file name with `ON CONFLICT DO NOTHING` + `FOR UPDATE`, the snapshot looked up again under that lock, next `version_number`, set insert `ON CONFLICT DO NOTHING` on the extraction key; one transaction per save). Used by the store factory, `alembic/env.py` and the tests (`tests/integration/test_postgres_snapshot_store.py`) |
+| `src/prdrift/adapters/storage/postgres.py` | `Base` (naming convention, `str` → `text`, `datetime` → `timestamptz`), the table classes `TenantRow`, `RepositoryRow`, `SourceDocumentRow`, `SnapshotRow`, `RequirementSetRow`, `RequirementRow`, and `PostgresSnapshotStore` (document by file name with `ON CONFLICT DO NOTHING` + `FOR UPDATE`, the snapshot looked up again under that lock, next `version_number`, the stored set returned when the same extraction is saved again, ids carried over from the document's last stored set, next free number = max(counter, highest used + 1), counter raised; one transaction per save). Used by the store factory, `alembic/env.py` and the tests (`tests/integration/test_postgres_snapshot_store.py`) |
 | `alembic/env.py`, `alembic/versions/0001_*.py` | Migrations: the URL from `config.read_database_url()`, `target_metadata = Base.metadata`; revision `0001` = the six tables + seed tenant `local`, `downgrade()` drops them. `tests/unit/test_postgres_tables.py` compares its offline SQL with the models; on a real database (`tests/integration/conftest.py`: one upgrade per run, a rolled-back transaction per test; in CI a service container) `test_postgres_migrations.py` checks upgrade, schema and downgrade, `test_postgres_constraints.py` every key and check of the six tables |
 | `src/prdrift/adapters/storage/local_files.py` | snapshots, requirements, `save_source_document()`, `remember_delivery()`, exact cache; `LocalFileStore` wraps them as the file `SnapshotStore` (plus bound methods for the PRD copies and the cache) and refuses any tenant but `local`; every write is atomic, with a temporary file of its own and no newline translation |
 | `src/prdrift/application/link_pull_request.py` | `find_linked_documents()`: the PRDs a PR belongs to, by changed files and `.prdrift.yml` globs |

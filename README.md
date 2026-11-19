@@ -229,7 +229,11 @@ code 1.
 
 The model returns requirements without numbers; our code numbers them `REQ-001`, `REQ-002`, … (three
 digits or more, so `REQ-1000` follows `REQ-999`) and never renumbers. Identity across runs is a hash of the normalised quote (`quote_key`), not the
-number ([ADR-0014](docs/adr/0014-requirement-ids-assigned-by-code.md)).
+number ([ADR-0014](docs/adr/0014-requirement-ids-assigned-by-code.md)). With `PRDRIFT_STORAGE=postgres`
+a new version of a document keeps the ids of its previous version: a requirement with the same
+quote keeps its id, a new or edited one gets the next free number, and the number of a removed
+requirement is never given to another one. The file storage numbers every version from
+`REQ-001`.
 
 ## Cost baseline
 

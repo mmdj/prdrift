@@ -38,7 +38,7 @@ from prdrift.config import (
     RepositoryConfigError,
     parse_repository_config,
 )
-from prdrift.domain.models import CheckResult, CodeChange, DocumentCheckResult
+from prdrift.domain.models import CheckResult, CodeChange, DocumentCheckResult, Requirement
 from prdrift.domain.pull_request_comment import (
     SHORT_COMMIT_SHA_CHARACTERS,
     render_problem_comment,
@@ -142,10 +142,21 @@ def store_linked_document(
     return save_source_document(document_text, document.prd)
 
 
+def make_requirements_hash(requirements: list[Requirement]) -> str:
+    """Return the sha256 of the requirements a check is sent: ids, texts, quotes and flags."""
+    # anchor_id is left out: it is computed again on every run, and a fix in the anchor rule must
+    # not throw the whole cache away.
+    items = [
+        requirement.model_dump(mode="json", exclude={"anchor_id"}) for requirement in requirements
+    ]
+    return compute_sha256(json.dumps(items, sort_keys=True).encode("utf-8"))
+
+
 def make_check_cache_key(
-    # "*": all six are text, so they are passed by name and cannot swap places unnoticed.
+    # "*": all seven are passed by name, so two of them cannot swap places unnoticed.
     *,
     content_hash: str,
+    requirements: list[Requirement],
     diff: str,
     extraction_prompt_version: str,
     check_prompt_version: str,
@@ -156,6 +167,10 @@ def make_check_cache_key(
     key_parts = [
         LOCAL_TENANT_ID,
         content_hash,
+        # The statuses in the cache name requirement ids. The same PRD text can have other ids
+        # (carried over from an earlier version in Postgres, numbered from REQ-001 in files) or
+        # another list (a separate extraction in each storage), so the list itself is in the key.
+        make_requirements_hash(requirements),
         compute_sha256(diff.encode("utf-8")),
         # A new extraction prompt can give another requirement list from the same PRD, and the
         # statuses in the cache belong to the requirements they were checked against.
@@ -203,6 +218,7 @@ def check_document(
 
     cache_key = make_check_cache_key(
         content_hash=ingest_result.snapshot.content_hash,
+        requirements=ingest_result.requirements,
         diff=diff,
         extraction_prompt_version=EXTRACTION_PROMPT_VERSION,
         check_prompt_version=check_prompt_version,

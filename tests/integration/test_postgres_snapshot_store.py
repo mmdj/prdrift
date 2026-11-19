@@ -110,13 +110,16 @@ def test_another_tenant_does_not_see_the_rows(connection):
 def test_failure_in_the_middle_of_a_save_leaves_no_row(connection):
     store = PostgresSnapshotStore(connection)
     snapshot = make_snapshot()
-    # The same display id twice in one set: UNIQUE (requirement_set_id, req_id) refuses the
-    # second requirement after the document, the snapshot and the set were inserted.
-    duplicate_ids = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-001", quote="b")]
+    # Phase 0 passes the pydantic model but not CHECK (phase >= 1): the second requirement is
+    # refused after the document, the snapshot, the set and the first requirement were inserted.
+    requirements = [
+        make_requirement("REQ-001", quote="a"),
+        make_requirement("REQ-002", quote="b", phase=0),
+    ]
 
-    with pytest.raises(IntegrityError, match="uq_requirements_requirement_set_id_req_id"):
+    with pytest.raises(IntegrityError, match="ck_requirements_phase_positive"):
         store.save_ingest_result(
-            LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot, duplicate_ids)
+            LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot, requirements)
         )
 
     assert count_rows(connection, SourceDocumentRow) == 0
@@ -157,11 +160,13 @@ def test_the_same_extraction_saved_twice_keeps_one_set(connection):
     store = PostgresSnapshotStore(connection)
     snapshot = make_snapshot()
 
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
+    first = store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
+    second = store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
 
     assert count_rows(connection, RequirementSetRow) == 1
     assert count_rows(connection, RequirementRow) == 2
+    # The second save returns the stored set, so both callers report the same ids.
+    assert second == first
 
 
 def test_requirement_set_keeps_the_extraction_run_id(connection):
@@ -239,3 +244,143 @@ def test_two_parallel_saves_of_a_new_file_store_one_snapshot(migrated_database, 
             connection.execute(delete(SourceDocumentRow).where(SourceDocumentRow.name == "race.md"))
 
     assert stored_count == 1
+
+
+def save_version(store, markdown, quotes, source_name="prd.md"):
+    """Save one version of a document whose extraction numbered its quotes REQ-001, REQ-002, ..."""
+    snapshot = make_snapshot(markdown, source_name=source_name)
+    requirements = [
+        make_requirement(f"REQ-{number:03d}", quote=quote)
+        for number, quote in enumerate(quotes, start=1)
+    ]
+    stored = store.save_ingest_result(
+        LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot, requirements)
+    )
+    return [(requirement.req_id, requirement.quote) for requirement in stored]
+
+
+def read_counter(connection, name="prd.md"):
+    return connection.scalar(
+        select(SourceDocumentRow.next_requirement_number).where(SourceDocumentRow.name == name)
+    )
+
+
+def test_new_version_keeps_ids_by_quote_and_numbers_new_ones_after_the_last(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a", "b"])
+
+    second = save_version(store, "# v2\n", ["new rule", "a", "b"])
+
+    assert second == [("REQ-003", "new rule"), ("REQ-001", "a"), ("REQ-002", "b")]
+    assert read_counter(connection) == 4
+
+
+def test_stored_set_has_the_carried_over_ids(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a", "b"])
+    second_snapshot = make_snapshot("# v2\n")
+    requirement_set = make_requirement_set(
+        second_snapshot,
+        [make_requirement("REQ-001", quote="b"), make_requirement("REQ-002", quote="c")],
+    )
+
+    returned = store.save_ingest_result(LOCAL_TENANT_ID, second_snapshot, requirement_set)
+    loaded = store.load_requirements(LOCAL_TENANT_ID, requirement_set.key)
+
+    assert [requirement.req_id for requirement in returned] == ["REQ-002", "REQ-003"]
+    assert loaded == returned
+
+
+def test_removed_requirement_number_is_never_given_again(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a", "b", "c"])
+    save_version(store, "# v2\n", ["a", "c"])
+
+    third = save_version(store, "# v3\n", ["a", "c", "d"])
+
+    assert third == [("REQ-001", "a"), ("REQ-003", "c"), ("REQ-004", "d")]
+
+
+def test_set_saved_without_a_counter_gets_new_numbers_after_its_highest(connection):
+    # Sets saved before the counter was kept: REQ-001 to REQ-003 stored, the counter still at 1.
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a", "b", "c"])
+    connection.execute(SourceDocumentRow.__table__.update().values(next_requirement_number=1))
+
+    second = save_version(store, "# v2\n", ["a", "d"])
+
+    assert second == [("REQ-001", "a"), ("REQ-004", "d")]
+    assert read_counter(connection) == 5
+
+
+def test_each_document_has_its_own_numbers(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# pricing v1\n", ["a", "b"], source_name="pricing.md")
+
+    other = save_version(store, "# checkout v1\n", ["c"], source_name="checkout.md")
+
+    assert other == [("REQ-001", "c")]
+
+
+def test_two_parallel_new_versions_never_give_one_number_twice(migrated_database, monkeypatch):
+    # Committed rows from two threads, so the engine itself and a clean-up at the end (see the
+    # parallel snapshot test above).
+    name = "parallel.md"
+    store = PostgresSnapshotStore(migrated_database)
+    both_ready = threading.Barrier(2)
+    original_lock = PostgresSnapshotStore.lock_document_row
+
+    def wait_then_lock(self, session, tenant_id, snapshot):
+        both_ready.wait(timeout=10)
+        return original_lock(self, session, tenant_id, snapshot)
+
+    returned_ids = []
+
+    def save_new_version(markdown, quote):
+        snapshot = make_snapshot(markdown, source_name=name)
+        requirement_set = make_requirement_set(snapshot, [make_requirement("REQ-001", quote=quote)])
+        stored = store.save_ingest_result(LOCAL_TENANT_ID, snapshot, requirement_set)
+        returned_ids.extend(requirement.req_id for requirement in stored)
+
+    try:
+        save_new_version("# v1\n", "a")
+        monkeypatch.setattr(PostgresSnapshotStore, "lock_document_row", wait_then_lock)
+        threads = [
+            threading.Thread(target=save_new_version, args=("# v2 left\n", "left")),
+            threading.Thread(target=save_new_version, args=("# v2 right\n", "right")),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+    finally:
+        with migrated_database.begin() as connection:
+            document_ids = select(SourceDocumentRow.id).where(SourceDocumentRow.name == name)
+            set_ids = select(RequirementSetRow.id).where(
+                RequirementSetRow.source_document_id.in_(document_ids)
+            )
+            connection.execute(
+                delete(RequirementRow).where(RequirementRow.requirement_set_id.in_(set_ids))
+            )
+            connection.execute(
+                delete(RequirementSetRow).where(
+                    RequirementSetRow.source_document_id.in_(document_ids)
+                )
+            )
+            connection.execute(delete(SnapshotRow).where(SnapshotRow.source_name == name))
+            connection.execute(delete(SourceDocumentRow).where(SourceDocumentRow.name == name))
+
+    assert returned_ids[0] == "REQ-001"
+    assert sorted(returned_ids[1:]) == ["REQ-002", "REQ-003"]
+
+
+def test_numbers_of_deleted_sets_are_not_given_again(connection):
+    # Old sets deleted later (a retention clean-up): their rows are gone, the counter remembers.
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a", "b", "c"])
+    connection.execute(delete(RequirementRow))
+    connection.execute(delete(RequirementSetRow))
+
+    second = save_version(store, "# v2\n", ["d"])
+
+    assert second == [("REQ-004", "d")]

@@ -90,7 +90,7 @@ def assign_requirement_ids(extracted: list[ExtractedRequirement]) -> list[Requir
     requirements = []
     first_id_by_key: dict[str, str] = {}
     for number, extracted_requirement in enumerate(extracted, start=1):
-        req_id = f"REQ-{number:03d}"
+        req_id = format_requirement_id(number)
         quote_key = make_quote_key(extracted_requirement.quote)
         if quote_key in first_id_by_key:
             # One sentence can hold two obligations (prompt rule 2), so both stay: merging them
@@ -120,3 +120,43 @@ def validate_stored_requirement(stored_item: dict[str, Any]) -> Requirement:
     # below with a clear message, not here with an AttributeError.
     quote_key = make_quote_key(quote) if isinstance(quote, str) else ""
     return Requirement.model_validate({**stored_item, "quote_key": quote_key})
+
+
+def format_requirement_id(number: int) -> str:
+    """Return the display id of a number: 7 → "REQ-007", 1000 → "REQ-1000"."""
+    return f"REQ-{number:03d}"
+
+
+def read_requirement_number(req_id: str) -> int:
+    """Return the number of a display id: "REQ-007" → 7."""
+    return int(req_id.removeprefix("REQ-"))
+
+
+def carry_over_requirement_ids(
+    previous_requirements: list[Requirement],
+    new_requirements: list[Requirement],
+    next_number: int,
+) -> tuple[list[Requirement], int]:
+    """Give new requirements the ids of the previous version by quote_key (ADR-0014, point 4).
+
+    A requirement whose quote_key is in the previous set keeps that requirement's id; any other
+    requirement gets the next free number, in document order. Returns the renumbered requirements
+    and the next free number after them. next_number must be above every number ever given in the
+    document: then a removed requirement's number is never given again.
+    """
+    # A list per key, in document order: one sentence can hold two requirements, and two such
+    # requirements in the new version take the two old ids in the same order.
+    previous_ids_by_key: dict[str, list[str]] = {}
+    for requirement in previous_requirements:
+        previous_ids_by_key.setdefault(requirement.quote_key, []).append(requirement.req_id)
+
+    renumbered = []
+    for requirement in new_requirements:
+        unused_previous_ids = previous_ids_by_key.get(requirement.quote_key, [])
+        if unused_previous_ids:
+            req_id = unused_previous_ids.pop(0)
+        else:
+            req_id = format_requirement_id(next_number)
+            next_number += 1
+        renumbered.append(requirement.model_copy(update={"req_id": req_id}))
+    return renumbered, next_number

@@ -21,7 +21,7 @@ from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEve
 from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
-from tests.fakes import FakeGitHubClient, FakeLLMClient
+from tests.fakes import FakeGitHubClient, FakeLLMClient, make_requirement
 
 REPOSITORY = "octo-org/shop"
 NUMBER = 7
@@ -344,11 +344,22 @@ def test_new_diff_is_a_cache_miss(tmp_path, llm_client):
 
 @pytest.mark.parametrize(
     "changed_part",
-    ["tenant", "content", "diff", "extraction prompt", "check prompt", "provider", "model"],
+    [
+        "tenant",
+        "content",
+        "requirement id",
+        "requirement text",
+        "diff",
+        "extraction prompt",
+        "check prompt",
+        "provider",
+        "model",
+    ],
 )
 def test_every_part_of_the_cache_key_changes_the_key(changed_part, monkeypatch):
     parts = {
         "content_hash": "c" * 64,
+        "requirements": [make_requirement("REQ-001", quote="a")],
         "diff": DIFF,
         "extraction_prompt_version": "v5",
         "check_prompt_version": "v2",
@@ -358,6 +369,11 @@ def test_every_part_of_the_cache_key_changes_the_key(changed_part, monkeypatch):
     first_key = make_check_cache_key(**parts)
     if changed_part == "tenant":
         monkeypatch.setattr("prdrift.application.ingest_webhook.LOCAL_TENANT_ID", "another-company")
+    elif changed_part == "requirement id":
+        # The same requirement under a carried-over id, as Postgres gives it.
+        parts["requirements"] = [make_requirement("REQ-007", quote="a")]
+    elif changed_part == "requirement text":
+        parts["requirements"] = [make_requirement("REQ-001", quote="a", text="Another reading.")]
     else:
         field_name = {
             "content": "content_hash",

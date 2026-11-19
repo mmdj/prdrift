@@ -67,3 +67,15 @@ and they run out (nothing fits between `0010` and `0011`).
   files saved before a normalisation change need no new LLM call.
 - Done 2026-10-24: `ExtractedRequirement`, `domain/requirements.py`, prompt `extract_requirements/v5`
   (v3 without the numbering rule), eval matching by normalised quote.
+- Done 2026-11-19 (point 4): `carry_over_requirement_ids()` in `domain/requirements.py`, called by
+  `PostgresSnapshotStore` inside the save transaction, with the document row locked
+  (`SELECT ... FOR UPDATE`). Two details differ from the text above, both on purpose:
+  - until sets are approved, ids are carried over from the document's **last stored** set, not
+    the last approved one; approval switches it to the last approved set;
+  - the next free number is the larger of `source_documents.next_requirement_number` and the
+    highest number in any set of the document plus one, so sets stored before the counter was
+    kept (counter still 1) never get a number twice.
+  Two requirements with one quote (one sentence, two obligations) take the old ids in document
+  order. The file storage knows no document across versions, so there every extraction is still
+  numbered from `REQ-001`. The exact check cache now has the requirement list in its key: the
+  same PRD text can carry other ids in another storage.
