@@ -31,6 +31,14 @@ class CodeHostTemporaryError(CodeHostError):
         self.retry_at = retry_at
 
 
+class UnusableFileError(CodeHostError):
+    """The file exists but cannot be used as text: not a file, too large or not UTF-8.
+
+    Unlike the other code host errors, people in the repository can fix it, so the PR comment
+    says what is wrong.
+    """
+
+
 class DiffTooLargeError(CodeHostError):
     """The code host does not return a diff this large; the PR is skipped (ADR-0015)."""
 

@@ -15,6 +15,7 @@ from prdrift.application.diff_source import (
     CodeHostTemporaryError,
     DiffSource,
     DiffTooLargeError,
+    UnusableFileError,
 )
 from prdrift.application.publisher import Publisher
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
@@ -471,29 +472,39 @@ def test_a_file_at_the_size_limit_is_read():
 def test_a_file_over_the_size_limit_is_a_clear_error():
     answer = {"type": "file", "size": github.MAX_FILE_BYTES + 1, "encoding": "none", "content": ""}
 
-    with pytest.raises(CodeHostError, match=r"big\.md in .*1000001 bytes, more than"):
+    with pytest.raises(UnusableFileError, match=r"big\.md in .*1000001 bytes, more than"):
         client_answering_file(answer).get_file_text(REPOSITORY, "big.md", BASE_SHA)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [[{"type": "file", "name": "a.md"}], {"type": "dir"}, {"type": "symlink", "target": "b.md"}],
+    ids=["folder", "dir type", "symlink"],
+)
+def test_something_that_is_not_a_file_is_an_unusable_file(answer):
+    with pytest.raises(UnusableFileError, match="is not a file"):
+        client_answering_file(answer).get_file_text(REPOSITORY, "a.md", BASE_SHA)
 
 
 @pytest.mark.parametrize(
     ("answer", "expected_problem"),
     [
-        ([{"type": "file", "name": "a.md"}], "is not a file"),
-        ({"type": "dir"}, "is not a file"),
-        ({"type": "symlink", "target": "b.md"}, "is not a file"),
         ({"type": "file", "size": 5, "encoding": "none", "content": ""}, "no base64"),
         ({"type": "file", "size": 5, "encoding": "base64", "content": "abc"}, "broken base64"),
     ],
+    ids=["no base64", "broken base64"],
 )
-def test_an_answer_without_usable_text_is_a_clear_error(answer, expected_problem):
-    with pytest.raises(CodeHostError, match=expected_problem):
+def test_a_broken_github_answer_is_not_blamed_on_the_file(answer, expected_problem):
+    # GitHub's fault, not the repository's: it must not turn into a PR comment.
+    with pytest.raises(CodeHostError, match=expected_problem) as error_info:
         client_answering_file(answer).get_file_text(REPOSITORY, "a.md", BASE_SHA)
+    assert not isinstance(error_info.value, UnusableFileError)
 
 
 def test_a_file_that_is_not_utf8_is_a_clear_error():
     answer = make_file_answer(b"\xff\xfe\x00")
 
-    with pytest.raises(CodeHostError, match="not UTF-8 text"):
+    with pytest.raises(UnusableFileError, match="not UTF-8 text"):
         client_answering_file(answer).get_file_text(REPOSITORY, "a.bin", BASE_SHA)
 
 

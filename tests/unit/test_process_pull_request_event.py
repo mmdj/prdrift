@@ -11,7 +11,12 @@ from prdrift.adapters.storage.local_files import LocalFileStore, get_check_cache
 from prdrift.application import accounting
 from prdrift.application.accounting import read_ledger
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
-from prdrift.application.diff_source import CodeHostTemporaryError, DiffTooLargeError
+from prdrift.application.diff_source import (
+    CodeHostSetupError,
+    CodeHostTemporaryError,
+    DiffTooLargeError,
+    UnusableFileError,
+)
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
     make_check_cache_key,
@@ -512,6 +517,29 @@ def test_several_linked_prds_give_one_comment_with_a_section_each(tmp_path, llm_
     assert "#### PRD: docs/checkout.md" in body
 
 
+@pytest.mark.parametrize("is_missing", [False, True], ids=["unusable", "missing"])
+def test_a_bad_second_prd_file_stops_the_run_before_any_llm_call(tmp_path, llm_client, is_missing):
+    config_text = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        f"  - prd: {SECOND_PRD_PATH}\n    paths: ['src/**']\n"
+    )
+    unusable_error = UnusableFileError(f"{SECOND_PRD_PATH} in {REPOSITORY} is not a file")
+    github = make_github(
+        config_text=config_text, file_errors={(SECOND_PRD_PATH, BASE_SHA): unusable_error}
+    )
+    if is_missing:
+        github.file_errors = {}
+        del github.files[(SECOND_PRD_PATH, BASE_SHA)]
+
+    run_event(github, llm_client, tmp_path)
+
+    [(_, _, body)] = github.published
+    assert "check not run" in body
+    assert SECOND_PRD_PATH in body
+    # The first PRD is fine, but it is not extracted or checked: the comment would drop that work.
+    assert llm_client.call_count == 0
+
+
 def test_failure_on_the_second_prd_publishes_nothing_at_all(tmp_path, llm_client, caplog):
     config_text = (
         f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
@@ -617,6 +645,57 @@ def test_linked_prd_that_is_not_markdown_gives_a_comment(tmp_path, llm_client):
     run_event(github, llm_client, tmp_path)
 
     assert "only Markdown PRDs" in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+# The messages GitHubClient.get_file_text() gives for a file that exists but cannot be used.
+UNUSABLE_PRD_PROBLEMS = [
+    f"{PRD_PATH} in {REPOSITORY}: 1000001 bytes, more than the limit of 1000000",
+    f"{PRD_PATH} in {REPOSITORY} is not UTF-8 text",
+    f"{PRD_PATH} in {REPOSITORY} is not a file",
+]
+
+
+@pytest.mark.parametrize("problem", UNUSABLE_PRD_PROBLEMS, ids=["too large", "not UTF-8", "folder"])
+def test_unusable_linked_prd_gives_a_comment_and_no_llm_call(tmp_path, llm_client, problem):
+    github = make_github(file_errors={(PRD_PATH, BASE_SHA): UnusableFileError(problem)})
+
+    run_event(github, llm_client, tmp_path)
+
+    [(_, _, body)] = github.published
+    assert "check not run" in body
+    # The text goes through make_list_item(), which escapes nothing in these messages.
+    assert problem in body
+    assert llm_client.call_count == 0
+
+
+def test_unusable_config_file_gives_a_comment(tmp_path, llm_client):
+    problem = f"{CONFIG_PATH} in {REPOSITORY} is not a file"
+    github = make_github(file_errors={(CONFIG_PATH, BASE_SHA): UnusableFileError(problem)})
+
+    run_event(github, llm_client, tmp_path)
+
+    assert problem in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        CodeHostTemporaryError("GitHub failed; try again later"),
+        CodeHostSetupError("the token has no access to the repository"),
+    ],
+    ids=["temporary", "setup"],
+)
+def test_code_host_error_while_reading_the_prd_publishes_nothing(
+    tmp_path, llm_client, caplog, error
+):
+    github = make_github(file_errors={(PRD_PATH, BASE_SHA): error})
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert "failed, nothing published" in caplog.text
     assert llm_client.call_count == 0
 
 

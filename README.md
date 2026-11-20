@@ -145,10 +145,18 @@ requirements. A PRD must be Markdown and already merged there.
 >
 > <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · cloudflare/@cf/openai/gpt-oss-120b · cost n/a (free provider)</sub>
 
-A broken `.prdrift.yml`, a linked PRD that is missing, empty or not Markdown, and a diff over 200 000
-characters (or one GitHub refuses as too large) give a short "check not run" comment instead, with no
-LLM call. Any other failure publishes nothing: the server log has the run id, repository and PR
-number, and a new push or `/drift check` starts the check again.
+These problems give a short "check not run" comment instead, with no LLM call (every linked PRD
+is read before the first one is checked, so a bad last PRD costs nothing either):
+
+- a broken `.prdrift.yml`, one over 64 KB, or one that is not UTF-8 text or is a folder;
+- a linked PRD file that is missing, empty or not Markdown, over 1 MB, not UTF-8 text, a folder,
+  or a symlink that does not point to a file in the repository;
+- a `document:` name that nobody registered;
+- a diff over 200 000 characters, or one GitHub refuses as too large.
+
+Any other failure publishes nothing, a wrong token or GitHub being down included, because the PR
+cannot fix it: the server log has the run id, repository and PR number, and a new push or
+`/drift check` starts the check again.
 
 ## Run the database
 

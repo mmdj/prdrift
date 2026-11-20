@@ -71,6 +71,7 @@ class FakeGitHubClient:
     """Stands in for GitHubClient: DiffSource, Publisher and the file reader in one object.
 
     files maps (path, commit) to the text, so a file read from the wrong commit is not found.
+    file_errors maps (path, commit) to the error reading that file raises.
     Pass change_error to make get_pull_request_change() raise, and publish_error for the comment.
     """
 
@@ -78,11 +79,13 @@ class FakeGitHubClient:
         self,
         code_change: CodeChange | None = None,
         files: dict[tuple[str, str], str] | None = None,
+        file_errors: dict[tuple[str, str], Exception] | None = None,
         change_error: Exception | None = None,
         publish_error: Exception | None = None,
     ) -> None:
         self.code_change = code_change
         self.files = files or {}
+        self.file_errors = file_errors or {}
         self.change_error = change_error
         self.publish_error = publish_error
         self.change_requests: list[tuple[str, int]] = []
@@ -105,8 +108,11 @@ class FakeGitHubClient:
         return self.code_change
 
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
-        """Record the request and return the file's text at that commit, or None."""
+        """Record the request and return the file's text at that commit, None, or the given error."""
         self.file_requests.append((repository, path, ref))
+        file_error = self.file_errors.get((path, ref))
+        if file_error is not None:
+            raise file_error
         return self.files.get((path, ref))
 
     def publish_pull_request_comment(self, repository: str, number: int, body: str) -> str:

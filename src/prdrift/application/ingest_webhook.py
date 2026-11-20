@@ -23,7 +23,7 @@ from prdrift.application.accounting import (
     sum_ledger_entries,
 )
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
-from prdrift.application.diff_source import DiffSource, DiffTooLargeError
+from prdrift.application.diff_source import DiffSource, DiffTooLargeError, UnusableFileError
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
 from prdrift.application.ingest_document import SnapshotReader, ingest_document
 from prdrift.application.link_pull_request import find_linked_documents
@@ -160,6 +160,29 @@ def store_linked_document(
     return save_source_document(document_text, repository_path)
 
 
+def store_linked_documents(
+    linked_documents: list[DocumentMapping],
+    repository: str,
+    base_sha: str,
+    read_file_text: FileTextReader,
+    save_source_document: SourceDocumentSaver,
+) -> dict[str, Path]:
+    """Read every prd: file at the base commit, store a copy and return the copy paths by file.
+
+    Raises LinkedDocumentError or UnusableFileError for the first file that cannot be used. It
+    runs before any LLM call, like load_registered_documents(): a bad second file must not come
+    after paid work on the first one that the problem comment then throws away.
+    """
+    stored_paths = {}
+    for document in linked_documents:
+        if document.prd is None:
+            continue
+        stored_paths[document.prd] = store_linked_document(
+            document.prd, repository, base_sha, read_file_text, save_source_document
+        )
+    return stored_paths
+
+
 def load_registered_documents(
     linked_documents: list[DocumentMapping], snapshot_store: SnapshotStore, tenant_id: str
 ) -> dict[str, RegisteredDocument]:
@@ -188,23 +211,15 @@ def load_registered_documents(
 def ingest_repository_document(
     *,
     repository_path: str,
+    source_path: Path,
     repository: RepositoryKey,
-    base_sha: str,
-    read_file_text: FileTextReader,
     llm_client: LLMClient,
     storage: WebhookStorage,
     tenant_id: str,
     run_id: str,
     run_entries: list[LedgerEntry],
 ) -> DocumentRequirements:
-    """Read a prd: file at the base commit and ingest it as a document of this repository."""
-    source_path = store_linked_document(
-        repository_path,
-        repository.full_name,
-        base_sha,
-        read_file_text,
-        storage.save_source_document,
-    )
+    """Ingest the stored copy of a prd: file as a document of this repository."""
     ingest_result = ingest_document(
         source_path,
         llm_client,
@@ -347,9 +362,17 @@ def build_checks_comment(
     """Check the diff against every linked PRD and return one comment with a section per PRD."""
     # The ledger entries of this run, in memory, for the cost in the footer.
     run_entries: list[LedgerEntry] = []
-    # All registered names first: an unknown one must stop the run before any paid call.
+    # All registered names and all prd: files first: a bad one must stop the run before any
+    # paid call.
     registered_documents = load_registered_documents(
         linked_documents, storage.snapshot_store, tenant_id
+    )
+    stored_paths = store_linked_documents(
+        linked_documents,
+        repository.full_name,
+        base_sha,
+        read_file_text,
+        storage.save_source_document,
     )
     document_checks = []
     for document in linked_documents:
@@ -364,9 +387,8 @@ def build_checks_comment(
             # DocumentMapping guarantees that prd is set when document is not.
             document_requirements = ingest_repository_document(
                 repository_path=document.prd,
+                source_path=stored_paths[document.prd],
                 repository=repository,
-                base_sha=base_sha,
-                read_file_text=read_file_text,
                 llm_client=llm_client,
                 storage=storage,
                 tenant_id=tenant_id,
@@ -462,9 +484,12 @@ def build_comment_for_event(
             run_id=run_id,
         )
     # Problems that people in the repository can fix or need to know: said in the PR, no check.
+    # Only these code host errors: a wrong token or GitHub being down is not the PR's fault, so
+    # it stays in the log (process_pull_request_event()).
     except (
         RepositoryConfigError,
         LinkedDocumentError,
+        UnusableFileError,
         DiffTooLargeError,
         DiffOverLimitError,
     ) as error:

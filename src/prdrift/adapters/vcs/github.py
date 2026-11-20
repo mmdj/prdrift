@@ -29,6 +29,7 @@ from prdrift.application.diff_source import (
     CodeHostTemporaryError,
     DiffSource,
     DiffTooLargeError,
+    UnusableFileError,
 )
 from prdrift.application.publisher import Publisher
 from prdrift.config import check_repository_path
@@ -115,13 +116,19 @@ def is_rate_limited(response: httpx.Response) -> bool:
 
 
 def decode_file_content(file_info: Any, what: str) -> str:
-    """Return the text from a Contents API answer; raise CodeHostError if it holds no usable text."""
+    """Return the text from a Contents API answer; raise CodeHostError if it holds no usable text.
+
+    UnusableFileError when the file itself is the problem (people in the repository can fix it),
+    a plain CodeHostError when GitHub's answer is broken.
+    """
     # A folder comes back as a list; a symlink or a submodule has another "type".
     if not isinstance(file_info, dict) or file_info.get("type") != "file":
-        raise CodeHostError(f"{what} is not a file")
+        raise UnusableFileError(f"{what} is not a file")
     file_size = file_info.get("size", 0)
     if file_size > MAX_FILE_BYTES:
-        raise CodeHostError(f"{what}: {file_size} bytes, more than the limit of {MAX_FILE_BYTES}")
+        raise UnusableFileError(
+            f"{what}: {file_size} bytes, more than the limit of {MAX_FILE_BYTES}"
+        )
     if file_info.get("encoding") != "base64":
         raise CodeHostError(f"GitHub sent no base64 content for {what}")
     try:
@@ -132,7 +139,7 @@ def decode_file_content(file_info: Any, what: str) -> str:
         # "utf-8-sig" also drops the byte order mark that Windows Notepad may add.
         return file_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise CodeHostError(f"{what} is not UTF-8 text") from None
+        raise UnusableFileError(f"{what} is not UTF-8 text") from None
 
 
 def raise_for_error_status(response: httpx.Response, what: str) -> None:
