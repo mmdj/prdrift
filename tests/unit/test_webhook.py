@@ -83,7 +83,7 @@ def sign(body: bytes, secret: str = TEST_SECRET) -> str:
 def make_pull_request_payload(action="opened"):
     return {
         "action": action,
-        "repository": {"full_name": "octo-org/shop", "private": True},
+        "repository": {"id": 1296269, "full_name": "octo-org/shop", "private": True},
         "pull_request": {
             "number": 7,
             "title": "Add discounts",
@@ -101,7 +101,7 @@ def make_comment_payload(is_on_pull_request=True):
         issue["pull_request"] = {"url": "https://api.github.com/repos/octo-org/shop/pulls/7"}
     return {
         "action": "created",
-        "repository": {"full_name": "octo-org/shop"},
+        "repository": {"id": 1296269, "full_name": "octo-org/shop"},
         "issue": issue,
         "comment": {"body": "/drift check", "author_association": "MEMBER"},
     }

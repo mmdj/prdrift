@@ -16,7 +16,8 @@ a table too. data_dir has no default: the caller always says where the data live
 never write into the real data/ folder by forgetting it.
 
 Files have one tenant, the local one: tenant_id is not part of a path, and LocalFileStore refuses
-any other tenant instead of handing it the local data.
+any other tenant instead of handing it the local data. Files know no documents either, only
+snapshot texts: a document name is not stored, so registered documents (ADR-0017) need Postgres.
 """
 
 import json
@@ -25,7 +26,12 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from prdrift.application.accounting import LOCAL_TENANT_ID
-from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    ExtractionKey,
+    RegisteredDocument,
+    RequirementSet,
+)
 from prdrift.domain.models import CheckResult, Requirement, Snapshot
 from prdrift.domain.requirements import validate_stored_requirement
 from prdrift.domain.snapshot import compute_sha256
@@ -240,19 +246,23 @@ class LocalFileStore:
         )
 
     def save_ingest_result(
-        self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
-    ) -> list[Requirement] | None:
-        """Write the snapshot, then the new requirement set, each file atomically.
+        self,
+        tenant_id: str,
+        document: DocumentKey,
+        snapshot: Snapshot,
+        requirement_set: RequirementSet,
+    ) -> list[Requirement]:
+        """Write the snapshot, then the requirement set, each file atomically.
 
         Two files cannot be written in one step. The snapshot goes first: a crash between the two
         leaves a snapshot without requirements, and the next ingest then extracts them again.
-        The files know no document across versions (a folder per snapshot text), so the ids stay
-        as the extraction numbered them: carrying them over needs PRDRIFT_STORAGE=postgres.
+        The files know no document (a folder per snapshot text), so the document is not stored and
+        the ids stay as the extraction numbered them: carrying them over needs
+        PRDRIFT_STORAGE=postgres. A reused set is written again unchanged, with its anchors
+        computed again.
         """
         self.refuse_other_tenant(tenant_id)
         save_snapshot(snapshot, self.data_dir)
-        if requirement_set is None:
-            return None
         key = requirement_set.key
         save_requirements(
             key.content_hash,
@@ -263,6 +273,16 @@ class LocalFileStore:
             self.data_dir,
         )
         return requirement_set.requirements
+
+    def load_registered_document(self, tenant_id: str, name: str) -> RegisteredDocument | None:
+        """Return None: files keep no document names, so no document is registered here."""
+        self.refuse_other_tenant(tenant_id)
+        logger.warning(
+            "file storage keeps no registered documents, so %r is not found; "
+            "use PRDRIFT_STORAGE=postgres",
+            name,
+        )
+        return None
 
     # Not part of the port: the webhook flow gets these three as plain functions (bound methods).
     def save_source_document(self, text: str, repository_path: str) -> Path:

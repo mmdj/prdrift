@@ -2,6 +2,7 @@
 
 Usage:
     prdrift ingest cases/prd_discount.docx --provider groq
+    prdrift ingest cases/prd_discount.docx --name discounts
     prdrift check cases/criteria.md --diff cases/case3.diff
     prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
     prdrift ledger
@@ -43,6 +44,7 @@ from prdrift.application.llm_client import (
     LLMResponseError,
     LLMTimeoutError,
 )
+from prdrift.application.snapshot_store import DocumentKey
 from prdrift.domain.cost import format_cost
 from prdrift.domain.models import CheckResult, Requirement
 from prdrift.domain.requirements import collapse_whitespace
@@ -77,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
         "ingest", help="read a PRD and extract its requirements (stored, reused next time)"
     )
     add_prd_and_model_arguments(ingest_parser)
+    ingest_parser.add_argument(
+        "--name",
+        help=(
+            "register the PRD under this name, for 'document: {name}' in .prdrift.yml; "
+            "the same name again stores a new version (default: the file name)"
+        ),
+    )
 
     check_parser = subcommands.add_parser(
         "check", help="check a code change against the requirements of a PRD"
@@ -122,7 +131,8 @@ def check_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespa
     """Fail fast on input argparse cannot check by itself; parser.error() exits with code 2."""
     if not arguments.prd.is_file():
         parser.error(f"PRD file not found: {arguments.prd}")
-    if arguments.command != "check":
+    if arguments.command == "ingest":
+        check_document_name_argument(parser, arguments.name)
         return
     if arguments.repo is not None:
         if arguments.base is None or arguments.head is None:
@@ -134,6 +144,31 @@ def check_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespa
             parser.error("--base and --head work only with --repo")
         if not arguments.diff.is_file():
             parser.error(f"diff file not found: {arguments.diff}")
+
+
+def check_document_name_argument(parser: argparse.ArgumentParser, name: str | None) -> None:
+    """Fail fast on a --name that cannot be registered; parser.error() exits with code 2."""
+    if name is None:
+        return
+    # The same rule as a "document:" entry in .prdrift.yml, so every registered name can be used
+    # there.
+    try:
+        config.check_document_name(name)
+    except ValueError as error:
+        parser.error(f"--name {error}")
+    if config.STORAGE != "postgres":
+        # Files keep no document names, so the name would be lost without a word.
+        parser.error("--name needs PRDRIFT_STORAGE=postgres: file storage keeps no document names")
+
+
+def choose_document_name(prd_path: Path, name: str | None) -> str:
+    """Return the name the PRD is stored under: --name, or else the file name (README)."""
+    # The file name, not the whole path: "prdrift ingest cases/prd.md" and, from another folder,
+    # "prdrift ingest ../cases/prd.md" must reach the same document.
+    if name is None:
+        return prd_path.name
+    else:
+        return name
 
 
 def format_flags(requirement: Requirement) -> str:
@@ -160,8 +195,8 @@ def format_run_summary(run_id: str, totals: LedgerTotals, provider: str, model: 
     )
 
 
-def ingest_prd(prd_path: Path, llm_client: LLMClient) -> IngestResult:
-    """Ingest one PRD into the storage that PRDRIFT_STORAGE names."""
+def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> IngestResult:
+    """Ingest one PRD as a version of the named document, in the storage PRDRIFT_STORAGE names."""
     # Built on every call, not at import: tests replace config.DATA_DIR before they run a command.
     snapshot_store = make_snapshot_store(config.STORAGE, config.DATA_DIR)
     # No run_entries kept: a new extraction's cost is in the ledger under its own run id.
@@ -169,6 +204,8 @@ def ingest_prd(prd_path: Path, llm_client: LLMClient) -> IngestResult:
         prd_path,
         llm_client,
         data_dir=config.DATA_DIR,
+        # A document of the CLI belongs to no repository (ADR-0017).
+        document=DocumentKey(name=document_name),
         snapshot_store=snapshot_store,
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
@@ -180,7 +217,8 @@ def run_ingest(arguments: argparse.Namespace) -> None:
     """Ingest one PRD and print its requirements and what was reused."""
     llm_client = make_llm_client(arguments.provider, arguments.model)
     # ingest prints no cost: a new extraction's cost is in the ledger, so its entry is not used.
-    result = ingest_prd(arguments.prd, llm_client)
+    document_name = choose_document_name(arguments.prd, arguments.name)
+    result = ingest_prd(arguments.prd, llm_client, document_name)
 
     for requirement in result.requirements:
         anchor_id = requirement.anchor_id or "-"
@@ -227,7 +265,9 @@ def run_check(arguments: argparse.Namespace) -> None:
     diff = read_diff(arguments)
     # Cached: the first run extracts the requirements, later runs reuse them (0 LLM calls).
     # The extraction is not in this check's cost (see below), so its entry is not kept.
-    ingest_result = ingest_prd(arguments.prd, llm_client)
+    ingest_result = ingest_prd(
+        arguments.prd, llm_client, choose_document_name(arguments.prd, name=None)
+    )
 
     # A run id of its own, so the ledger can tell what this PR check cost; extraction is not in
     # it, because one extraction serves many PRs.
@@ -285,8 +325,9 @@ def run_config(arguments: argparse.Namespace) -> None:
     repository_config = config.load_repository_config(arguments.file)
     # sort_keys=False keeps the order of the fields in RepositoryConfig. allow_unicode=True prints
     # a Hebrew or Cyrillic path as it is, not as מ codes; main() set stdout to UTF-8.
+    # exclude_none: a documents entry shows only the one of "document" and "prd" it uses.
     settings_yaml = yaml.safe_dump(
-        repository_config.model_dump(), sort_keys=False, allow_unicode=True
+        repository_config.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True
     )
     print(settings_yaml, end="")
 

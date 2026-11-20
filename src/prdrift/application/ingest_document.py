@@ -1,6 +1,6 @@
 """Flow A, v0: turn a document into a snapshot and requirements, each made only once per version.
 
-Usage: prdrift ingest cases/prd_discount.docx
+Usage: prdrift ingest cases/prd_discount.docx --name discounts
 """
 
 import logging
@@ -12,7 +12,12 @@ from pydantic import BaseModel
 from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, new_run_id
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient
-from prdrift.application.snapshot_store import ExtractionKey, RequirementSet, SnapshotStore
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    ExtractionKey,
+    RequirementSet,
+    SnapshotStore,
+)
 from prdrift.domain.grounding import find_ungrounded_ids
 from prdrift.domain.models import Requirement, Snapshot
 from prdrift.domain.snapshot import compute_sha256, find_anchor_for_quote
@@ -35,6 +40,13 @@ class IngestResult(BaseModel):
     ungrounded_ids: list[str]
 
 
+def fill_anchor_ids(requirements: list[Requirement], snapshot: Snapshot) -> None:
+    """Set every requirement's anchor_id to the paragraph its quote is in, or None."""
+    for requirement in requirements:
+        anchor = find_anchor_for_quote(snapshot, requirement.quote)
+        requirement.anchor_id = anchor.anchor_id if anchor else None
+
+
 def ingest_document(
     path: Path,
     llm_client: LLMClient,
@@ -42,12 +54,16 @@ def ingest_document(
     prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
     *,
+    document: DocumentKey,
     snapshot_store: SnapshotStore,
     snapshot_readers: Mapping[str, SnapshotReader],
     tenant_id: str,
     run_entries: list[LedgerEntry],
 ) -> IngestResult:
-    """Read the document into a snapshot and extract its requirements, reusing stored results.
+    """Read the file as the next version of the document and extract its requirements.
+
+    Stored results are reused: the same bytes are not converted again, the same text is not
+    extracted again, even when they were stored under another document of the tenant.
 
     data_dir has no default: a default would be fixed when this module is imported, so a test that
     forgot it would write into the real data/ folder (tests/conftest.py cannot replace it). It
@@ -70,6 +86,9 @@ def ingest_document(
         logger.info("snapshot built: %s", snapshot.content_hash[:12])
     else:
         logger.info("snapshot reused: %s", snapshot.content_hash[:12])
+        # The stored snapshot may come from a copy of this file under another name: this
+        # version keeps its own file name, for people.
+        snapshot = snapshot.model_copy(update={"source_name": path.name})
 
     # Step 2: the requirements. The cache key is (snapshot text, prompt version, provider, model):
     # a new prompt, provider or model must give a new extraction, not the old answer (PRD F-15).
@@ -101,26 +120,27 @@ def ingest_document(
 
     # Anchors and grounding are cheap and deterministic, so they run every time, also on reused
     # requirements: a fix in the matching rule then reaches old results without a new LLM call.
-    for requirement in requirements:
-        anchor = find_anchor_for_quote(snapshot, requirement.quote)
-        requirement.anchor_id = anchor.anchor_id if anchor else None
+    # Here, so a new set is stored with its anchors.
+    fill_anchor_ids(requirements, snapshot)
 
-    # Step 3: store what is new, in one call at the end. The snapshot waits for the extraction:
-    # when the LLM call fails, nothing is stored, and the next ingest only converts the file
-    # again, which costs no LLM call.
-    new_requirement_set = None
-    if not reused_requirements:
-        new_requirement_set = RequirementSet(
+    # Step 3: store both under this document, in one call at the end. The snapshot waits for the
+    # extraction: when the LLM call fails, nothing is stored, and the next ingest only converts
+    # the file again, which costs no LLM call. Reused results are stored too: the store adds them
+    # to this document only when it does not have them yet (a copy under a new name), and returns
+    # the stored list either way.
+    if reused_requirements:
+        # No new call, so no run id: the cost belongs to the extraction that made the list.
+        requirement_set = RequirementSet(key=extraction_key, requirements=requirements)
+    else:
+        requirement_set = RequirementSet(
             key=extraction_key, requirements=requirements, extraction_run_id=run_id
         )
-    if not reused_snapshot or new_requirement_set is not None:
-        stored_requirements = snapshot_store.save_ingest_result(
-            tenant_id, snapshot, new_requirement_set
-        )
-        # The store may give new requirements the ids of the document's earlier version
-        # (ADR-0014): everything after this line, the PR comment included, uses the stored ids.
-        if stored_requirements is not None:
-            requirements = stored_requirements
+    # The store may give the requirements the ids of the document's earlier version (ADR-0014):
+    # everything after this line, the PR comment included, uses the stored ids.
+    requirements = snapshot_store.save_ingest_result(tenant_id, document, snapshot, requirement_set)
+    # Again on the stored list: a set the document already had comes back with the anchors of the
+    # day it was saved.
+    fill_anchor_ids(requirements, snapshot)
 
     # After the save, so the ungrounded ids are the stored ones.
     ungrounded_ids = find_ungrounded_ids(requirements, snapshot.markdown)

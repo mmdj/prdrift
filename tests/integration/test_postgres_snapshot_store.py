@@ -8,25 +8,34 @@ import json
 import threading
 
 import pytest
-from sqlalchemy import Connection, delete, func, select
+from sqlalchemy import Connection, delete, func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.postgres import (
     PostgresSnapshotStore,
+    RepositoryRow,
     RequirementRow,
     RequirementSetRow,
     SnapshotRow,
     SourceDocumentRow,
+    TenantRow,
 )
 from prdrift.application.accounting import LOCAL_TENANT_ID, new_run_id
 from prdrift.application.ingest_document import ingest_document
-from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    ExtractionKey,
+    RepositoryKey,
+    RequirementSet,
+)
 from prdrift.domain.models import Anchor, DocComment, Snapshot
 from prdrift.domain.snapshot import compute_sha256
 from tests.fakes import FakeLLMClient, make_requirement
 
 PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
+DOCUMENT = DocumentKey(name="prd.md")
+SHOP_REPOSITORY = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/shop")
 EXTRACTION_ANSWER = json.dumps(
     {
         "requirements": [
@@ -58,7 +67,9 @@ def make_snapshot(markdown: str = "# Discounts\n", source_name: str = "prd.md") 
     )
 
 
-def make_requirement_set(snapshot: Snapshot, requirements=None) -> RequirementSet:
+def make_requirement_set(
+    snapshot: Snapshot, requirements=None, model: str = "gemma4:cloud"
+) -> RequirementSet:
     if requirements is None:
         requirements = [
             make_requirement("REQ-001", quote="first"),
@@ -68,7 +79,7 @@ def make_requirement_set(snapshot: Snapshot, requirements=None) -> RequirementSe
         content_hash=snapshot.content_hash,
         prompt_version="v6",
         provider="ollama",
-        model="gemma4:cloud",
+        model=model,
     )
     return RequirementSet(key=key, requirements=requirements, extraction_run_id=new_run_id())
 
@@ -82,7 +93,7 @@ def test_snapshot_and_requirements_come_back_as_they_were_saved(connection):
     snapshot = make_snapshot()
     requirement_set = make_requirement_set(snapshot)
 
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, requirement_set)
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, snapshot, requirement_set)
 
     assert store.find_snapshot_by_source_hash(LOCAL_TENANT_ID, snapshot.source_hash) == snapshot
     loaded = store.load_requirements(LOCAL_TENANT_ID, requirement_set.key)
@@ -101,7 +112,7 @@ def test_another_tenant_does_not_see_the_rows(connection):
     store = PostgresSnapshotStore(connection)
     snapshot = make_snapshot()
     requirement_set = make_requirement_set(snapshot)
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, requirement_set)
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, snapshot, requirement_set)
 
     assert store.find_snapshot_by_source_hash("other", snapshot.source_hash) is None
     assert store.load_requirements("other", requirement_set.key) is None
@@ -119,7 +130,7 @@ def test_failure_in_the_middle_of_a_save_leaves_no_row(connection):
 
     with pytest.raises(IntegrityError, match="ck_requirements_phase_positive"):
         store.save_ingest_result(
-            LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot, requirements)
+            LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot, requirements)
         )
 
     assert count_rows(connection, SourceDocumentRow) == 0
@@ -133,8 +144,8 @@ def test_new_version_of_a_file_is_the_next_version_of_the_same_document(connecti
     first = make_snapshot("# Discounts\n")
     second = make_snapshot("# Discounts and caps\n")
 
-    store.save_ingest_result(LOCAL_TENANT_ID, first, None)
-    store.save_ingest_result(LOCAL_TENANT_ID, second, None)
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, first, make_requirement_set(first))
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, second, make_requirement_set(second))
 
     rows = connection.execute(
         select(SnapshotRow.source_document_id, SnapshotRow.version_number).order_by(SnapshotRow.id)
@@ -147,12 +158,14 @@ def test_new_version_of_a_file_is_the_next_version_of_the_same_document(connecti
 def test_saving_a_stored_snapshot_adds_only_the_new_set(connection):
     store = PostgresSnapshotStore(connection)
     snapshot = make_snapshot()
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, None)
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot))
 
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
+    # Another model: a new extraction of the same snapshot.
+    other_set = make_requirement_set(snapshot, model="gpt-oss:20b")
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, snapshot, other_set)
 
     assert count_rows(connection, SnapshotRow) == 1
-    assert count_rows(connection, RequirementSetRow) == 1
+    assert count_rows(connection, RequirementSetRow) == 2
 
 
 def test_the_same_extraction_saved_twice_keeps_one_set(connection):
@@ -160,8 +173,12 @@ def test_the_same_extraction_saved_twice_keeps_one_set(connection):
     store = PostgresSnapshotStore(connection)
     snapshot = make_snapshot()
 
-    first = store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
-    second = store.save_ingest_result(LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot))
+    first = store.save_ingest_result(
+        LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
+    )
+    second = store.save_ingest_result(
+        LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
+    )
 
     assert count_rows(connection, RequirementSetRow) == 1
     assert count_rows(connection, RequirementRow) == 2
@@ -174,7 +191,7 @@ def test_requirement_set_keeps_the_extraction_run_id(connection):
     snapshot = make_snapshot()
     requirement_set = make_requirement_set(snapshot)
 
-    store.save_ingest_result(LOCAL_TENANT_ID, snapshot, requirement_set)
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, snapshot, requirement_set)
 
     stored_run_id = connection.scalar(select(RequirementSetRow.extraction_run_id))
     assert stored_run_id.hex == requirement_set.extraction_run_id
@@ -191,6 +208,7 @@ def test_repeated_ingest_of_the_same_file_makes_no_llm_call(connection, tmp_path
             prd_path,
             fake_client,
             data_dir=tmp_path / "data",
+            document=DOCUMENT,
             snapshot_store=store,
             snapshot_readers=SNAPSHOT_READERS,
             tenant_id=LOCAL_TENANT_ID,
@@ -209,6 +227,25 @@ def test_repeated_ingest_of_the_same_file_makes_no_llm_call(connection, tmp_path
     assert second.requirements[0].anchor_id == "p-0001"
 
 
+def delete_document_rows(migrated_database, name):
+    """Delete the committed rows of one document, children first."""
+    with migrated_database.begin() as connection:
+        document_ids = select(SourceDocumentRow.id).where(SourceDocumentRow.name == name)
+        set_ids = select(RequirementSetRow.id).where(
+            RequirementSetRow.source_document_id.in_(document_ids)
+        )
+        connection.execute(
+            delete(RequirementRow).where(RequirementRow.requirement_set_id.in_(set_ids))
+        )
+        connection.execute(
+            delete(RequirementSetRow).where(RequirementSetRow.source_document_id.in_(document_ids))
+        )
+        connection.execute(
+            delete(SnapshotRow).where(SnapshotRow.source_document_id.in_(document_ids))
+        )
+        connection.execute(delete(SourceDocumentRow).where(SourceDocumentRow.name == name))
+
+
 def test_two_parallel_saves_of_a_new_file_store_one_snapshot(migrated_database, monkeypatch):
     # Real parallel transactions need committed rows, so this test uses the engine itself and
     # deletes its rows at the end: the other tests count rows and must not see them.
@@ -216,17 +253,16 @@ def test_two_parallel_saves_of_a_new_file_store_one_snapshot(migrated_database, 
     both_looked = threading.Barrier(2)
     original_lock = PostgresSnapshotStore.lock_document_row
 
-    def wait_then_lock(self, session, tenant_id, snapshot):
+    def wait_then_lock(self, session, tenant_id, document, snapshot):
         # Both saves have looked for the snapshot and found none before either one locks.
         both_looked.wait(timeout=10)
-        return original_lock(self, session, tenant_id, snapshot)
+        return original_lock(self, session, tenant_id, document, snapshot)
 
     monkeypatch.setattr(PostgresSnapshotStore, "lock_document_row", wait_then_lock)
     store = PostgresSnapshotStore(migrated_database)
-    threads = [
-        threading.Thread(target=store.save_ingest_result, args=(LOCAL_TENANT_ID, snapshot, None))
-        for _ in range(2)
-    ]
+    document = DocumentKey(name="race.md")
+    arguments = (LOCAL_TENANT_ID, document, snapshot, make_requirement_set(snapshot))
+    threads = [threading.Thread(target=store.save_ingest_result, args=arguments) for _ in range(2)]
     try:
         for thread in threads:
             thread.start()
@@ -239,22 +275,20 @@ def test_two_parallel_saves_of_a_new_file_store_one_snapshot(migrated_database, 
                 .where(SnapshotRow.source_hash == snapshot.source_hash)
             )
     finally:
-        with migrated_database.begin() as connection:
-            connection.execute(delete(SnapshotRow).where(SnapshotRow.source_name == "race.md"))
-            connection.execute(delete(SourceDocumentRow).where(SourceDocumentRow.name == "race.md"))
+        delete_document_rows(migrated_database, "race.md")
 
     assert stored_count == 1
 
 
-def save_version(store, markdown, quotes, source_name="prd.md"):
+def save_version(store, markdown, quotes, document=DOCUMENT, tenant_id=LOCAL_TENANT_ID):
     """Save one version of a document whose extraction numbered its quotes REQ-001, REQ-002, ..."""
-    snapshot = make_snapshot(markdown, source_name=source_name)
+    snapshot = make_snapshot(markdown)
     requirements = [
         make_requirement(f"REQ-{number:03d}", quote=quote)
         for number, quote in enumerate(quotes, start=1)
     ]
     stored = store.save_ingest_result(
-        LOCAL_TENANT_ID, snapshot, make_requirement_set(snapshot, requirements)
+        tenant_id, document, snapshot, make_requirement_set(snapshot, requirements)
     )
     return [(requirement.req_id, requirement.quote) for requirement in stored]
 
@@ -284,7 +318,7 @@ def test_stored_set_has_the_carried_over_ids(connection):
         [make_requirement("REQ-001", quote="b"), make_requirement("REQ-002", quote="c")],
     )
 
-    returned = store.save_ingest_result(LOCAL_TENANT_ID, second_snapshot, requirement_set)
+    returned = store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, second_snapshot, requirement_set)
     loaded = store.load_requirements(LOCAL_TENANT_ID, requirement_set.key)
 
     assert [requirement.req_id for requirement in returned] == ["REQ-002", "REQ-003"]
@@ -315,9 +349,9 @@ def test_set_saved_without_a_counter_gets_new_numbers_after_its_highest(connecti
 
 def test_each_document_has_its_own_numbers(connection):
     store = PostgresSnapshotStore(connection)
-    save_version(store, "# pricing v1\n", ["a", "b"], source_name="pricing.md")
+    save_version(store, "# pricing v1\n", ["a", "b"], document=DocumentKey(name="pricing"))
 
-    other = save_version(store, "# checkout v1\n", ["c"], source_name="checkout.md")
+    other = save_version(store, "# checkout v1\n", ["c"], document=DocumentKey(name="checkout"))
 
     assert other == [("REQ-001", "c")]
 
@@ -330,16 +364,18 @@ def test_two_parallel_new_versions_never_give_one_number_twice(migrated_database
     both_ready = threading.Barrier(2)
     original_lock = PostgresSnapshotStore.lock_document_row
 
-    def wait_then_lock(self, session, tenant_id, snapshot):
+    def wait_then_lock(self, session, tenant_id, document, snapshot):
         both_ready.wait(timeout=10)
-        return original_lock(self, session, tenant_id, snapshot)
+        return original_lock(self, session, tenant_id, document, snapshot)
 
     returned_ids = []
 
     def save_new_version(markdown, quote):
         snapshot = make_snapshot(markdown, source_name=name)
         requirement_set = make_requirement_set(snapshot, [make_requirement("REQ-001", quote=quote)])
-        stored = store.save_ingest_result(LOCAL_TENANT_ID, snapshot, requirement_set)
+        stored = store.save_ingest_result(
+            LOCAL_TENANT_ID, DocumentKey(name=name), snapshot, requirement_set
+        )
         returned_ids.extend(requirement.req_id for requirement in stored)
 
     try:
@@ -354,21 +390,7 @@ def test_two_parallel_new_versions_never_give_one_number_twice(migrated_database
         for thread in threads:
             thread.join(timeout=20)
     finally:
-        with migrated_database.begin() as connection:
-            document_ids = select(SourceDocumentRow.id).where(SourceDocumentRow.name == name)
-            set_ids = select(RequirementSetRow.id).where(
-                RequirementSetRow.source_document_id.in_(document_ids)
-            )
-            connection.execute(
-                delete(RequirementRow).where(RequirementRow.requirement_set_id.in_(set_ids))
-            )
-            connection.execute(
-                delete(RequirementSetRow).where(
-                    RequirementSetRow.source_document_id.in_(document_ids)
-                )
-            )
-            connection.execute(delete(SnapshotRow).where(SnapshotRow.source_name == name))
-            connection.execute(delete(SourceDocumentRow).where(SourceDocumentRow.name == name))
+        delete_document_rows(migrated_database, name)
 
     assert returned_ids[0] == "REQ-001"
     assert sorted(returned_ids[1:]) == ["REQ-002", "REQ-003"]
@@ -384,3 +406,261 @@ def test_numbers_of_deleted_sets_are_not_given_again(connection):
     second = save_version(store, "# v2\n", ["d"])
 
     assert second == [("REQ-004", "d")]
+
+
+def add_other_tenant(connection: Connection) -> str:
+    connection.execute(insert(TenantRow).values(tenant_id="other", display_name="Other"))
+    return "other"
+
+
+def read_document_names(connection: Connection) -> list[tuple[str, int | None]]:
+    query = select(SourceDocumentRow.name, SourceDocumentRow.repository_id).order_by(
+        SourceDocumentRow.id
+    )
+    return [(row.name, row.repository_id) for row in connection.execute(query)]
+
+
+def test_registered_name_gives_its_last_stored_set(connection):
+    store = PostgresSnapshotStore(connection)
+    pricing = DocumentKey(name="pricing")
+    save_version(store, "# v1\n", ["a"], document=pricing)
+    save_version(store, "# v2\n", ["b", "a"], document=pricing)
+
+    registered = store.load_registered_document(LOCAL_TENANT_ID, "pricing")
+
+    assert registered.snapshot.markdown == "# v2\n"
+    assert [(item.req_id, item.quote) for item in registered.requirements] == [
+        ("REQ-002", "b"),
+        ("REQ-001", "a"),
+    ]
+
+
+def test_unknown_name_gives_none(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a"], document=DocumentKey(name="pricing"))
+
+    assert store.load_registered_document(LOCAL_TENANT_ID, "checkout") is None
+
+
+def test_prd_file_of_a_repository_is_not_found_by_name(connection):
+    # A config names registered documents only; a prd: path of some repository is not one.
+    store = PostgresSnapshotStore(connection)
+    file_document = DocumentKey(name="docs/pricing.md", repository=SHOP_REPOSITORY)
+    save_version(store, "# v1\n", ["a"], document=file_document)
+
+    assert store.load_registered_document(LOCAL_TENANT_ID, "docs/pricing.md") is None
+
+
+def test_same_name_in_another_tenant_is_another_document(connection):
+    store = PostgresSnapshotStore(connection)
+    other_tenant_id = add_other_tenant(connection)
+    pricing = DocumentKey(name="pricing")
+    save_version(store, "# local pricing\n", ["a"], document=pricing)
+    save_version(
+        store, "# other pricing\n", ["b", "c"], document=pricing, tenant_id=other_tenant_id
+    )
+
+    local_document = store.load_registered_document(LOCAL_TENANT_ID, "pricing")
+    other_document = store.load_registered_document(other_tenant_id, "pricing")
+
+    assert local_document.snapshot.markdown == "# local pricing\n"
+    assert [item.quote for item in local_document.requirements] == ["a"]
+    assert other_document.snapshot.markdown == "# other pricing\n"
+    # Numbered on its own: the other tenant's document did not continue the local counter.
+    assert [item.req_id for item in other_document.requirements] == ["REQ-001", "REQ-002"]
+    assert count_rows(connection, SourceDocumentRow) == 2
+
+
+def test_same_file_name_in_two_folders_gives_two_documents(connection):
+    store = PostgresSnapshotStore(connection)
+    first = DocumentKey(name="docs/a/pricing.md", repository=SHOP_REPOSITORY)
+    second = DocumentKey(name="docs/b/pricing.md", repository=SHOP_REPOSITORY)
+
+    save_version(store, "# a\n", ["a"], document=first)
+    second_ids = save_version(store, "# b\n", ["b"], document=second)
+
+    repository_id = connection.scalar(select(RepositoryRow.id))
+    assert read_document_names(connection) == [
+        ("docs/a/pricing.md", repository_id),
+        ("docs/b/pricing.md", repository_id),
+    ]
+    # Its own numbers: nothing was mixed into the first document.
+    assert second_ids == [("REQ-001", "b")]
+
+
+def test_same_path_in_two_repositories_gives_two_documents(connection):
+    store = PostgresSnapshotStore(connection)
+    other_repository = RepositoryKey(host="github", external_id=42, full_name="octo-org/admin")
+
+    save_version(
+        store,
+        "# shop\n",
+        ["a"],
+        document=DocumentKey(name="docs/prd.md", repository=SHOP_REPOSITORY),
+    )
+    save_version(
+        store,
+        "# admin\n",
+        ["b"],
+        document=DocumentKey(name="docs/prd.md", repository=other_repository),
+    )
+
+    assert count_rows(connection, RepositoryRow) == 2
+    assert count_rows(connection, SourceDocumentRow) == 2
+
+
+def test_renamed_repository_keeps_its_row_and_gets_the_new_name(connection):
+    store = PostgresSnapshotStore(connection)
+    document = DocumentKey(name="docs/prd.md", repository=SHOP_REPOSITORY)
+    renamed = SHOP_REPOSITORY.model_copy(update={"full_name": "octo-org/store"})
+
+    save_version(store, "# v1\n", ["a"], document=document)
+    save_version(
+        store, "# v2\n", ["a"], document=document.model_copy(update={"repository": renamed})
+    )
+
+    assert connection.scalar(select(RepositoryRow.full_name)) == "octo-org/store"
+    assert count_rows(connection, SourceDocumentRow) == 1
+
+
+def test_repository_of_another_tenant_is_refused_and_left_as_it_was(connection):
+    store = PostgresSnapshotStore(connection)
+    other_tenant_id = add_other_tenant(connection)
+    document = DocumentKey(name="docs/prd.md", repository=SHOP_REPOSITORY)
+    save_version(store, "# v1\n", ["a"], document=document, tenant_id=other_tenant_id)
+    # The same GitHub repository under another name: an update would be visible.
+    renamed = SHOP_REPOSITORY.model_copy(update={"full_name": "octo-org/renamed"})
+    renamed_document = document.model_copy(update={"repository": renamed})
+
+    with pytest.raises(ValueError, match="octo-org/renamed belongs to another tenant"):
+        save_version(store, "# v1\n", ["a"], document=renamed_document)
+
+    query = select(RepositoryRow.tenant_id, RepositoryRow.full_name)
+    other_tenant_row = connection.execute(query).one()
+    assert (other_tenant_row.tenant_id, other_tenant_row.full_name) == ("other", "octo-org/shop")
+
+
+def test_older_version_uploaded_again_becomes_the_current_version(connection):
+    # The PRD was reverted: its old bytes again are a new version, so a PR check reads the old
+    # text, not the one it replaced.
+    store = PostgresSnapshotStore(connection)
+    pricing = DocumentKey(name="pricing")
+    save_version(store, "# v1\n", ["a"], document=pricing)
+    save_version(store, "# v2\n", ["b"], document=pricing)
+
+    save_version(store, "# v1\n", ["a"], document=pricing)
+
+    registered = store.load_registered_document(LOCAL_TENANT_ID, "pricing")
+    assert registered.snapshot.markdown == "# v1\n"
+    assert [item.quote for item in registered.requirements] == ["a"]
+    version_numbers = connection.scalars(
+        select(SnapshotRow.version_number).order_by(SnapshotRow.version_number)
+    ).all()
+    assert version_numbers == [1, 2, 3]
+
+
+def test_the_same_file_again_adds_no_version(connection):
+    store = PostgresSnapshotStore(connection)
+    pricing = DocumentKey(name="pricing")
+    save_version(store, "# v1\n", ["a"], document=pricing)
+
+    save_version(store, "# v1\n", ["a"], document=pricing)
+
+    assert count_rows(connection, SnapshotRow) == 1
+    assert count_rows(connection, RequirementSetRow) == 1
+
+
+def test_copy_under_a_new_name_gets_its_own_rows_and_carries_its_ids(connection, tmp_path):
+    # A copy of a stored file under a new name: no new extraction for the copy, but its own
+    # snapshot row and set, so its next version carries the ids over from the copy.
+    store = PostgresSnapshotStore(connection)
+    original_path = tmp_path / "prd_discount.md"
+    original_path.write_text(PRD_TEXT, encoding="utf-8")
+    copy_path = tmp_path / "carry_demo.md"
+    copy_path.write_text(PRD_TEXT, encoding="utf-8")
+
+    def ingest(path, llm_client, name):
+        return ingest_document(
+            path,
+            llm_client,
+            data_dir=tmp_path / "data",
+            document=DocumentKey(name=name),
+            snapshot_store=store,
+            snapshot_readers=SNAPSHOT_READERS,
+            tenant_id=LOCAL_TENANT_ID,
+            run_entries=[],
+        )
+
+    first_client = FakeLLMClient(EXTRACTION_ANSWER, model="gemma4:cloud")
+    ingest(original_path, first_client, "discounts")
+    copy_result = ingest(copy_path, first_client, "carry-demo")
+
+    assert first_client.call_count == 1
+    assert copy_result.reused_snapshot
+    assert copy_result.reused_requirements
+    copy_document = store.load_registered_document(LOCAL_TENANT_ID, "carry-demo")
+    assert copy_document.snapshot.source_name == "carry_demo.md"
+    assert count_rows(connection, SnapshotRow) == 2
+    assert count_rows(connection, RequirementSetRow) == 2
+    # Copied without a call: no ledger run to point to.
+    copy_run_ids = connection.scalars(
+        select(RequirementSetRow.extraction_run_id).order_by(RequirementSetRow.id)
+    ).all()
+    assert copy_run_ids[0] is not None
+    assert copy_run_ids[1] is None
+
+    # The changed copy: the extraction numbers the new rule first.
+    copy_path.write_text(PRD_TEXT + "- Staff get no discount.\n", encoding="utf-8")
+    changed_answer = json.dumps(
+        {
+            "requirements": [
+                {
+                    "text": "Staff get no discount.",
+                    "quote": "Staff get no discount.",
+                    "category": "functional",
+                },
+                {
+                    "text": "Orders of 100 or more get 10% off.",
+                    "quote": "Orders of 100 or more get a 10% discount.",
+                    "category": "functional",
+                },
+            ]
+        }
+    )
+    second_client = FakeLLMClient(changed_answer, model="gemma4:cloud")
+    changed = ingest(copy_path, second_client, "carry-demo")
+
+    assert second_client.call_count == 1
+    assert [(item.req_id, item.quote) for item in changed.requirements] == [
+        ("REQ-002", "Staff get no discount."),
+        ("REQ-001", "Orders of 100 or more get a 10% discount."),
+    ]
+
+
+def test_reused_set_gets_its_anchors_computed_again(connection, tmp_path):
+    # The document already has this set: its stored anchors are from the day it was saved, and a
+    # fix in the anchor rule must still reach them without a new LLM call.
+    prd_path = tmp_path / "prd.md"
+    prd_path.write_text(PRD_TEXT, encoding="utf-8")
+    fake_client = FakeLLMClient(EXTRACTION_ANSWER, model="gemma4:cloud")
+    store = PostgresSnapshotStore(connection)
+
+    def ingest():
+        return ingest_document(
+            prd_path,
+            fake_client,
+            data_dir=tmp_path / "data",
+            document=DOCUMENT,
+            snapshot_store=store,
+            snapshot_readers=SNAPSHOT_READERS,
+            tenant_id=LOCAL_TENANT_ID,
+            run_entries=[],
+        )
+
+    ingest()
+    connection.execute(RequirementRow.__table__.update().values(anchor_id="p-9999"))
+
+    second = ingest()
+
+    assert fake_client.call_count == 1
+    assert [requirement.anchor_id for requirement in second.requirements] == ["p-0001"]

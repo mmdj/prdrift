@@ -20,11 +20,12 @@ from prdrift.adapters.storage.local_files import (
     save_source_document,
     write_text_atomically,
 )
-from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
+from prdrift.application.snapshot_store import DocumentKey, ExtractionKey, RequirementSet
 from prdrift.domain.models import CheckResult, RequirementStatus, Snapshot
 from tests.fakes import make_requirement
 
 CACHE_KEY = ("v5", "ollama", "gemma4:cloud")
+DOCUMENT = DocumentKey(name="prd.md")
 
 
 def make_snapshot(source_hash: str = "a" * 64, content_hash: str = "b" * 64) -> Snapshot:
@@ -178,33 +179,42 @@ def test_damaged_cache_file_gives_none_and_a_warning(tmp_path, caplog, content):
     assert "ignored a damaged check cache file" in caplog.text
 
 
-def test_local_file_store_round_trip_uses_the_same_files_as_the_functions(tmp_path):
-    store = LocalFileStore(tmp_path)
-    snapshot = make_snapshot()
-    key = ExtractionKey(
+def make_key(snapshot: Snapshot) -> ExtractionKey:
+    return ExtractionKey(
         content_hash=snapshot.content_hash,
         prompt_version="v5",
         provider="ollama",
         model="gemma4:cloud",
     )
+
+
+def test_local_file_store_round_trip_uses_the_same_files_as_the_functions(tmp_path):
+    store = LocalFileStore(tmp_path)
+    snapshot = make_snapshot()
+    key = make_key(snapshot)
     requirements = [make_requirement()]
 
-    store.save_ingest_result("local", snapshot, RequirementSet(key=key, requirements=requirements))
+    stored = store.save_ingest_result(
+        "local", DOCUMENT, snapshot, RequirementSet(key=key, requirements=requirements)
+    )
 
+    assert stored == requirements
     assert store.find_snapshot_by_source_hash("local", snapshot.source_hash) == snapshot
     assert store.load_requirements("local", key) == requirements
     # The same layout as before the store existed, so data/ from older runs is still reused.
     assert get_requirements_path(snapshot.content_hash, *CACHE_KEY, tmp_path).is_file()
 
 
-def test_local_file_store_without_a_new_set_writes_only_the_snapshot(tmp_path):
+def test_local_file_store_finds_no_registered_document(tmp_path, caplog):
+    # Files keep no document names: a "document:" entry needs Postgres, and the log says so.
     store = LocalFileStore(tmp_path)
     snapshot = make_snapshot()
+    requirement_set = RequirementSet(key=make_key(snapshot), requirements=[make_requirement()])
+    store.save_ingest_result("local", DocumentKey(name="pricing"), snapshot, requirement_set)
 
-    store.save_ingest_result("local", snapshot, None)
-
-    assert store.find_snapshot_by_source_hash("local", snapshot.source_hash) == snapshot
-    assert not (get_snapshot_dir(snapshot.content_hash, tmp_path) / "requirements").exists()
+    with caplog.at_level(logging.WARNING):
+        assert store.load_registered_document("local", "pricing") is None
+    assert "PRDRIFT_STORAGE=postgres" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -214,19 +224,19 @@ def test_local_file_store_without_a_new_set_writes_only_the_snapshot(tmp_path):
             "other", snapshot.source_hash
         ),
         lambda store, snapshot, key: store.load_requirements("other", key),
-        lambda store, snapshot, key: store.save_ingest_result("other", snapshot, None),
+        lambda store, snapshot, key: store.save_ingest_result(
+            "other", DOCUMENT, snapshot, RequirementSet(key=key, requirements=[])
+        ),
+        lambda store, snapshot, key: store.load_registered_document("other", "prd.md"),
     ],
-    ids=["find", "load", "save"],
+    ids=["find", "load", "save", "load registered"],
 )
 def test_local_file_store_refuses_another_tenant(tmp_path, call_store):
     store = LocalFileStore(tmp_path)
     snapshot = make_snapshot()
-    store.save_ingest_result("local", snapshot, None)
-    key = ExtractionKey(
-        content_hash=snapshot.content_hash,
-        prompt_version="v5",
-        provider="ollama",
-        model="gemma4:cloud",
+    key = make_key(snapshot)
+    store.save_ingest_result(
+        "local", DOCUMENT, snapshot, RequirementSet(key=key, requirements=[make_requirement()])
     )
 
     with pytest.raises(ValueError, match="file storage keeps only the tenant 'local', got 'other'"):

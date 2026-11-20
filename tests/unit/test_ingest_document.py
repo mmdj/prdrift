@@ -8,10 +8,12 @@ from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.application.accounting import LEDGER_FILE_NAME, LOCAL_TENANT_ID, read_ledger
 from prdrift.application.ingest_document import ingest_document
 from prdrift.application.llm_client import LLMProviderError
+from prdrift.application.snapshot_store import DocumentKey
 from prdrift.domain.requirements import make_quote_key
 from tests.fakes import FakeLLMClient
 
 PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
+DOCUMENT = DocumentKey(name="prd.md")
 
 # The fixed model answer: the first quote is in the PRD, the second is not.
 EXTRACTION_ANSWER = json.dumps(
@@ -48,6 +50,7 @@ def ingest(path: Path, fake_client: FakeLLMClient, data_dir: Path, prompt_versio
         fake_client,
         prompt_version=prompt_version,
         data_dir=data_dir,
+        document=DOCUMENT,
         snapshot_store=LocalFileStore(data_dir),
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
@@ -246,14 +249,15 @@ def test_new_extraction_keeps_the_run_id_it_was_paid_under(tmp_path):
     stored_sets = []
 
     class RecordingStore(LocalFileStore):
-        def save_ingest_result(self, tenant_id, snapshot, requirement_set):
+        def save_ingest_result(self, tenant_id, document, snapshot, requirement_set):
             stored_sets.append(requirement_set)
-            super().save_ingest_result(tenant_id, snapshot, requirement_set)
+            return super().save_ingest_result(tenant_id, document, snapshot, requirement_set)
 
     ingest_document(
         write_prd(tmp_path),
         make_fake_client(),
         data_dir=data_dir,
+        document=DOCUMENT,
         snapshot_store=RecordingStore(data_dir),
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
@@ -271,10 +275,8 @@ def test_result_carries_the_ids_the_store_gave(tmp_path):
     data_dir = tmp_path / "data"
 
     class RenumberingStore(LocalFileStore):
-        def save_ingest_result(self, tenant_id, snapshot, requirement_set):
-            super().save_ingest_result(tenant_id, snapshot, requirement_set)
-            if requirement_set is None:
-                return None
+        def save_ingest_result(self, tenant_id, document, snapshot, requirement_set):
+            super().save_ingest_result(tenant_id, document, snapshot, requirement_set)
             return [
                 requirement.model_copy(update={"req_id": f"REQ-{number:03d}"})
                 for number, requirement in enumerate(requirement_set.requirements, start=41)
@@ -284,6 +286,7 @@ def test_result_carries_the_ids_the_store_gave(tmp_path):
         write_prd(tmp_path),
         make_fake_client(),
         data_dir=data_dir,
+        document=DOCUMENT,
         snapshot_store=RenumberingStore(data_dir),
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,

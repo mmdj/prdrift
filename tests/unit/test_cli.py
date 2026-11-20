@@ -269,6 +269,62 @@ def test_ingest_prints_requirements_and_what_was_reused(tmp_path, monkeypatch, c
     assert lines[1] == "snapshot: new | requirements: new | ungrounded: none"
 
 
+def record_document_names(monkeypatch):
+    """Replace ingest_document in cli and return the list of document names it was called with."""
+    document_names = []
+
+    def fake_ingest_document(path, llm_client, **options):
+        document_names.append(options["document"].name)
+        raise ValueError("stop after the document name")
+
+    monkeypatch.setattr(cli, "ingest_document", fake_ingest_document)
+    # No store is used: the fake stops before it, and a Postgres store would need a database.
+    monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: None)
+    return document_names
+
+
+def test_ingest_without_a_name_stores_the_document_under_its_file_name(tmp_path, monkeypatch):
+    prd_path, _ = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    document_names = record_document_names(monkeypatch)
+
+    cli.main(["ingest", str(prd_path)])
+
+    assert document_names == ["prd.md"]
+
+
+def test_ingest_with_a_name_stores_the_document_under_it(tmp_path, monkeypatch):
+    prd_path, _ = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    document_names = record_document_names(monkeypatch)
+
+    cli.main(["ingest", str(prd_path), "--name", "pricing"])
+
+    assert document_names == ["pricing"]
+
+
+def test_name_with_file_storage_is_a_usage_error(tmp_path, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["ingest", str(prd_path), "--name", "pricing"])
+
+    assert exit_info.value.code == 2
+    assert "--name needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err
+
+
+def test_bad_name_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["ingest", str(prd_path), "--name", " pricing"])
+
+    assert exit_info.value.code == 2
+    assert "--name must not start or end with a space" in capsys.readouterr().err
+
+
 def make_ledger_entry(provider, model, input_tokens, cost_usd, duration_ms, is_ok=True):
     return LedgerEntry(
         timestamp="2026-10-19T10:00:00+00:00",
@@ -385,6 +441,17 @@ def test_config_with_a_broken_file_exits_1_with_one_line_per_problem(tmp_path, c
     assert captured.err.startswith("error: .prdrift.yml is not a valid PRDrift config:\n")
     assert "  budget_usd_per_pr: " in captured.err
     assert "  ignore_paths: Extra inputs are not permitted" in captured.err
+
+
+def test_config_prints_only_the_source_a_document_uses(tmp_path, capsys):
+    config_path = tmp_path / ".prdrift.yml"
+    config_path.write_text("documents:\n  - document: pricing\n    paths: [src/**]\n")
+
+    cli.main(["config", "--file", str(config_path)])
+
+    output = capsys.readouterr().out
+    assert "- document: pricing\n" in output
+    assert "prd:" not in output
 
 
 def test_config_prints_a_hebrew_path_as_it_is(tmp_path, capsys):

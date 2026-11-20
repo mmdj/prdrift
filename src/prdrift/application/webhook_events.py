@@ -17,6 +17,9 @@ class GitHubPayloadModel(BaseModel):
 class Repository(GitHubPayloadModel):
     """The repository a delivery came from."""
 
+    # GitHub's own id: it stays the same when the repository is renamed, so documents of prd:
+    # files are stored under it.
+    id: int
     full_name: str
 
 

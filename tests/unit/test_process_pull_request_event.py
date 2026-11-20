@@ -17,6 +17,7 @@ from prdrift.application.ingest_webhook import (
     make_check_cache_key,
     process_pull_request_event,
 )
+from prdrift.application.snapshot_store import DocumentKey, RegisteredDocument, RepositoryKey
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange
@@ -24,6 +25,7 @@ from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
 from tests.fakes import FakeGitHubClient, FakeLLMClient, make_requirement
 
 REPOSITORY = "octo-org/shop"
+REPOSITORY_ID = 1296269
 NUMBER = 7
 BASE_SHA = "b" * 40
 HEAD_SHA = "a" * 40
@@ -77,7 +79,7 @@ def make_pull_request_event(draft=False):
     return PullRequestEvent.model_validate(
         {
             "action": "synchronize",
-            "repository": {"full_name": REPOSITORY},
+            "repository": {"id": REPOSITORY_ID, "full_name": REPOSITORY},
             "pull_request": {
                 "number": NUMBER,
                 "draft": draft,
@@ -92,7 +94,7 @@ def make_comment_event(author_association="MEMBER"):
     return IssueCommentEvent.model_validate(
         {
             "action": "created",
-            "repository": {"full_name": REPOSITORY},
+            "repository": {"id": REPOSITORY_ID, "full_name": REPOSITORY},
             "issue": {"number": NUMBER, "pull_request": {"url": "https://x"}},
             "comment": {"body": "/drift check", "author_association": author_association},
         }
@@ -722,3 +724,97 @@ def test_cache_file_lives_under_check_cache(tmp_path, llm_client):
 
     expected_path = get_check_cache_path("x", tmp_path).parent
     assert len(list(expected_path.glob("*.json"))) == 1
+
+
+# Documents registered by name (ADR-0017): .prdrift.yml names them with "document:".
+REGISTERED_CONFIG_TEXT = "documents:\n  - document: pricing\n    paths: ['src/**']\n"
+
+
+class RegisteredDocumentStore(LocalFileStore):
+    """The file store plus documents registered by name, kept the way the Postgres store keeps them.
+
+    It also records the document of every save.
+    """
+
+    def __init__(self, data_dir, registered_documents):
+        super().__init__(data_dir)
+        self.registered_documents = registered_documents
+        self.saved_documents = []
+
+    def load_registered_document(self, tenant_id, name):
+        self.refuse_other_tenant(tenant_id)
+        return self.registered_documents.get(name)
+
+    def save_ingest_result(self, tenant_id, document, snapshot, requirement_set):
+        self.saved_documents.append(document)
+        return super().save_ingest_result(tenant_id, document, snapshot, requirement_set)
+
+
+def make_registered_storage(tmp_path):
+    prd_copy = tmp_path / "pricing.md"
+    prd_copy.write_text(PRD_TEXT, encoding="utf-8")
+    registered_document = RegisteredDocument(
+        snapshot=SNAPSHOT_READERS[".md"](prd_copy),
+        requirements=[
+            make_requirement("REQ-001", quote="Orders of 100 or more get 10% off."),
+            make_requirement("REQ-002", quote="The discount is capped at 50.", category="limit"),
+        ],
+    )
+    data_dir = tmp_path / "data"
+    store = RegisteredDocumentStore(data_dir, {"pricing": registered_document})
+    return store, replace(make_file_storage(data_dir), snapshot_store=store)
+
+
+def test_registered_document_is_checked_without_reading_a_prd(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "#### PRD: pricing" in body
+    # Only the check: the requirements were stored when the document was registered.
+    assert llm_client.call_count == 1
+    assert [path for _, path, _ in github.file_requests] == [CONFIG_PATH]
+    assert store.saved_documents == []
+
+
+def test_unknown_registered_name_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
+    config_text = "documents:\n  - document: checkout\n    paths: ['src/**']\n"
+    github = make_github(config_text=config_text)
+    _, storage = make_registered_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "check not run" in body
+    assert "document 'checkout': no document is registered under this name" in body
+    assert "--name checkout" in body
+    # Markdown escapes "_", and GitHub shows "PRDRIFT_STORAGE".
+    assert "registered documents need PRDRIFT\\_STORAGE=postgres" in body
+    assert llm_client.call_count == 0
+
+
+def test_unknown_name_after_a_prd_entry_still_makes_no_llm_call(tmp_path, llm_client):
+    # The names are looked up before any entry is checked, so the prd: entry is not paid for.
+    config_text = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        "  - document: checkout\n    paths: ['src/**']\n"
+    )
+    github = make_github(config_text=config_text)
+    _, storage = make_registered_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    assert "check not run" in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+def test_prd_entry_is_stored_under_its_path_in_the_repository(tmp_path, llm_client):
+    github = make_github()
+    store, storage = make_registered_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    repository = RepositoryKey(host="github", external_id=REPOSITORY_ID, full_name=REPOSITORY)
+    assert store.saved_documents == [DocumentKey(name=PRD_PATH, repository=repository)]

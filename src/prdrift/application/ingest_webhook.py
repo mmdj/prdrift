@@ -3,7 +3,8 @@
 It lives in application/, not in the FastAPI route, because the planned Lambda ingress and queue
 worker will run the same code (ARCHITECTURE §4). The payload is untrusted input (CLAUDE.md rule 4):
 its signature is checked before anything reads it, and the settings and the PRD are read from the
-base commit, because the PR author writes the PR branch.
+base commit, because the PR author writes the PR branch. A PRD registered by name (ADR-0017) is not
+read at all: its stored requirements are loaded by name inside the tenant.
 """
 
 import hashlib
@@ -28,7 +29,12 @@ from prdrift.application.ingest_document import SnapshotReader, ingest_document
 from prdrift.application.link_pull_request import find_linked_documents
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher
-from prdrift.application.snapshot_store import SnapshotStore
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    RegisteredDocument,
+    RepositoryKey,
+    SnapshotStore,
+)
 from prdrift.application.triggers import decide_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import (
@@ -49,6 +55,8 @@ from prdrift.domain.snapshot import compute_sha256
 logger = logging.getLogger(__name__)
 
 SIGNATURE_PREFIX = "sha256="
+# The host name stored with every repository (draft section 2.2); the only one until PRD OQ-10.
+GITHUB_HOST = "github"
 # A PRD read from a repository comes back as text; .docx files are binary and cannot be read so.
 REPOSITORY_DOCUMENT_SUFFIX = ".md"
 
@@ -76,6 +84,16 @@ class WebhookStorage:
     save_cached_check_result: CachedCheckSaver
     # The LLM ledger; it moves to a table later.
     data_dir: Path
+
+
+@dataclass(frozen=True)
+class DocumentRequirements:
+    """What one linked PRD gives a check: its requirements and the text version they came from."""
+
+    document_name: str
+    # Hash of the snapshot's Markdown, a part of the exact-cache key.
+    content_hash: str
+    requirements: list[Requirement]
 
 
 class LinkedDocumentError(Exception):
@@ -117,29 +135,95 @@ def read_repository_config(
 
 
 def store_linked_document(
-    document: DocumentMapping,
+    repository_path: str,
     repository: str,
     base_sha: str,
     read_file_text: FileTextReader,
     save_source_document: SourceDocumentSaver,
 ) -> Path:
     """Read a linked PRD at the base commit, store a copy and return the copy's path."""
-    if PurePosixPath(document.prd).suffix.lower() != REPOSITORY_DOCUMENT_SUFFIX:
+    if PurePosixPath(repository_path).suffix.lower() != REPOSITORY_DOCUMENT_SUFFIX:
         raise LinkedDocumentError(
-            f"{document.prd}: only Markdown PRDs ({REPOSITORY_DOCUMENT_SUFFIX}) can be read from "
-            "the repository"
+            f"{repository_path}: only Markdown PRDs ({REPOSITORY_DOCUMENT_SUFFIX}) can be read "
+            "from the repository"
         )
-    document_text = read_file_text(repository, document.prd, base_sha)
+    document_text = read_file_text(repository, repository_path, base_sha)
     if document_text is None:
         raise LinkedDocumentError(
-            f"{document.prd}: not found in the base commit "
+            f"{repository_path}: not found in the base commit "
             f"{base_sha[:SHORT_COMMIT_SHA_CHARACTERS]}; a PRD is read from the base branch, so it "
             "must be merged there first"
         )
     # Before the paid extraction: there is nothing to extract from an empty file.
     if not document_text.strip():
-        raise LinkedDocumentError(f"{document.prd}: the file is empty")
-    return save_source_document(document_text, document.prd)
+        raise LinkedDocumentError(f"{repository_path}: the file is empty")
+    return save_source_document(document_text, repository_path)
+
+
+def load_registered_documents(
+    linked_documents: list[DocumentMapping], snapshot_store: SnapshotStore, tenant_id: str
+) -> dict[str, RegisteredDocument]:
+    """Return the stored requirements of every registered document the entries name, by name.
+
+    Raises LinkedDocumentError for a name nobody registered. It runs before any LLM call, so a
+    typo in a name costs nothing and no half-checked PR is shown (ADR-0017).
+    """
+    registered_documents = {}
+    for document in linked_documents:
+        if document.document is None:
+            continue
+        # The tenant comes from the repository, never from the config: a name in one client's
+        # config can never reach another client's document (NFR-8).
+        registered_document = snapshot_store.load_registered_document(tenant_id, document.document)
+        if registered_document is None:
+            raise LinkedDocumentError(
+                f"document {document.document!r}: no document is registered under this name; "
+                f"register it with 'prdrift ingest {{file}} --name {document.document}' "
+                "(registered documents need PRDRIFT_STORAGE=postgres on the PRDrift server)"
+            )
+        registered_documents[document.document] = registered_document
+    return registered_documents
+
+
+def ingest_repository_document(
+    *,
+    repository_path: str,
+    repository: RepositoryKey,
+    base_sha: str,
+    read_file_text: FileTextReader,
+    llm_client: LLMClient,
+    storage: WebhookStorage,
+    tenant_id: str,
+    run_id: str,
+    run_entries: list[LedgerEntry],
+) -> DocumentRequirements:
+    """Read a prd: file at the base commit and ingest it as a document of this repository."""
+    source_path = store_linked_document(
+        repository_path,
+        repository.full_name,
+        base_sha,
+        read_file_text,
+        storage.save_source_document,
+    )
+    ingest_result = ingest_document(
+        source_path,
+        llm_client,
+        storage.data_dir,
+        prompt_version=EXTRACTION_PROMPT_VERSION,
+        run_id=run_id,
+        # Named by its path inside the repository: docs/a/pricing.md and docs/b/pricing.md, or
+        # the same path in two repositories, are different documents.
+        document=DocumentKey(name=repository_path, repository=repository),
+        snapshot_store=storage.snapshot_store,
+        snapshot_readers=storage.snapshot_readers,
+        tenant_id=tenant_id,
+        run_entries=run_entries,
+    )
+    return DocumentRequirements(
+        document_name=repository_path,
+        content_hash=ingest_result.snapshot.content_hash,
+        requirements=ingest_result.requirements,
+    )
 
 
 def make_requirements_hash(requirements: list[Requirement]) -> str:
@@ -185,8 +269,7 @@ def make_check_cache_key(
 
 def check_document(
     *,
-    document_name: str,
-    source_path: Path,
+    document_requirements: DocumentRequirements,
     diff: str,
     llm_client: LLMClient,
     storage: WebhookStorage,
@@ -194,31 +277,21 @@ def check_document(
     run_id: str,
     run_entries: list[LedgerEntry],
 ) -> DocumentCheckResult:
-    """Check the diff against one stored PRD, or take the same check from the exact cache.
+    """Check the diff against one PRD's requirements, or take the same check from the exact cache.
 
     Every LLM call made here adds its ledger entry to run_entries; a cached step adds none.
     """
-    ingest_result = ingest_document(
-        source_path,
-        llm_client,
-        storage.data_dir,
-        prompt_version=EXTRACTION_PROMPT_VERSION,
-        run_id=run_id,
-        snapshot_store=storage.snapshot_store,
-        snapshot_readers=storage.snapshot_readers,
-        tenant_id=LOCAL_TENANT_ID,
-        run_entries=run_entries,
-    )
-
+    document_name = document_requirements.document_name
+    requirements = document_requirements.requirements
     # A check with no requirements would pay for the whole diff and could report nothing.
-    if not ingest_result.requirements:
+    if not requirements:
         logger.info("run %s: %s has no requirements: no check", run_id, document_name)
         empty_result = CheckResult(statuses=[], undocumented_behaviour=[])
         return DocumentCheckResult(document_name=document_name, check_result=empty_result)
 
     cache_key = make_check_cache_key(
-        content_hash=ingest_result.snapshot.content_hash,
-        requirements=ingest_result.requirements,
+        content_hash=document_requirements.content_hash,
+        requirements=requirements,
         diff=diff,
         extraction_prompt_version=EXTRACTION_PROMPT_VERSION,
         check_prompt_version=check_prompt_version,
@@ -228,7 +301,7 @@ def check_document(
     check_result = storage.load_cached_check_result(cache_key)
     if check_result is None:
         check_result = check_pr(
-            ingest_result.requirements,
+            requirements,
             diff,
             llm_client,
             prompt_version=check_prompt_version,
@@ -262,26 +335,47 @@ def build_checks_comment(
     *,
     code_change: CodeChange,
     linked_documents: list[DocumentMapping],
-    repository: str,
+    repository: RepositoryKey,
     base_sha: str,
     read_file_text: FileTextReader,
     llm_client: LLMClient,
     storage: WebhookStorage,
+    tenant_id: str,
     check_prompt_version: str,
     run_id: str,
 ) -> str:
     """Check the diff against every linked PRD and return one comment with a section per PRD."""
     # The ledger entries of this run, in memory, for the cost in the footer.
     run_entries: list[LedgerEntry] = []
+    # All registered names first: an unknown one must stop the run before any paid call.
+    registered_documents = load_registered_documents(
+        linked_documents, storage.snapshot_store, tenant_id
+    )
     document_checks = []
     for document in linked_documents:
-        source_path = store_linked_document(
-            document, repository, base_sha, read_file_text, storage.save_source_document
-        )
+        if document.document is not None:
+            registered_document = registered_documents[document.document]
+            document_requirements = DocumentRequirements(
+                document_name=document.document,
+                content_hash=registered_document.snapshot.content_hash,
+                requirements=registered_document.requirements,
+            )
+        else:
+            # DocumentMapping guarantees that prd is set when document is not.
+            document_requirements = ingest_repository_document(
+                repository_path=document.prd,
+                repository=repository,
+                base_sha=base_sha,
+                read_file_text=read_file_text,
+                llm_client=llm_client,
+                storage=storage,
+                tenant_id=tenant_id,
+                run_id=run_id,
+                run_entries=run_entries,
+            )
         document_checks.append(
             check_document(
-                document_name=document.prd,
-                source_path=source_path,
+                document_requirements=document_requirements,
                 diff=code_change.diff,
                 llm_client=llm_client,
                 storage=storage,
@@ -316,6 +410,11 @@ def build_comment_for_event(
         return None
 
     repository = event.repository.full_name
+    repository_key = RepositoryKey(
+        host=GITHUB_HOST, external_id=event.repository.id, full_name=repository
+    )
+    # One tenant for every repository until GitHub App installations are mapped to tenants.
+    tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
     try:
         code_change = None
@@ -353,11 +452,12 @@ def build_comment_for_event(
         return build_checks_comment(
             code_change=code_change,
             linked_documents=linked_documents,
-            repository=repository,
+            repository=repository_key,
             base_sha=base_sha,
             read_file_text=read_file_text,
             llm_client=llm_client,
             storage=storage,
+            tenant_id=tenant_id,
             check_prompt_version=check_prompt_version,
             run_id=run_id,
         )

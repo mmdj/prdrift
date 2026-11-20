@@ -45,7 +45,13 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from prdrift.application.snapshot_store import ExtractionKey, RequirementSet
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    ExtractionKey,
+    RegisteredDocument,
+    RepositoryKey,
+    RequirementSet,
+)
 from prdrift.domain.models import Category, Requirement, Snapshot, SourceKind
 from prdrift.domain.requirements import (
     carry_over_requirement_ids,
@@ -395,8 +401,9 @@ def parse_run_id(run_id: str | None) -> uuid.UUID | None:
 class PostgresSnapshotStore:
     """Snapshots and requirement sets in PostgreSQL (the SnapshotStore port).
 
-    Every query filters by tenant_id (AP-6). Until documents are registered by name (ADR-0017),
-    a snapshot belongs to the document named after its file, created on its first ingest.
+    Every query filters by tenant_id (AP-6). A snapshot belongs to the document its DocumentKey
+    names (ADR-0017): a registered name outside any repository, or a prd: path inside one
+    repository. The document is created on its first ingest.
     """
 
     def __init__(self, bind: Engine | Connection) -> None:
@@ -451,65 +458,158 @@ class PostgresSnapshotStore:
                 return None
             return self.load_requirement_rows(session, tenant_id, requirement_set_id)
 
+    def load_registered_document(self, tenant_id: str, name: str) -> RegisteredDocument | None:
+        """Return the last stored requirement set of the document registered under this name."""
+        # The last stored set, whatever its prompt or model, with the snapshot it was made from.
+        # Once sets are approved, a check takes the last approved set instead (F-04).
+        query = (
+            select(RequirementSetRow.id, SnapshotRow)
+            .join(
+                SnapshotRow,
+                (SnapshotRow.tenant_id == RequirementSetRow.tenant_id)
+                & (SnapshotRow.id == RequirementSetRow.snapshot_id),
+            )
+            .join(
+                SourceDocumentRow,
+                (SourceDocumentRow.tenant_id == RequirementSetRow.tenant_id)
+                & (SourceDocumentRow.id == RequirementSetRow.source_document_id),
+            )
+            .where(
+                RequirementSetRow.tenant_id == tenant_id,
+                SourceDocumentRow.name == name,
+                # Only documents registered by name: a prd: file of some repository may have the
+                # same name, and a config must not reach it this way.
+                SourceDocumentRow.repository_id.is_(None),
+            )
+            .order_by(RequirementSetRow.id.desc())
+            .limit(1)
+        )
+        with self.open_session() as session:
+            found = session.execute(query).first()
+            if found is None:
+                return None
+            requirement_set_id, snapshot_row = found
+            return RegisteredDocument(
+                snapshot=convert_snapshot_row(snapshot_row),
+                requirements=self.load_requirement_rows(session, tenant_id, requirement_set_id),
+            )
+
     def save_ingest_result(
-        self, tenant_id: str, snapshot: Snapshot, requirement_set: RequirementSet | None
-    ) -> list[Requirement] | None:
-        """Store the snapshot unless it is stored already, and the new requirement set with it.
+        self,
+        tenant_id: str,
+        document: DocumentKey,
+        snapshot: Snapshot,
+        requirement_set: RequirementSet,
+    ) -> list[Requirement]:
+        """Store the snapshot and the requirement set under the document, unless stored there.
 
         One transaction: when any insert fails, none of the rows stays. Returns the requirements
-        with the ids of the document's previous version carried over (ADR-0014), or None when
-        requirement_set is None.
+        with the ids of the document's previous version carried over (ADR-0014).
         """
         with self.open_session() as session, session.begin():
             # Locked first, for the whole transaction: every save of one document waits for the
             # one before it, so two parallel ingests can never take the same version number or
             # the same requirement number.
-            document_row = self.lock_document_row(session, tenant_id, snapshot)
-            snapshot_row = self.find_snapshot_row(session, tenant_id, document_row.id, snapshot)
+            document_row = self.lock_document_row(session, tenant_id, document, snapshot)
+            snapshot_row = self.find_latest_snapshot_row(
+                session, tenant_id, document_row.id, snapshot
+            )
             if snapshot_row is None:
                 snapshot_row = self.add_snapshot_row(session, tenant_id, document_row, snapshot)
-            if requirement_set is None:
-                return None
             return self.add_requirement_set(
                 session, tenant_id, document_row, snapshot_row, requirement_set
             )
 
-    def find_snapshot_row(
+    def find_latest_snapshot_row(
         self, session: Session, tenant_id: str, document_id: int, snapshot: Snapshot
     ) -> SnapshotRow | None:
-        """Return the document's stored row of this snapshot (same bytes, same Markdown), or None."""
+        """Return the document's latest version if it is this snapshot (same bytes and Markdown)."""
+        # Only the latest version counts. The bytes of an older version uploaded again (the PRD
+        # was reverted) are a new version, so the document's current text is always the last
+        # upload, and a PR check never reads the requirements of a text that was replaced.
         query = (
             select(SnapshotRow)
             .where(
                 SnapshotRow.tenant_id == tenant_id,
                 SnapshotRow.source_document_id == document_id,
-                SnapshotRow.source_hash == snapshot.source_hash,
-                SnapshotRow.content_hash == snapshot.content_hash,
             )
-            .order_by(SnapshotRow.id.desc())
+            .order_by(SnapshotRow.version_number.desc())
             .limit(1)
         )
-        return session.scalars(query).first()
+        latest_row = session.scalars(query).first()
+        if latest_row is None:
+            return None
+        is_same_snapshot = (
+            latest_row.source_hash == snapshot.source_hash
+            and latest_row.content_hash == snapshot.content_hash
+        )
+        if is_same_snapshot:
+            return latest_row
+        else:
+            return None
+
+    def save_repository_row(
+        self, session: Session, tenant_id: str, repository: RepositoryKey
+    ) -> int:
+        """Return the id of the tenant's row of this repository, created if new, name kept current."""
+        # ON CONFLICT DO UPDATE: the repository is known by its host id, and a renamed repository
+        # gets its new name. The WHERE keeps the update inside this tenant: the row of another
+        # tenant stays as it is, and the query below then finds nothing.
+        statement = insert(RepositoryRow).values(
+            tenant_id=tenant_id,
+            host=repository.host,
+            external_id=repository.external_id,
+            full_name=repository.full_name,
+            created_at=datetime.now(UTC),
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["host", "external_id"],
+            set_={"full_name": statement.excluded.full_name},
+            where=RepositoryRow.tenant_id == tenant_id,
+        )
+        session.execute(statement)
+        repository_query = select(RepositoryRow.id).where(
+            RepositoryRow.tenant_id == tenant_id,
+            RepositoryRow.host == repository.host,
+            RepositoryRow.external_id == repository.external_id,
+        )
+        repository_id = session.scalar(repository_query)
+        if repository_id is None:
+            # One repository belongs to one tenant (draft section 2.2). Its documents must never
+            # be stored under a second tenant.
+            raise ValueError(f"repository {repository.full_name} belongs to another tenant")
+        return repository_id
 
     def lock_document_row(
-        self, session: Session, tenant_id: str, snapshot: Snapshot
+        self, session: Session, tenant_id: str, document: DocumentKey, snapshot: Snapshot
     ) -> SourceDocumentRow:
-        """Return the document named after the snapshot's file, created if new, locked to the end."""
-        # ON CONFLICT DO NOTHING: two parallel first ingests of one file both try to create the
-        # document, and the second one must not fail. index_where names the partial unique index
-        # of the documents outside a repository.
+        """Return the row of the document, created if new, locked until the transaction ends."""
+        # Two kinds of documents, each with its own partial unique index (draft section 2.3): a
+        # registered name outside any repository, and a prd: path inside one repository.
+        if document.repository is None:
+            repository_id = None
+            same_repository = SourceDocumentRow.repository_id.is_(None)
+            conflict_columns = ["tenant_id", "name"]
+            index_condition = SourceDocumentRow.repository_id.is_(None)
+        else:
+            repository_id = self.save_repository_row(session, tenant_id, document.repository)
+            same_repository = SourceDocumentRow.repository_id == repository_id
+            conflict_columns = ["tenant_id", "repository_id", "name"]
+            index_condition = SourceDocumentRow.repository_id.is_not(None)
+
+        # ON CONFLICT DO NOTHING: two parallel first ingests of one document both try to create
+        # it, and the second one must not fail. index_where names the partial unique index.
+        # The kind is the kind of the first version; every snapshot keeps its own kind too.
         create_statement = (
             insert(SourceDocumentRow)
             .values(
                 tenant_id=tenant_id,
-                name=snapshot.source_name,
+                name=document.name,
                 kind=snapshot.source_kind,
+                repository_id=repository_id,
                 created_at=datetime.now(UTC),
             )
-            .on_conflict_do_nothing(
-                index_elements=["tenant_id", "name"],
-                index_where=SourceDocumentRow.repository_id.is_(None),
-            )
+            .on_conflict_do_nothing(index_elements=conflict_columns, index_where=index_condition)
         )
         session.execute(create_statement)
         # FOR UPDATE: a second save of the same document waits here until this transaction ends.
@@ -517,8 +617,8 @@ class PostgresSnapshotStore:
             select(SourceDocumentRow)
             .where(
                 SourceDocumentRow.tenant_id == tenant_id,
-                SourceDocumentRow.name == snapshot.source_name,
-                SourceDocumentRow.repository_id.is_(None),
+                SourceDocumentRow.name == document.name,
+                same_repository,
             )
             .with_for_update()
         )
@@ -640,12 +740,16 @@ class PostgresSnapshotStore:
     ) -> list[Requirement]:
         """Insert one requirement set with carried-over ids, raise the counter, return the set."""
         key = requirement_set.key
-        # A parallel ingest that made the same extraction saved it while this one waited for the
-        # document lock: its set and its ids stay, and this one adds nothing.
+        # The document already has this set: an ingest of the same file again, or a parallel
+        # ingest that saved it while this one waited for the document lock. Its set and its ids
+        # stay, and this one adds nothing.
         stored_set_id = self.find_requirement_set_id(session, tenant_id, snapshot_row, key)
         if stored_set_id is not None:
-            logger.info("requirement set already stored by another ingest: kept the stored one")
+            logger.info("requirement set already stored for this document: kept the stored one")
             return self.load_requirement_rows(session, tenant_id, stored_set_id)
+        # Otherwise the set is new for this document, even when the list was reused from another
+        # document of the tenant (a copy under a new name): it gets its own rows and ids, so the
+        # next version of this document has a previous set to carry the ids over from.
 
         previous_requirements = self.load_previous_requirements(session, tenant_id, document_row.id)
         next_free_number = self.find_next_free_number(session, tenant_id, document_row)

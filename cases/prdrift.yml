@@ -6,11 +6,16 @@
 # Format version of this file. Only 1 exists today.
 version: 1
 
-# Which source PRD describes which code. A PR that touches "paths" is checked against "prd".
+# Which source PRD describes which code. A PR that touches "paths" is checked against the PRD.
+# Each entry names its PRD in exactly one way: "prd" is a file in this repository, "document" is a
+# PRD registered with "prdrift ingest {file} --name {name}" (needs PRDRIFT_STORAGE=postgres).
 documents:
   - prd: cases/criteria.md   # path of the source PRD inside the repository
     paths:                   # glob patterns of the code it covers (at least one)
       - pricing.py
+  # - document: discounts    # a registered PRD instead of a file
+  #   paths:
+  #     - pricing.py
 
 # Files never sent to the model: documentation here, generated code or lock files elsewhere.
 ignored_paths:

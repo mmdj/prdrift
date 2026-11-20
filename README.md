@@ -45,7 +45,8 @@ The examples use the demo shop in [`cases/`](cases/): a small discount PRD
 and six code changes against it, the same data the cost baseline below is measured on.
 
 - **`ingest`** reads a PRD and extracts its requirements. The result is stored under `data/`, so a
-  repeat with the same file, prompt, provider and model makes no LLM call.
+  repeat with the same file, prompt, provider and model makes no LLM call. With
+  `--name` it registers the PRD under that name for the webhook (see "Register a document").
 - **`check`** checks a code change against the PRD's requirements: a saved diff (`--diff`) or a
   local repository (`--repo` with `--base` and `--head`). It runs `ingest` itself, so you can start
   with it.
@@ -213,6 +214,32 @@ Without that variable, or with the container stopped, the database tests are ski
 reason, so `uv run pytest` works without Docker. CI runs them on a PostgreSQL service container
 and sets `PRDRIFT_TEST_DATABASE_REQUIRED=1`, which turns that skip into a failure.
 
+## Register a document
+
+Most teams keep their PRD in Word or Google Docs, not in the repository. Register it with PRDrift
+once, and `.prdrift.yml` only names it ([ADR-0017](docs/adr/0017-registered-source-documents.md)).
+Registered documents live in the database, so this needs `PRDRIFT_STORAGE=postgres` (see "Run the
+database"):
+
+```bash
+uv run --env-file .env prdrift ingest cases/prd_discount.docx --name discounts
+```
+
+- The name is unique inside your tenant (one customer of PRDrift). Ingesting another file under the
+  same name stores a new version of that document; the same file again changes nothing and makes no
+  LLM call. An older version uploaded again (a reverted PRD) is a new version too, so the last
+  upload is always the current text. A new version keeps the requirement ids of the one before
+  (see "How requirement IDs work").
+- Without `--name` the document is stored under its file name, without the folder:
+  `prdrift ingest cases/prd_discount.docx` and `prdrift ingest ../cases/prd_discount.docx` are both
+  the document `prd_discount.docx`. Two different files with one file name are then one document,
+  so give each its own `--name`.
+- A copy of a registered file under a new name becomes a document of its own. Its requirements are
+  copied from the stored ones, with no new LLM call.
+- A PR check of a `document:` entry loads the document's last stored requirements by name and reads
+  no file from the repository. An unknown name gives a PR comment that names the entry, and no check
+  runs. Once approval exists, a check will use the last approved requirements (F-04).
+
 ## Repository config
 
 A repository keeps its settings in `.prdrift.yml`: which PRD covers which code, ignored paths,
@@ -224,6 +251,20 @@ used yet.
 ```bash
 uv run prdrift config --file cases/prdrift.yml
 ```
+
+A `documents` entry names its PRD in exactly one of two ways, plus the `paths` of the code it
+covers. Both fields, or neither, is an error:
+
+```yaml
+documents:
+  - document: discounts      # a PRD registered with "prdrift ingest {file} --name discounts"
+    paths: [src/pricing/**]
+  - prd: docs/checkout.md    # a Markdown PRD in this repository, read at the base commit
+    paths: [src/checkout/**]
+```
+
+A `prd:` file is stored as a document of this repository under its path, so `docs/a/pricing.md` and
+`docs/b/pricing.md`, or the same path in two repositories, stay two documents.
 
 The webhook reads the file from the base commit, so a pull request cannot change its own settings.
 Anyone who can open a pull request in the checked repository can change the file, so it is read as

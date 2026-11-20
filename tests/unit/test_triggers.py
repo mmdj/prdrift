@@ -14,7 +14,7 @@ def make_pull_request_event(action: str = "opened", draft: bool = False) -> Pull
     return PullRequestEvent.model_validate(
         {
             "action": action,
-            "repository": {"full_name": "octo-sandbox/shop"},
+            "repository": {"id": 1296269, "full_name": "octo-sandbox/shop"},
             "pull_request": {
                 "number": 7,
                 "draft": draft,
@@ -38,7 +38,7 @@ def make_comment_event(
     return IssueCommentEvent.model_validate(
         {
             "action": action,
-            "repository": {"full_name": "octo-sandbox/shop"},
+            "repository": {"id": 1296269, "full_name": "octo-sandbox/shop"},
             "issue": issue,
             "comment": {"body": body, "author_association": author_association},
         }

@@ -228,6 +228,46 @@ def test_prd_path_outside_the_repository_fails(tmp_path):
     assert "documents.0.prd: Value error, must not contain '..'" in message
 
 
+def test_registered_document_name_is_accepted(tmp_path):
+    repository_config = config.load_repository_config(
+        write_config(tmp_path, "documents:\n  - document: pricing\n    paths: [src/**]\n")
+    )
+
+    [document] = repository_config.documents
+    assert document.document == "pricing"
+    assert document.prd is None
+
+
+def test_document_with_both_a_name_and_a_file_fails(tmp_path):
+    message = load_error_message(
+        tmp_path, "documents:\n  - document: pricing\n    prd: docs/prd.md\n    paths: [src/**]\n"
+    )
+
+    assert "documents.0: Value error, set only one of 'document'" in message
+
+
+def test_document_with_neither_a_name_nor_a_file_fails(tmp_path):
+    message = load_error_message(tmp_path, "documents:\n  - paths: [src/**]\n")
+
+    assert "documents.0: Value error, needs 'document' (a registered name) or 'prd'" in message
+
+
+@pytest.mark.parametrize(
+    ("bad_name", "expected_problem"),
+    [
+        ("''", "must not be empty"),
+        ("' pricing'", "must not start or end with a space"),
+        ("x" * 201, "must be at most 200 characters long"),
+    ],
+)
+def test_bad_document_name_fails(tmp_path, bad_name, expected_problem):
+    message = load_error_message(
+        tmp_path, f"documents:\n  - document: {bad_name}\n    paths: [src/**]\n"
+    )
+
+    assert f"documents.0.document: Value error, {expected_problem}" in message
+
+
 def test_document_without_paths_fails(tmp_path):
     message = load_error_message(tmp_path, "documents:\n  - prd: docs/prd.md\n    paths: []\n")
 

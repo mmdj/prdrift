@@ -162,6 +162,8 @@ MAX_GLOB_WILDCARDS = 3
 MAX_GLOB_RECURSIVE_SEGMENTS = 2
 # Every changed file is compared with every pattern. A real config has a handful of patterns.
 MAX_REPOSITORY_PATTERNS = 100
+# A registered document name is a short label like "pricing"; a long one is a mistake.
+MAX_DOCUMENT_NAME_CHARACTERS = 200
 
 
 class RepositoryConfigError(ValueError):
@@ -204,21 +206,55 @@ def check_repository_glob(pattern: str) -> str:
     return pattern
 
 
+def check_document_name(name: str) -> str:
+    """Return the registered document name unchanged if it is usable; raise ValueError otherwise."""
+    if not name.strip():
+        raise ValueError("must not be empty")
+    # Refused, not trimmed: " pricing" would silently name another document than "pricing".
+    if name != name.strip():
+        raise ValueError(f"must not start or end with a space, got {name!r}")
+    if len(name) > MAX_DOCUMENT_NAME_CHARACTERS:
+        raise ValueError(f"must be at most {MAX_DOCUMENT_NAME_CHARACTERS} characters long")
+    return name
+
+
 # A file path inside the repository, e.g. "docs/prd.md".
 RepositoryPath = Annotated[str, AfterValidator(check_repository_path)]
+# The name a document was registered under with "prdrift ingest {file} --name {name}".
+DocumentName = Annotated[str, AfterValidator(check_document_name)]
 # A glob pattern inside the repository, e.g. "src/**/*.py".
 RepositoryGlob = Annotated[str, AfterValidator(check_repository_glob)]
 
 
 class DocumentMapping(BaseModel):
-    """One source PRD and the code it describes."""
+    """One source PRD and the code it describes.
+
+    The PRD is named in one of two ways (ADR-0017): document is the name it was registered under
+    in PRDrift, prd is a file in this repository. Exactly one of the two is set.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
+    # Name of a document registered with "prdrift ingest {file} --name {name}".
+    document: DocumentName | None = None
     # Path of the source PRD inside the repository.
-    prd: RepositoryPath
+    prd: RepositoryPath | None = None
     # Glob patterns of the code this PRD covers; a PR that touches them is checked against it.
     paths: list[RepositoryGlob] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_one_source(self) -> Self:
+        """Raise ValueError unless exactly one of document and prd is set."""
+        if self.document is not None and self.prd is not None:
+            raise ValueError(
+                "set only one of 'document' (a registered name) and 'prd' (a file in the "
+                "repository), not both"
+            )
+        if self.document is None and self.prd is None:
+            raise ValueError(
+                "needs 'document' (a registered name) or 'prd' (a file in the repository)"
+            )
+        return self
 
 
 class Triggers(BaseModel):

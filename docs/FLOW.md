@@ -8,7 +8,7 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-20 (later): Groq sends a smaller answer limit (6,000 tokens): its free tier counts the reserved answer against 8,000 tokens a minute and refused the 16,000 with 413; Groq's error body is shortened to one line; the cost baseline records a 413 for its case and goes on. Earlier on 2026-11-20: a fifth LLM provider, `cloudflare` (Cloudflare Workers AI through the
+**State:** 2026-11-20 (latest): source documents are registered by name (F-48, ADR-0017). `prdrift ingest {file} --name {name}` stores the file as the next version of the document with that name in the tenant (Postgres only; without `--name` the name is the file name). A `documents` entry of `.prdrift.yml` has exactly one of `document:` (a registered name) and `prd:` (a repository file). The webhook loads every `document:` entry's last stored set by name before any LLM call (`SnapshotStore.load_registered_document()`, scoped by tenant; an unknown name gives a problem comment and no check) and reads no file for it; a `prd:` file becomes a document of its repository under its path (`DocumentKey` with a `RepositoryKey`, a `repositories` row by GitHub `repository.id`, the second partial unique index). `save_ingest_result()` takes the document and runs on every ingest, also when the snapshot and the requirements were reused from another document: a copy under a new name gets its own snapshot row and requirement set without an LLM call, so its next version carries the ids over. Only the document's latest version is reused: the bytes of an older version again (a reverted PRD) are a new version (`find_latest_snapshot_row()`). Later on 2026-11-20: Groq sends a smaller answer limit (6,000 tokens): its free tier counts the reserved answer against 8,000 tokens a minute and refused the 16,000 with 413; Groq's error body is shortened to one line; the cost baseline records a 413 for its case and goes on. Earlier on 2026-11-20: a fifth LLM provider, `cloudflare` (Cloudflare Workers AI through the
 OpenAI-compatible adapter; token and account id from PRDrift's own `PRDRIFT_CLOUDFLARE_*`
 variables in `.env`, the account id only in the URL, never in a message; free on the Workers Free
 plan), now the default provider instead of `ollama` (Ollama Cloud is paid per token: its cloud models now have prices in `domain/cost.py`, only local Ollama models count as free), and server errors shortened to the
@@ -21,8 +21,8 @@ stored ids. The check cache key contains the requirement list. Files still numbe
 extraction from `REQ-001`. Earlier on 2026-11-19: snapshots and requirement sets go through the `SnapshotStore` port
 (`application/snapshot_store.py`): `PRDRIFT_STORAGE=files` (default) keeps them in `data/` through
 `LocalFileStore`, `PRDRIFT_STORAGE=postgres` in the six tables through `PostgresSnapshotStore`
-(snapshot, set and requirements in one transaction; the document is named after the file until
-documents are registered by name). The entry points build the store and pass the snapshot
+(snapshot, set and requirements in one transaction; the document was named after the file, see
+the latest entry). The entry points build the store and pass the snapshot
 readers in, so `application/` imports nothing from `adapters/` (`test_architecture_rules.py`).
 The API builds the store at startup (`lifespan`), so `postgres` without a database URL stops the
 server; the CLI turns a database that is down or has no tables into one line and exit code 1.
@@ -91,7 +91,8 @@ flowchart TD
     e_user(["uv run prdrift ingest, check, ledger or config"])
     e_user --> e_parse["entrypoints/cli.py main()<br/>argparse + check_arguments()"]
     e_parse -->|"wrong command line, missing file,<br/>--repo without --base / --head"| e_usage(["exit 2, usage on stderr"])
-    e_parse -->|"ingest {prd}"| e_ingest["run_ingest(): Flow A"]
+    e_parse -->|"--name blank, padded or over 200 characters,<br/>or --name with PRDRIFT_STORAGE=files"| e_usage
+    e_parse -->|"ingest {prd} [--name {name}]"| e_ingest["run_ingest(): choose_document_name():<br/>--name, or else the file name; Flow A"]
     e_parse -->|"check {prd} --diff FILE, or --repo --base --head"| e_check["run_check(): diff first (Flow C or file),<br/>then Flow A (cached), then Flow B with a new run_id"]
     e_parse -->|"ledger"| e_ledger["run_ledger(): read_ledger()<br/>grouped by provider + model;<br/>empty ledger: 'ledger is empty'"]
     e_check --> e_sum["accounting.py sum_ledger_entries(run_entries)<br/>the check's entries in memory, also when the<br/>ledger write failed; first line says requirements new or reused"]
@@ -166,15 +167,15 @@ Document → snapshot → requirements, each step done once per version (0 LLM c
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    a_user(["prdrift ingest {file}, or run_check() before every check"])
+    a_user(["prdrift ingest {file} [--name], run_check() before every check,<br/>or a prd: entry of the webhook"])
     a_user --> a_store["entrypoints: adapters/storage/factory.py make_snapshot_store()<br/>PRDRIFT_STORAGE=files: LocalFileStore, postgres: PostgresSnapshotStore;<br/>adapters/documents/snapshot_readers.py SNAPSHOT_READERS"]
-    a_store --> a_ingest["application/ingest_document.py<br/>ingest_document(snapshot_store, snapshot_readers, tenant_id)"]
+    a_store --> a_ingest["application/ingest_document.py<br/>ingest_document(document, snapshot_store, snapshot_readers, tenant_id)<br/>DocumentKey: a name, or a repository path with its RepositoryKey"]
 
     a_ingest -->|"bad suffix"| a_err(["ValueError: allowed .docx, .md"])
     a_ingest -->|"sha256 of file bytes"| a_hash["domain/snapshot.py<br/>compute_sha256()"]
     a_hash --> a_findsnap["Stored snapshot?<br/>SnapshotStore<br/>find_snapshot_by_source_hash()"]
 
-    a_findsnap -->|"yes: reuse"| a_req
+    a_findsnap -->|"yes, from any document of the tenant:<br/>reuse, with this file's name"| a_req
     a_findsnap -->|"no: .docx"| a_docx["adapters/documents/docx_reader.py<br/>read_docx_snapshot()"]
     a_findsnap -->|"no: .md"| a_md["adapters/documents/markdown_reader.py<br/>read_markdown_snapshot()"]
     a_docx --> a_req
@@ -192,9 +193,9 @@ flowchart TD
     a_post["Anchors and grounding, every run"]
     a_post --> a_anchor["domain/snapshot.py<br/>find_anchor_for_quote()"]
     a_post --> a_ground["domain/grounding.py<br/>find_ungrounded_ids()<br/>same normalise_quote() as the key"]
-    a_post -->|"new snapshot or new extraction"| a_save["SnapshotStore save_ingest_result():<br/>the snapshot unless stored + the new RequirementSet (with its run id);<br/>returns the stored requirements, then find_ungrounded_ids() on them"]
-    a_save -->|"files"| a_data(["data/snapshots/{content_hash}/snapshot.json, snapshot.md,<br/>requirements/{prompt}__{provider}__{model}.json"])
-    a_save -->|"postgres, one transaction"| a_tables(["source_documents (by file name, FOR UPDATE), snapshots (next version),<br/>requirement_sets, requirements: ids carried over from the last stored set<br/>(domain/requirements.py carry_over_requirement_ids()), counter raised"])
+    a_post -->|"every run"| a_save["SnapshotStore save_ingest_result(document):<br/>the snapshot and the RequirementSet (run id only for a new extraction),<br/>each unless the document has it; returns the stored requirements,<br/>then find_ungrounded_ids() on them"]
+    a_save -->|"files: no documents, the name is not stored"| a_data(["data/snapshots/{content_hash}/snapshot.json, snapshot.md,<br/>requirements/{prompt}__{provider}__{model}.json"])
+    a_save -->|"postgres, one transaction"| a_tables(["repositories (by host + external_id, own tenant only),<br/>source_documents (name, or repository + path; FOR UPDATE), snapshots (next version),<br/>requirement_sets, requirements: ids carried over from the document's last stored set<br/>(domain/requirements.py carry_over_requirement_ids()), counter raised"])
     a_post --> a_out(["IngestResult: one line per requirement + reuse summary"])
 ```
 
@@ -269,12 +270,16 @@ flowchart TD
     d_change --> d_link["find_linked_documents(): changed files against .prdrift.yml"]
     d_link -->|"none"| d_stop
     d_link -->|"diff over 200 000 characters (check_pr.py MAX_DIFF_CHARACTERS)"| d_problem
-    d_link -->|"each linked PRD"| d_source["store_linked_document(): read at the base sha,<br/>WebhookStorage.save_source_document: data/sources/{sha256}/{file name}"]
+    d_link --> d_registered["load_registered_documents(): every document: entry,<br/>SnapshotStore.load_registered_document(tenant, name),<br/>before any LLM call; no file read"]
+    d_registered -->|"unknown name (LinkedDocumentError)"| d_problem
+    d_registered -->|"each prd: entry"| d_source["ingest_repository_document(): store_linked_document()<br/>reads it at the base sha, WebhookStorage.save_source_document:<br/>data/sources/{sha256}/{file name}"]
     d_source -->|"not .md, not in the base commit, or empty"| d_problem
     d_source -->|"over 1 MB, not UTF-8 or not a file (CodeHostError)"| d_error
-    d_source --> d_ingest["ingest_document() with this run_id and the WebhookStorage<br/>snapshot store (entrypoints/api/dependencies.py get_webhook_storage()): Flow A"]
-    d_ingest -->|"no requirements: no check_pr call"| d_render
-    d_ingest --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>requirement list (ids, texts, quotes), sha256 of the diff,<br/>extraction and check_pr prompt versions, provider, model"]
+    d_source --> d_ingest["ingest_document() with this run_id, DocumentKey(path, RepositoryKey from<br/>the payload's repository.id) and the WebhookStorage snapshot store<br/>(entrypoints/api/dependencies.py get_webhook_storage()): Flow A"]
+    d_registered -->|"each document: entry: its last stored set"| d_requirements
+    d_ingest --> d_requirements["DocumentRequirements: name, content hash, requirements"]
+    d_requirements -->|"no requirements: no check_pr call"| d_render
+    d_requirements --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>requirement list (ids, texts, quotes), sha256 of the diff,<br/>extraction and check_pr prompt versions, provider, model"]
     d_key --> d_cache["WebhookStorage.load_cached_check_result (LocalFileStore):<br/>data/check_cache/{key}.json; a damaged file is logged and ignored"]
     d_cache -->|"hit: 0 LLM calls"| d_render
     d_cache -->|"miss"| d_check["check_pr() with this run_id: Flow B, then save to the cache"]
@@ -483,18 +488,18 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), database URL (`DATABASE_URL`, `read_database_url()`: missing or `{password}` placeholder → error), run mode (`PRDRIFT_ENV`), storage (`PRDRIFT_STORAGE`: `files` or `postgres`, anything else stops the program at import), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`, `Triggers`), `parse_repository_config()` (text from any source), `load_repository_config()` (from disk), `check_repository_path()` (also used by `GitHubClient.get_file_text()`), `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
+| `src/prdrift/config.py` | LLM provider (`PRDRIFT_LLM_PROVIDER`, checked by the factory), LLM timeout (`PRDRIFT_LLM_TIMEOUT_SECONDS`, `read_llm_timeout_seconds()`, connect limit `LLM_CONNECT_TIMEOUT_SECONDS`), GitHub secrets (`GITHUB_WEBHOOK_SECRET`, `GITHUB_TOKEN`; empty = not set), database URL (`DATABASE_URL`, `read_database_url()`: missing or `{password}` placeholder → error), run mode (`PRDRIFT_ENV`), storage (`PRDRIFT_STORAGE`: `files` or `postgres`, anything else stops the program at import), `DATA_DIR`, `configure_logging()`; `.prdrift.yml`: `RepositoryConfig` (+ `DocumentMapping`: exactly one of `document` and `prd`, `Triggers`), `check_document_name()` (also used by `prdrift ingest --name`), `parse_repository_config()` (text from any source), `load_repository_config()` (from disk), `check_repository_path()` (also used by `GitHubClient.get_file_text()`), `refuse_aliases_and_deep_nesting()`, `refuse_duplicate_keys()`, `RepositoryConfigError` |
 | `src/prdrift/application/llm_client.py` | `LLMClient` protocol (abstract `ask_for_json`), `LLMAnswer` (with served model and cache tokens), `LLMResponseError` (keeps the unusable answer), `LLMProviderError` (with `retry_after_seconds`), `LLMTimeoutError` (its temporary subclass for a slow provider), `parse_retry_after()` |
 | `src/prdrift/application/diff_source.py` | `DiffSource` protocol (abstract `get_pull_request_change`); code host errors `CodeHostError` → `CodeHostSetupError`, `CodeHostTemporaryError` (`retry_at`), `DiffTooLargeError` |
 | `src/prdrift/application/publisher.py` | `Publisher` protocol (abstract `publish_pull_request_comment`, returns the comment URL) |
-| `src/prdrift/application/webhook_events.py` | Pydantic models of the GitHub payload fields PRDrift reads; a module of its own so that `triggers.py` and `ingest_webhook.py` do not import each other |
-| `src/prdrift/application/ingest_webhook.py` | `verify_github_signature()`, `process_pull_request_event()` (Flow D), `make_check_cache_key()`, `WebhookStorage` (snapshot store, snapshot readers, and plain functions for the PRD copies and the check cache) |
-| `src/prdrift/application/snapshot_store.py` | `SnapshotStore` protocol (`find_snapshot_by_source_hash`, `load_requirements`, `save_ingest_result`; every method takes `tenant_id`), `ExtractionKey`, `RequirementSet` |
+| `src/prdrift/application/webhook_events.py` | Pydantic models of the GitHub payload fields PRDrift reads (`repository.id` keys the repository row); a module of its own so that `triggers.py` and `ingest_webhook.py` do not import each other |
+| `src/prdrift/application/ingest_webhook.py` | `verify_github_signature()`, `process_pull_request_event()` (Flow D), `make_check_cache_key()`, `load_registered_documents()` (every `document:` entry before any LLM call), `ingest_repository_document()` (a `prd:` file as a document of its repository), `DocumentRequirements`, `WebhookStorage` (snapshot store, snapshot readers, and plain functions for the PRD copies and the check cache) |
+| `src/prdrift/application/snapshot_store.py` | `SnapshotStore` protocol (`find_snapshot_by_source_hash` and `load_requirements` search the whole tenant, `save_ingest_result` stores under one `DocumentKey`, `load_registered_document` by name; every method takes `tenant_id`), `ExtractionKey`, `RequirementSet`, `RepositoryKey`, `DocumentKey`, `RegisteredDocument` |
 | `src/prdrift/adapters/storage/factory.py` | `make_snapshot_store()`: `LocalFileStore` or `PostgresSnapshotStore` (engine from `read_database_url()`, 5 s connect timeout) |
 | `src/prdrift/adapters/documents/snapshot_readers.py` | `SNAPSHOT_READERS`: `.docx` and `.md` reader, passed into `ingest_document()` by the entry points |
-| `src/prdrift/adapters/storage/postgres.py` | `Base` (naming convention, `str` → `text`, `datetime` → `timestamptz`), the table classes `TenantRow`, `RepositoryRow`, `SourceDocumentRow`, `SnapshotRow`, `RequirementSetRow`, `RequirementRow`, and `PostgresSnapshotStore` (document by file name with `ON CONFLICT DO NOTHING` + `FOR UPDATE`, the snapshot looked up again under that lock, next `version_number`, the stored set returned when the same extraction is saved again, ids carried over from the document's last stored set, next free number = max(counter, highest used + 1), counter raised; one transaction per save). Used by the store factory, `alembic/env.py` and the tests (`tests/integration/test_postgres_snapshot_store.py`) |
+| `src/prdrift/adapters/storage/postgres.py` | `Base` (naming convention, `str` → `text`, `datetime` → `timestamptz`), the table classes `TenantRow`, `RepositoryRow`, `SourceDocumentRow`, `SnapshotRow`, `RequirementSetRow`, `RequirementRow`, and `PostgresSnapshotStore` (repository row by host + `external_id` with `ON CONFLICT DO UPDATE` inside its own tenant; document by registered name or by repository + path with `ON CONFLICT DO NOTHING` + `FOR UPDATE`, one partial unique index each; the document's latest version looked up again under that lock and reused only when it is the same file (older bytes again are a new version), next `version_number`, the stored set returned when the same extraction is saved again, ids carried over from the document's last stored set, next free number = max(counter, highest used + 1), counter raised; one transaction per save; `load_registered_document()`: the last stored set of a document outside any repository, with its snapshot). Used by the store factory, `alembic/env.py` and the tests (`tests/integration/test_postgres_snapshot_store.py`) |
 | `alembic/env.py`, `alembic/versions/0001_*.py` | Migrations: the URL from `config.read_database_url()`, `target_metadata = Base.metadata`; revision `0001` = the six tables + seed tenant `local`, `downgrade()` drops them. `tests/unit/test_postgres_tables.py` compares its offline SQL with the models; on a real database (`tests/integration/conftest.py`: one upgrade per run, a rolled-back transaction per test; in CI a service container) `test_postgres_migrations.py` checks upgrade, schema and downgrade, `test_postgres_constraints.py` every key and check of the six tables |
-| `src/prdrift/adapters/storage/local_files.py` | snapshots, requirements, `save_source_document()`, `remember_delivery()`, exact cache; `LocalFileStore` wraps them as the file `SnapshotStore` (plus bound methods for the PRD copies and the cache) and refuses any tenant but `local`; every write is atomic, with a temporary file of its own and no newline translation |
+| `src/prdrift/adapters/storage/local_files.py` | snapshots, requirements, `save_source_document()`, `remember_delivery()`, exact cache; `LocalFileStore` wraps them as the file `SnapshotStore` (plus bound methods for the PRD copies and the cache) and refuses any tenant but `local`; it keeps no documents, so `load_registered_document()` finds none and logs that Postgres is needed; every write is atomic, with a temporary file of its own and no newline translation |
 | `src/prdrift/application/link_pull_request.py` | `find_linked_documents()`: the PRDs a PR belongs to, by changed files and `.prdrift.yml` globs |
 | `src/prdrift/application/triggers.py` | `Trigger` (`Enum`), `decide_trigger()`: whether an event starts a check; every skip logged at INFO |
 | `src/prdrift/domain/pull_request_comment.py` | `PULL_REQUEST_COMMENT_MARKER`, `render_pull_request_comment()` and its escaping helpers |
