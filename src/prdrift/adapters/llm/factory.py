@@ -20,6 +20,11 @@ DEFAULT_MODELS = {
     "ollama": "gemma4:cloud",  # won the early model comparison
     "ollama-openai": "gemma4:cloud",  # the same model through the OpenAI-compatible API
     "groq": "openai/gpt-oss-20b",  # supports json_schema on Groq
+    # Cloudflare Workers AI, cost baseline 2026-11-20 (check_pr/v2, 24 checks): gpt-oss-120b 19/24,
+    # median 9.8 s; "@cf/meta/llama-3.3-70b-instruct-fp8-fast" 13/24 (faster, 6.6 s, but it missed
+    # contradictions and reported behaviour that was not in the code). Both found 7 of 7
+    # requirements in extraction. "@cf/google/gemma-4-26b-a4b-it" gave no answer with a schema.
+    "cloudflare": "@cf/openai/gpt-oss-120b",
     # Other priced models (domain/cost.py): "claude-sonnet-5-5", "claude-haiku-4-5".
     "anthropic": "claude-opus-5-5",
 }
@@ -28,8 +33,20 @@ OLLAMA_OPENAI_BASE_URL = "http://localhost:11434/v1"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_API_KEY_VARIABLE = "GROQ_API_KEY"
 ANTHROPIC_API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
-# Providers that need an API key; the others run without one.
-API_KEY_VARIABLES = {"groq": GROQ_API_KEY_VARIABLE, "anthropic": ANTHROPIC_API_KEY_VARIABLE}
+# Workers AI needs the account id in the URL and an API token with the "Workers AI" permission.
+CLOUDFLARE_BASE_URL_TEMPLATE = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+# PRDrift's own names, set in .env, not the common CLOUDFLARE_API_TOKEN: a variable that also lives
+# in the Windows user environment (other tools on this machine use it) wins over .env under
+# "uv run --env-file", so PRDrift would quietly run with another tool's token.
+CLOUDFLARE_API_TOKEN_VARIABLE = "PRDRIFT_CLOUDFLARE_API_TOKEN"
+CLOUDFLARE_ACCOUNT_ID_VARIABLE = "PRDRIFT_CLOUDFLARE_ACCOUNT_ID"
+# Providers that need settings from the environment; the others run without any. A tuple, because
+# Cloudflare needs two.
+API_KEY_VARIABLES: dict[str, tuple[str, ...]] = {
+    "groq": (GROQ_API_KEY_VARIABLE,),
+    "anthropic": (ANTHROPIC_API_KEY_VARIABLE,),
+    "cloudflare": (CLOUDFLARE_API_TOKEN_VARIABLE, CLOUDFLARE_ACCOUNT_ID_VARIABLE),
+}
 
 
 def read_api_key(variable_name: str) -> str:
@@ -50,7 +67,7 @@ def list_ready_providers() -> list[str]:
     return [
         provider
         for provider in DEFAULT_MODELS
-        if provider not in API_KEY_VARIABLES or os.environ.get(API_KEY_VARIABLES[provider])
+        if all(os.environ.get(variable) for variable in API_KEY_VARIABLES.get(provider, ()))
     ]
 
 
@@ -86,6 +103,16 @@ def make_llm_client(provider: str, model: str | None = None) -> LLMClient:
         api_key = read_api_key(GROQ_API_KEY_VARIABLE)
         return OpenAICompatibleClient(
             provider, chosen_model, GROQ_BASE_URL, api_key, timeout_seconds=timeout_seconds
+        )
+    if provider == "cloudflare":
+        api_token = read_api_key(CLOUDFLARE_API_TOKEN_VARIABLE)
+        account_id = read_api_key(CLOUDFLARE_ACCOUNT_ID_VARIABLE)
+        # The URL holds the account id: it goes only to the SDK, never into a log line or an error
+        # (the adapter's messages name the provider and the model, not the URL).
+        base_url = CLOUDFLARE_BASE_URL_TEMPLATE.format(account_id=account_id)
+        # Workers AI accepts "max_completion_tokens" (checked 2026-11-20), the adapter's default.
+        return OpenAICompatibleClient(
+            provider, chosen_model, base_url, api_token, timeout_seconds=timeout_seconds
         )
     # provider == "anthropic"
     api_key = read_api_key(ANTHROPIC_API_KEY_VARIABLE)

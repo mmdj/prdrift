@@ -8,7 +8,12 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-19 (latest): the OpenAI-compatible adapter sends an explicit answer limit (16,000 tokens): Groq's default of 2048 cut the answers of the reasoning model gpt-oss-20b. 2026-11-19 (later): on Postgres a new version of a document keeps the requirement
+**State:** 2026-11-20: a fifth LLM provider, `cloudflare` (Cloudflare Workers AI through the
+OpenAI-compatible adapter; token and account id from PRDrift's own `PRDRIFT_CLOUDFLARE_*`
+variables in `.env`, the account id only in the URL, never in a message; free on the Workers Free
+plan), now the default provider instead of `ollama` (Ollama Cloud is paid per token: its cloud models now have prices in `domain/cost.py`, only local Ollama models count as free), and server errors shortened to the
+server's own text (`read_error_message()`). Tests hide the developer's provider keys and pin the
+default provider (`tests/conftest.py`). 2026-11-19 (latest): the OpenAI-compatible adapter sends an explicit answer limit (16,000 tokens): Groq's default of 2048 cut the answers of the reasoning model gpt-oss-20b. 2026-11-19 (later): on Postgres a new version of a document keeps the requirement
 ids of its previous version by `quote_key` and gives new requirements the next free number,
 never a used one (`carry_over_requirement_ids()`, ADR-0014 point 4); `save_ingest_result()`
 returns the stored requirements, and `ingest_document()` uses them, so the PR comment shows the
@@ -68,8 +73,8 @@ Our code assigns requirement IDs and every requirement has a `quote_key` (ADR-00
 ledger | config`) is the command-line entry point; `check` reads stored requirements (Flow A) and a diff from a file
 or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
 (Flow B). Every LLM call goes through the accounting wrapper, which appends one line to
-`data/ledger.jsonl` (see "Accounting"); four providers (`ollama`, `ollama-openai`, `groq`,
-`anthropic`), chosen by `--provider` or `PRDRIFT_LLM_PROVIDER` (see "LLM clients"); every request
+`data/ledger.jsonl` (see "Accounting"); five providers (`ollama`, `ollama-openai`, `groq`,
+`cloudflare`, `anthropic`), chosen by `--provider` or `PRDRIFT_LLM_PROVIDER` (see "LLM clients"); every request
 waits at most `PRDRIFT_LLM_TIMEOUT_SECONDS` (default 300 s; opening the connection at most 10 s), then fails with `LLMTimeoutError`
 (exit 1 with a "try again later" hint; the baseline records it and goes on). Debug mains left:
 `docx_reader.py` and `local_git.py`.
@@ -422,22 +427,22 @@ shape only (`typing.Protocol`).
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    l_env(["PRDRIFT_LLM_PROVIDER, default ollama<br/>config.py reads it, the factory checks it"])
+    l_env(["PRDRIFT_LLM_PROVIDER, default cloudflare<br/>config.py reads it, the factory checks it"])
     l_env --> l_factory["adapters/llm/factory.py<br/>make_llm_client(provider, model)<br/>DEFAULT_MODELS = the provider list"]
     l_timeout_env(["PRDRIFT_LLM_TIMEOUT_SECONDS, default 300<br/>config.read_llm_timeout_seconds() checks it;<br/>connect limit LLM_CONNECT_TIMEOUT_SECONDS = 10"])
     l_timeout_env -->|"one timeout for every client"| l_factory
-    l_factory -.->|"list_ready_providers(): no key needed or key set"| l_ready(["cli.py timeout hint"])
+    l_factory -.->|"list_ready_providers(): every variable in API_KEY_VARIABLES set"| l_ready(["cli.py timeout hint"])
     l_factory -->|"unknown provider, no API key, bad timeout"| l_err(["ValueError before any call"])
     l_factory -->|"ollama"| l_native["adapters/llm/ollama_client.py<br/>OllamaClient: format=schema, num_ctx"]
-    l_factory -->|"ollama-openai, groq"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format,<br/>answer limit MAX_ANSWER_TOKENS = 16000 (max_completion_tokens; max_tokens for ollama-openai)"]
+    l_factory -->|"ollama-openai, groq, cloudflare"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format,<br/>answer limit MAX_ANSWER_TOKENS = 16000 (max_completion_tokens; max_tokens for ollama-openai)"]
     l_factory -->|"anthropic, ANTHROPIC_API_KEY"| l_claude["adapters/llm/anthropic_client.py<br/>AnthropicClient: output_config json_schema,<br/>schema via anthropic.transform_schema()"]
     l_native --> l_ollama(["Ollama: localhost:11434"])
-    l_compat --> l_ollama2(["Ollama /v1 or api.groq.com"])
+    l_compat --> l_ollama2(["Ollama /v1, api.groq.com or<br/>api.cloudflare.com/.../accounts/{account_id}/ai/v1"])
     l_claude --> l_anthropic(["api.anthropic.com"])
     l_native --> l_fence["adapters/llm/json_text.py<br/>strip_code_fence()"]
     l_compat --> l_fence
     l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError with the answer:<br/>cut off, trimmed prompt or refusal"])
-    l_compat -->|"finish reason length;<br/>Groq 400 json_validate_failed"| l_cut
+    l_compat -->|"finish reason length;<br/>Groq 400 json_validate_failed;<br/>Cloudflare JSON Mode couldn't be met"| l_cut
     l_claude -->|"max_tokens, context window, refusal"| l_cut
     l_native -->|"SDK error, server down"| l_provider(["LLMProviderError: status_code,<br/>is_temporary for 429 and 5xx,<br/>retry_after_seconds from the header"])
     l_compat -->|"SDK error after its 1 retry"| l_provider
@@ -495,7 +500,7 @@ flowchart LR
 | `src/prdrift/domain/pull_request_comment.py` | `PULL_REQUEST_COMMENT_MARKER`, `render_pull_request_comment()` and its escaping helpers |
 | `tests/unit/test_github_client.py` | `GitHubClient` through `httpx.MockTransport` with GitHub-shaped JSON from `tests/fixtures/github/`: diff + files, `per_page=100` and pagination stops (short page, empty page, 3000), 406, 401/404 without the token, rate limit (reset time, retry-after first, bare 429, message), 403 permissions, 5xx, timeout, network error, create / update (URL) / another user's marker; `get_file_text()`: path and ref, byte order mark, 404 → None, 1 MB limit, not UTF-8 |
 | `src/prdrift/application/accounting.py` | `ask_with_accounting()`, `LedgerEntry`, `new_run_id()`, `read_ledger()`, `sum_ledger_entries()` → `LedgerTotals` (also of one run's `run_entries`, for the footer, CLI and API); `data/ledger.jsonl` |
-| `src/prdrift/domain/cost.py` | Anthropic prices per million tokens, `FREE_PROVIDERS`, `compute_cost_usd()` |
+| `src/prdrift/domain/cost.py` | Prices per million tokens (Anthropic; Ollama cloud models `gemma4:cloud`, `gpt-oss:20b-cloud`), `FREE_PROVIDERS` (groq, cloudflare), `is_free_call()` (a free provider or a local Ollama model; an Ollama cloud model is paid), `compute_cost_usd()`; `pull_request_comment.format_cost()` asks `is_free_call()` with the model too |
 | `src/prdrift/domain/models.py` | All data shapes; the model's schema is `ExtractedRequirement`, so `req_id`, `quote_key` and `anchor_id` (filled by our code) are hidden from it; `REQ_ID_PATTERN` = `REQ-` + three or more ASCII digits, the same as the database CHECK |
 | `src/prdrift/domain/requirements.py` | `normalise_quote()` (whitespace, case, typography, paired Markdown marks; shared by the quote key and grounding), `collapse_whitespace()`, `make_quote_key()`, `assign_requirement_ids()`, `validate_stored_requirement()` |
 | `tests/unit/test_*.py` | One test file per module above; no test calls a real model |

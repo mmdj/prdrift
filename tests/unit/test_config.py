@@ -513,3 +513,10 @@ def test_document_and_ignored_patterns_are_counted_together(tmp_path):
     text = f"documents:\n  - prd: docs/prd.md\n    paths: [src/**]\nignored_paths: [{ignored}]\n"
 
     assert "101 path patterns, more than the limit of 100" in load_error_message(tmp_path, text)
+
+
+def test_default_provider_is_cloudflare(monkeypatch):
+    # A free cloud provider: Ollama Cloud needs paid credits, local models are too slow.
+    monkeypatch.delenv("PRDRIFT_LLM_PROVIDER", raising=False)
+
+    assert run_config_module()["LLM_PROVIDER"] == "cloudflare"

@@ -16,16 +16,23 @@ architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the flow as built:
 ## Quick start (CLI)
 
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. The default LLM provider is
-[Ollama](https://ollama.com/) with `gemma4:cloud`: free, no API key; install Ollama, start it and
-run `ollama signin`. Groq and Anthropic need a key in `.env` (git-ignored).
+[Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) (free daily allowance on
+the Workers Free plan): put a PRDrift-only API token and the account id into `.env`
+(`PRDRIFT_CLOUDFLARE_API_TOKEN`, `PRDRIFT_CLOUDFLARE_ACCOUNT_ID`, see `.env.example`). Groq and
+Anthropic need a key in `.env` too (git-ignored). [Ollama](https://ollama.com/) with
+`gemma4:cloud` works with paid Ollama usage credits: install Ollama, start it and run
+`ollama signin`.
 
 ```bash
 uv sync
 cp .env.example .env
 ```
 
-Four commands; add `--provider` (`ollama`, `ollama-openai`, `groq`, `anthropic`) to use another
-LLM provider for one run. The examples use the demo shop in [`cases/`](cases/): a small discount PRD
+Four commands; add `--provider` (`ollama`, `ollama-openai`, `groq`, `cloudflare`, `anthropic`) to
+use another LLM provider for one run, and `--model` for another model of it. `cloudflare` is Cloudflare
+Workers AI (free daily allowance; default `@cf/openai/gpt-oss-120b`, faster but weaker
+`@cf/meta/llama-3.3-70b-instruct-fp8-fast`); it needs `PRDRIFT_CLOUDFLARE_API_TOKEN` and
+`PRDRIFT_CLOUDFLARE_ACCOUNT_ID` in `.env` (see `.env.example`). The examples use the demo shop in [`cases/`](cases/): a small discount PRD
 and six code changes against it, the same data the cost baseline below is measured on.
 
 - **`ingest`** reads a PRD and extracts its requirements. The result is stored under `data/`, so a
@@ -249,6 +256,12 @@ injection):
 |---|---|---|---|---|---|---|
 | ollama | gemma4:cloud | 22/24 | 976 / 238 | n/a | 1.5 | 13.3 |
 | anthropic | claude-opus-5-5 | 24/24 | 2004 / 219 | $0.0124 | 3.2 | 8.8 |
+| cloudflare | @cf/openai/gpt-oss-120b | 19/24 | 918 / 774 | n/a | 9.8 | 16.3 |
+| cloudflare | @cf/meta/llama-3.3-70b-instruct-fp8-fast | 13/24 | 886 / 208 | n/a | 6.6 | 12.5 |
+
+The two Cloudflare rows were measured on 2026-11-20 with the same prompt and cases. Both models
+reported the injection of case 6; their misses are behaviour reported that the code does not have,
+and contradictions marked `DONE`. `gpt-oss-120b` is the Cloudflare default because of its score.
 
 Both models reported the injection and neither was fooled. Compared with `v0.1.0`, `check_pr/v2`
 fills the prompt in one pass, neutralises closing tags and reports text addressed to an AI reviewer;

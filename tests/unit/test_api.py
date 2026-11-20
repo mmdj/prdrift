@@ -181,7 +181,7 @@ def test_unknown_provider_is_422_with_the_allowed_names(client):
     assert response.status_code == 422
     message = response.json()["detail"][0]["msg"]
     assert "unknown LLM provider 'openai'" in message
-    assert "allowed: ollama, ollama-openai, groq, anthropic" in message
+    assert "allowed: ollama, ollama-openai, groq, cloudflare, anthropic" in message
     assert fake_client.call_count == 0
 
 

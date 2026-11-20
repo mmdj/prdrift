@@ -6,20 +6,45 @@ TOKENS_PER_MILLION = 1_000_000
 # Prices checked on 2026-10-14 at the Anthropic pricing page
 # (https://platform.claude.com/docs/en/about-claude/pricing). Thinking tokens are billed as output.
 # Prompt-cache prices are not here yet: we send no cache_control, so every input token is a base one.
+# Ollama cloud models: prices checked on 2026-11-20 at https://ollama.com/pricing, where "gemma4" is
+# the model we run as "gemma4:cloud" and "gpt-oss:20b" the one we run as "gpt-oss:20b-cloud". The
+# same model costs the same through Ollama's native API ("ollama") and its OpenAI-compatible one
+# ("ollama-openai"). Ollama's cheaper cached-input price is ignored, so the cost is an upper bound.
 PRICES_USD_PER_MILLION_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
     ("anthropic", "claude-opus-5-5"): (4.00, 20.00),
     ("anthropic", "claude-sonnet-5-5"): (2.00, 10.00),
     ("anthropic", "claude-haiku-4-5"): (1.00, 5.00),
+    ("ollama", "gemma4:cloud"): (0.14, 0.40),
+    ("ollama-openai", "gemma4:cloud"): (0.14, 0.40),
+    ("ollama", "gpt-oss:20b-cloud"): (0.07, 0.30),
+    ("ollama-openai", "gpt-oss:20b-cloud"): (0.07, 0.30),
 }
 
-# Providers we use without paying (local Ollama, Ollama cloud and Groq free tiers). Their cost is
-# None, not 0.0: "free" must not look like a measured price in cost tables (ADR-0003 §5).
-FREE_PROVIDERS = {"ollama", "ollama-openai", "groq"}
+# Providers whose every model is free for us. A free call's cost is None, not 0.0: "free" must not
+# look like a measured price in cost tables (ADR-0003 §5).
+# Cloudflare is free because the account is on the Workers Free plan: requests over the 10,000
+# Neurons a day are refused, not billed. On the Workers Paid plan they are billed ($0.011 per 1,000
+# Neurons), and cloudflare must leave this set and get prices.
+FREE_PROVIDERS = {"groq", "cloudflare"}
+# Ollama runs local models on this computer (free) and cloud models on its servers, paid per token
+# from usage credits since late 2026. A cloud model's name ends with one of these suffixes.
+OLLAMA_PROVIDERS = {"ollama", "ollama-openai"}
+OLLAMA_CLOUD_MODEL_SUFFIXES = (":cloud", "-cloud")
+
+
+def is_free_call(provider: str, model: str) -> bool:
+    """True if a call to this provider and model costs nothing: a free provider or a local model."""
+    if provider in FREE_PROVIDERS:
+        return True
+    is_local_ollama_model = provider in OLLAMA_PROVIDERS and not model.endswith(
+        OLLAMA_CLOUD_MODEL_SUFFIXES
+    )
+    return is_local_ollama_model
 
 
 def check_price_is_known(provider: str, model: str) -> None:
-    """Raise ValueError if a paid provider's model has no price; free providers always pass."""
-    if provider in FREE_PROVIDERS:
+    """Raise ValueError if a paid call has no price; free calls always pass."""
+    if is_free_call(provider, model):
         return
     if (provider, model) not in PRICES_USD_PER_MILLION_TOKENS:
         # Fail fast: a silent None would hide paid calls from every cost table.
@@ -31,8 +56,8 @@ def check_price_is_known(provider: str, model: str) -> None:
 def compute_cost_usd(
     provider: str, model: str, input_tokens: int | None, output_tokens: int | None
 ) -> float | None:
-    """Return the cost of one call in US dollars; None for a free provider or unknown token counts."""
-    if provider in FREE_PROVIDERS:
+    """Return the cost of one call in US dollars; None for a free call or unknown token counts."""
+    if is_free_call(provider, model):
         return None
     check_price_is_known(provider, model)
     if input_tokens is None or output_tokens is None:

@@ -23,16 +23,20 @@ def make_status(reason: str = "Matches the rule.", **fields) -> RequirementStatu
 
 
 def render(
-    statuses=(), undocumented=(), cost_usd: float | None = 0.0012, provider: str = "anthropic"
+    statuses=(),
+    undocumented=(),
+    cost_usd: float | None = 0.0012,
+    provider: str = "anthropic",
+    model: str = "claude-x",
 ) -> str:
-    """Render a comment with fixed run id and model."""
+    """Render a comment with a fixed run id."""
     document_check = make_document_check("docs/prd.md", statuses, undocumented)
     return render_pull_request_comment(
         [document_check],
         head_sha=HEAD_SHA,
         run_id="run-abc",
         provider=provider,
-        model="claude-x",
+        model=model,
         cost_usd=cost_usd,
     )
 
@@ -145,7 +149,7 @@ def test_an_unknown_cost_of_a_paid_provider_is_said_in_words():
     assert "cost unknown" in footer
 
 
-@pytest.mark.parametrize("provider", ["ollama", "ollama-openai", "groq"])
+@pytest.mark.parametrize("provider", ["ollama", "ollama-openai", "groq", "cloudflare"])
 def test_a_free_provider_is_called_free_not_unknown(provider):
     footer = render([make_status()], cost_usd=None, provider=provider).splitlines()[-1]
 
@@ -288,3 +292,11 @@ def test_the_problem_comment_makes_its_text_safe():
     assert "@alice" not in body
     assert body.count(PULL_REQUEST_COMMENT_MARKER) == 1
     assert body.count("<!--") == 1
+
+
+def test_an_ollama_cloud_model_is_paid_so_a_missing_cost_is_unknown():
+    # Ollama cloud models are paid per token: "free provider" would hide money spent.
+    footer = render([make_status()], cost_usd=None, provider="ollama", model="gemma4:cloud")
+
+    assert "cost unknown" in footer.splitlines()[-1]
+    assert "free provider" not in footer

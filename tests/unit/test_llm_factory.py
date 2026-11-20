@@ -4,6 +4,8 @@ from prdrift import config
 from prdrift.adapters.llm.anthropic_client import AnthropicClient
 from prdrift.adapters.llm.factory import (
     ANTHROPIC_API_KEY_VARIABLE,
+    CLOUDFLARE_ACCOUNT_ID_VARIABLE,
+    CLOUDFLARE_API_TOKEN_VARIABLE,
     DEFAULT_MODELS,
     GROQ_API_KEY_VARIABLE,
     OLLAMA_OPENAI_BASE_URL,
@@ -12,12 +14,13 @@ from prdrift.adapters.llm.factory import (
 )
 from prdrift.adapters.llm.ollama_client import OllamaClient
 from prdrift.adapters.llm.openai_compat import OpenAICompatibleClient
-from prdrift.domain.cost import PRICES_USD_PER_MILLION_TOKENS
+from prdrift.domain.cost import PRICES_USD_PER_MILLION_TOKENS, compute_cost_usd
 
 
 def test_unknown_provider_raises_with_allowed_list():
     with pytest.raises(
-        ValueError, match="PRDRIFT_LLM_PROVIDER.*allowed: ollama, ollama-openai, groq, anthropic"
+        ValueError,
+        match="PRDRIFT_LLM_PROVIDER.*allowed: ollama, ollama-openai, groq, cloudflare, anthropic",
     ):
         make_llm_client("openia")
 
@@ -108,3 +111,73 @@ def test_ready_providers_are_the_keyless_ones_plus_those_with_a_key(monkeypatch)
     monkeypatch.setenv(ANTHROPIC_API_KEY_VARIABLE, "test-key")
 
     assert list_ready_providers() == ["ollama", "ollama-openai", "anthropic"]
+
+
+FAKE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def use_cloudflare_settings(monkeypatch, token="test-token", account_id=FAKE_ACCOUNT_ID):
+    for variable, value in (
+        (CLOUDFLARE_API_TOKEN_VARIABLE, token),
+        (CLOUDFLARE_ACCOUNT_ID_VARIABLE, account_id),
+    ):
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
+
+
+def test_cloudflare_builds_with_its_account_url_and_default_model(monkeypatch):
+    use_cloudflare_settings(monkeypatch)
+
+    client = make_llm_client("cloudflare")
+
+    assert isinstance(client, OpenAICompatibleClient)
+    # 19/24 in the cost baseline against 13/24 for llama-3.3-70b.
+    assert client.model == "@cf/openai/gpt-oss-120b"
+    assert client.base_url == (
+        f"https://api.cloudflare.com/client/v4/accounts/{FAKE_ACCOUNT_ID}/ai/v1"
+    )
+    assert client.answer_limit_field == "max_completion_tokens"
+
+
+def test_cloudflare_accepts_another_model(monkeypatch):
+    use_cloudflare_settings(monkeypatch)
+
+    model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+
+    assert make_llm_client("cloudflare", model).model == model
+
+
+@pytest.mark.parametrize("missing", [CLOUDFLARE_API_TOKEN_VARIABLE, CLOUDFLARE_ACCOUNT_ID_VARIABLE])
+def test_cloudflare_without_one_setting_names_it(monkeypatch, missing):
+    use_cloudflare_settings(monkeypatch)
+    monkeypatch.delenv(missing)
+
+    with pytest.raises(ValueError, match=f"{missing} is not set"):
+        make_llm_client("cloudflare")
+
+
+def test_cloudflare_is_ready_only_with_both_settings(monkeypatch):
+    use_cloudflare_settings(monkeypatch, account_id=None)
+    assert "cloudflare" not in list_ready_providers()
+
+    use_cloudflare_settings(monkeypatch)
+    assert "cloudflare" in list_ready_providers()
+
+
+def test_cloudflare_is_free():
+    # The account is on the Workers Free plan: over the daily allowance requests are refused.
+    assert (
+        compute_cost_usd("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", 900, 400) is None
+    )
+
+
+def test_cloudflare_ignores_the_common_variable_names(monkeypatch):
+    # Another tool's token in the Windows user environment must never reach PRDrift.
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token-of-another-tool")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", FAKE_ACCOUNT_ID)
+
+    assert "cloudflare" not in list_ready_providers()
+    with pytest.raises(ValueError, match="PRDRIFT_CLOUDFLARE_API_TOKEN is not set"):
+        make_llm_client("cloudflare")

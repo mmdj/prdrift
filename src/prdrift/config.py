@@ -38,7 +38,10 @@ else:
 # adapters/llm/factory.py, and make_llm_client() rejects an unknown name before any LLM call.
 # Checking at import time would break every program that imports config and never uses this
 # value (a test, or an eval started with its own --provider).
-LLM_PROVIDER = os.environ.get("PRDRIFT_LLM_PROVIDER", "ollama")
+# The default is a free cloud provider that works without a local server: Ollama Cloud is paid per
+# token since late 2026 (an empty balance answers 402), and local models are too slow on a CPU.
+DEFAULT_LLM_PROVIDER = "cloudflare"
+LLM_PROVIDER = os.environ.get("PRDRIFT_LLM_PROVIDER", DEFAULT_LLM_PROVIDER)
 
 # Longest wait for one LLM request, in seconds. Without a limit a slow provider hangs the program:
 # on 2026-10-19 one Ollama Cloud call took 4 min 17 s. The limit must still fit the longest normal

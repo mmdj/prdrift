@@ -3,6 +3,7 @@
 import pytest
 
 from prdrift import config
+from prdrift.adapters.llm.factory import API_KEY_VARIABLES
 from prdrift.application import accounting
 from prdrift.entrypoints.api.app import app as api_app
 from prdrift.entrypoints.api.dependencies import get_settings
@@ -17,6 +18,21 @@ def keep_generated_data_out_of_the_repo(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(accounting, "LEDGER_PATH", tmp_path / "default_ledger.jsonl")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+
+
+@pytest.fixture(autouse=True)
+def hide_the_developers_provider_settings(monkeypatch):
+    """Remove every LLM provider key and use the keyless default provider (autouse).
+
+    Without this a test passes or fails depending on the machine and on --env-file: the owner's
+    Windows user variables hold CLOUDFLARE_API_TOKEN (cloudflare then counts as ready), and .env
+    sets PRDRIFT_LLM_PROVIDER=groq with a real key. A test that needs a key or another provider
+    sets it itself.
+    """
+    for variables in API_KEY_VARIABLES.values():
+        for variable in variables:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
 
 
 @pytest.fixture(autouse=True)

@@ -225,3 +225,53 @@ def test_answer_limit_can_use_the_older_field_name(monkeypatch):
 
     assert sent_request["max_tokens"] == MAX_ANSWER_TOKENS
     assert "max_completion_tokens" not in sent_request
+
+
+CLOUDFLARE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
+CLOUDFLARE_URL = f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1"
+
+
+def make_cloudflare_client_that_fails(monkeypatch, error_class, status, message):
+    """Return a Cloudflare client whose call fails with a Workers AI shaped error body."""
+    client = OpenAICompatibleClient(
+        "cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", CLOUDFLARE_URL, "token"
+    )
+    request = httpx2.Request("POST", f"{CLOUDFLARE_URL}/chat/completions")
+    body = {"errors": [{"message": message, "code": 4006}], "success": False, "result": {}}
+
+    def fake_create(**sent_request):
+        # The SDK puts the whole body into the message, as it does with the real server.
+        raise error_class(
+            f"Error code: {status} - {body}",
+            response=httpx2.Response(status, request=request),
+            body=body,
+        )
+
+    monkeypatch.setattr(client.sdk_client.chat.completions, "create", fake_create)
+    return client
+
+
+def test_cloudflare_error_is_one_readable_line_without_the_account_id(monkeypatch):
+    client = make_cloudflare_client_that_fails(
+        monkeypatch, RateLimitError, 429, "AiError: you have used up your daily free allocation"
+    )
+
+    with pytest.raises(LLMProviderError) as error_info:
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+    message = str(error_info.value)
+    assert message == (
+        "cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast: "
+        "AiError: you have used up your daily free allocation"
+    )
+    assert CLOUDFLARE_ACCOUNT_ID not in message
+    assert error_info.value.is_temporary
+
+
+def test_cloudflare_schema_failure_is_a_bad_answer_not_a_setup_error(monkeypatch):
+    client = make_cloudflare_client_that_fails(
+        monkeypatch, BadRequestError, 400, "AiError: JSON Mode couldn't be met"
+    )
+
+    with pytest.raises(LLMResponseError, match="did not match the JSON schema.*JSON Mode"):
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)

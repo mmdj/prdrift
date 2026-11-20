@@ -46,7 +46,7 @@ flowchart LR
     dd -->|PR comment, generated tests| gh
     dd -->|questions, subtasks, test cases| trk
     dd -->|AI-marked tracked changes / comments| docs
-    dd -->|prompts| llm["LLM providers<br/>(Anthropic, Bedrock; Groq/Ollama in dev)"]
+    dd -->|prompts| llm["LLM providers<br/>(Anthropic, Bedrock; Groq/Cloudflare Workers AI/Ollama in dev)"]
     dd -.->|traces| obs["Langfuse, Datadog"]
     agent["Other AI agents / IDEs"] -->|MCP: check PR, read checklist| dd
     dash --- dd
@@ -142,7 +142,7 @@ prdrift/
 │   │   ├── link_pull_request.py    #   find_linked_documents(): PRDs by changed files
 │   │   └── accounting.py           #   ledger wrapper for every LLM call
 │   ├── adapters/
-│   │   ├── llm/                    #   ollama_client.py, openai_compat.py (Ollama/Groq/OpenAI),
+│   │   ├── llm/                    #   ollama_client.py, openai_compat.py (Ollama/Groq/OpenAI/Cloudflare),
 │   │   │                           #   anthropic_client.py, bedrock.py; factory.py (provider name → client),
 │   │   │                           #   json_text.py (strip a code fence), call_log.py (one log line per call)
 │   │   ├── documents/              #   markdown_reader.py, docx_reader.py (→ snapshot + comments),

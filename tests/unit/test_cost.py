@@ -1,6 +1,6 @@
 import pytest
 
-from prdrift.domain.cost import check_price_is_known, compute_cost_usd
+from prdrift.domain.cost import check_price_is_known, compute_cost_usd, is_free_call
 
 
 def test_one_million_input_tokens_on_opus_cost_its_input_price():
@@ -29,3 +29,35 @@ def test_unknown_anthropic_model_raises():
 
 def test_free_provider_needs_no_price():
     check_price_is_known("ollama", "any-local-model")
+
+
+@pytest.mark.parametrize("provider", ["ollama", "ollama-openai"])
+def test_a_local_ollama_model_is_free(provider):
+    assert compute_cost_usd(provider, "granite4.2:8b", 1_000, 200) is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected_cost"),
+    [
+        # 1M input tokens at the input price plus 1M output tokens at the output price.
+        ("ollama", "gemma4:cloud", 0.14 + 0.40),
+        ("ollama-openai", "gemma4:cloud", 0.14 + 0.40),
+        ("ollama", "gpt-oss:20b-cloud", 0.07 + 0.30),
+    ],
+)
+def test_an_ollama_cloud_model_is_priced(provider, model, expected_cost):
+    cost = compute_cost_usd(provider, model, 1_000_000, 1_000_000)
+
+    assert cost == pytest.approx(expected_cost)
+
+
+def test_an_ollama_cloud_model_without_a_price_stops_before_the_call():
+    # A paid call must never pass as free: an unknown cloud model fails like an unknown paid one.
+    with pytest.raises(ValueError, match="No price for ollama/deepseek-v4-pro:cloud"):
+        check_price_is_known("ollama", "deepseek-v4-pro:cloud")
+
+
+def test_cloudflare_and_groq_are_free_for_any_model():
+    assert is_free_call("cloudflare", "@cf/openai/gpt-oss-120b")
+    assert is_free_call("groq", "openai/gpt-oss-20b")
+    assert not is_free_call("anthropic", "claude-opus-5-5")

@@ -45,6 +45,25 @@ SCHEMA_NAME_MAX_LENGTH = 64
 NOT_ALLOWED_IN_SCHEMA_NAME = re.compile(r"[^a-zA-Z0-9_-]")
 # Error code Groq sends with HTTP 400 when the model's JSON breaks the requested schema.
 SCHEMA_FAILURE_CODE = "json_validate_failed"
+# Text Cloudflare Workers AI answers with when the model could not follow the schema (its JSON mode
+# docs); it sends no error code for it.
+CLOUDFLARE_SCHEMA_FAILURE_TEXT = "JSON Mode couldn't be met"
+
+
+def read_error_message(error: APIStatusError) -> str:
+    """Return the server's own error text in one line, without the SDK's "Error code: 400 - {...}"."""
+    body = error.body
+    # Cloudflare answers {"errors": [{"message": ..., "code": ...}], "success": false, ...}; the
+    # SDK then puts the whole dict into error.message, which is hard to read in one CLI line.
+    if isinstance(body, dict) and isinstance(body.get("errors"), list):
+        messages = [
+            str(item["message"])
+            for item in body["errors"]
+            if isinstance(item, dict) and "message" in item
+        ]
+        if messages:
+            return " ".join("; ".join(messages).split())
+    return " ".join(str(error.message).split())
 
 
 def make_schema_name(title: str) -> str:
@@ -138,17 +157,19 @@ class OpenAICompatibleClient(LLMClient):
                 **answer_limit,
             )
         except APIStatusError as error:
-            if error.code == SCHEMA_FAILURE_CODE:
+            error_text = read_error_message(error)
+            if error.code == SCHEMA_FAILURE_CODE or CLOUDFLARE_SCHEMA_FAILURE_TEXT in error_text:
                 # Groq checks the answer against the schema on its own server and returns 400 when
                 # the model's JSON breaks it. That is a bad answer, like a ValidationError on our
-                # side, not a bad request: callers must record it and go on, not stop.
+                # side, not a bad request: callers must record it and go on, not stop. Cloudflare
+                # does the same with a text instead of a code.
                 raise LLMResponseError(
                     f"{self.provider}/{self.model}: the answer did not match the JSON schema "
-                    f"({error.code})"
+                    f"({error.code or error_text})"
                 ) from error
             # Raised after the SDK's own retry: 429 and 5xx were already tried again once.
             raise LLMProviderError(
-                f"{self.provider}/{self.model}: {error.message}",
+                f"{self.provider}/{self.model}: {error_text}",
                 error.status_code,
                 retry_after_seconds=parse_retry_after(error.response.headers.get("retry-after")),
             ) from error
