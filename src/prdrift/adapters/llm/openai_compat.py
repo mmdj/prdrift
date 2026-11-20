@@ -53,8 +53,14 @@ CLOUDFLARE_SCHEMA_FAILURE_TEXT = "JSON Mode couldn't be met"
 def read_error_message(error: APIStatusError) -> str:
     """Return the server's own error text in one line, without the SDK's "Error code: 400 - {...}"."""
     body = error.body
-    # Cloudflare answers {"errors": [{"message": ..., "code": ...}], "success": false, ...}; the
-    # SDK then puts the whole dict into error.message, which is hard to read in one CLI line.
+    # The SDK puts the whole answer into error.message ("Error code: 429 - {...}"), which is hard
+    # to read in one CLI line. error.body is already unwrapped by the SDK: for Groq and OpenAI,
+    # which answer {"error": {"message": ..., "type": ..., "code": ...}}, it holds only the inner
+    # {"message": ..., ...}.
+    if isinstance(body, dict) and body.get("message"):
+        return " ".join(str(body["message"]).split())
+    # Cloudflare answers {"errors": [{"message": ..., "code": ...}], "success": false, ...}, which
+    # the SDK leaves as it is.
     if isinstance(body, dict) and isinstance(body.get("errors"), list):
         messages = [
             str(item["message"])
@@ -103,12 +109,15 @@ class OpenAICompatibleClient(LLMClient):
         schema_mode: SchemaMode = "json_schema",
         timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
         answer_limit_field: AnswerLimitField = "max_completion_tokens",
+        max_answer_tokens: int = MAX_ANSWER_TOKENS,
     ) -> None:
         self.provider = provider
         self.model = model
         self.base_url = base_url
         self.schema_mode = schema_mode
         self.answer_limit_field = answer_limit_field
+        # A provider with a small per-minute token budget needs a smaller limit (see factory.py).
+        self.max_answer_tokens = max_answer_tokens
         # The SDK itself retries 429 and 5xx answers, so we add no retry loop here.
         # timeout is per attempt, and the SDK also retries a timed-out request. With its default
         # of 2 retries a dead provider would hold us 3 x timeout_seconds (15 min at 300 s), so we
@@ -145,7 +154,7 @@ class OpenAICompatibleClient(LLMClient):
         """Send the prompt as one user message; return the answer text with tokens and time."""
         message_text, response_format = self.build_request(prompt, json_schema)
         # Passed by its name for this server: ** turns the dict into one keyword argument.
-        answer_limit = {self.answer_limit_field: MAX_ANSWER_TOKENS}
+        answer_limit = {self.answer_limit_field: self.max_answer_tokens}
         start_time = time.perf_counter()
         try:
             response = self.sdk_client.chat.completions.create(

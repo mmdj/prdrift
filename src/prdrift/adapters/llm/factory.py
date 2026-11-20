@@ -32,6 +32,12 @@ DEFAULT_MODELS = {
 OLLAMA_OPENAI_BASE_URL = "http://localhost:11434/v1"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_API_KEY_VARIABLE = "GROQ_API_KEY"
+# Groq's free tier allows 8,000 tokens per minute for openai/gpt-oss-20b (console.groq.com/docs/
+# rate-limits, checked 2026-11-20). Measured on 2026-11-20 with the default 16,000: the first check
+# of a minute passed, the next one was refused with 413 "Request too large" (Groq counted 13,662
+# tokens for it). With 6,000 the cost baseline ran all six cases without a 413. Extraction answers
+# on Groq used 2,486-2,748 tokens, so 6,000 leaves room.
+GROQ_MAX_ANSWER_TOKENS = 6_000
 ANTHROPIC_API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 # Workers AI needs the account id in the URL and an API token with the "Workers AI" permission.
 CLOUDFLARE_BASE_URL_TEMPLATE = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
@@ -102,7 +108,12 @@ def make_llm_client(provider: str, model: str | None = None) -> LLMClient:
     if provider == "groq":
         api_key = read_api_key(GROQ_API_KEY_VARIABLE)
         return OpenAICompatibleClient(
-            provider, chosen_model, GROQ_BASE_URL, api_key, timeout_seconds=timeout_seconds
+            provider,
+            chosen_model,
+            GROQ_BASE_URL,
+            api_key,
+            timeout_seconds=timeout_seconds,
+            max_answer_tokens=GROQ_MAX_ANSWER_TOKENS,
         )
     if provider == "cloudflare":
         api_token = read_api_key(CLOUDFLARE_API_TOKEN_VARIABLE)

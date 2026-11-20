@@ -208,3 +208,13 @@ def test_varying_checks_list_the_answers_of_every_repeat_in_order():
 
     assert baseline.find_varying_checks(runs) == ["case3 REQ-002: CONTRADICTED / DONE / DONE"]
     assert baseline.find_varying_checks(make_runs(1, {}) + make_runs(2, {})) == []
+
+
+def test_request_too_large_is_recorded_for_the_case_and_does_not_stop_the_run(cases_dir):
+    # Groq's free tier refuses one large request (413); the other cases still run.
+    error = LLMProviderError("groq/openai/gpt-oss-20b: Request too large", status_code=413)
+
+    run = baseline.run_one_check(FakeLLMClient("", error=error), REQUIREMENTS, "case1", repeat=1)
+
+    assert run.error == "LLMProviderError: groq/openai/gpt-oss-20b: Request too large"
+    assert run.answers == {}

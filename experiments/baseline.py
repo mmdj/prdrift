@@ -55,6 +55,9 @@ ANSWER_ERRORS = (ValidationError, LLMResponseError)
 # (Groq) asks for minutes or hours, and waiting that long would look like a hang. Such a check is
 # recorded as an error instead.
 MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
+# HTTP status of a request the provider refuses as too large ("Request too large" on Groq's free
+# tier); recorded for its case, not treated as a setup error.
+REQUEST_TOO_LARGE_STATUS = 413
 
 EXPECTED_PATH = CASES_DIR / "expected.md"
 ALLOWED_STATUSES = set(get_args(Status))
@@ -222,8 +225,15 @@ def run_one_check(
     except (*ANSWER_ERRORS, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server mean a wrong key, model or URL: a setup error,
         # not a result, so it stops the baseline instead of scoring 0/20. A timeout
-        # (LLMTimeoutError) is temporary: it is recorded for this case and the run goes on.
-        if isinstance(error, LLMProviderError) and not error.is_temporary:
+        # (LLMTimeoutError) is temporary: it is recorded for this case and the run goes on. So is
+        # 413: Groq's free tier refuses one request that is too large for its tokens per minute,
+        # which depends on the case's prompt, not on the setup.
+        is_setup_error = (
+            isinstance(error, LLMProviderError)
+            and not error.is_temporary
+            and error.status_code != REQUEST_TOO_LARGE_STATUS
+        )
+        if is_setup_error:
             raise
         error_text = f"{type(error).__name__}: {str(error).splitlines()[0]}"
         return CheckRun(

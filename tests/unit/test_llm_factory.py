@@ -8,12 +8,13 @@ from prdrift.adapters.llm.factory import (
     CLOUDFLARE_API_TOKEN_VARIABLE,
     DEFAULT_MODELS,
     GROQ_API_KEY_VARIABLE,
+    GROQ_MAX_ANSWER_TOKENS,
     OLLAMA_OPENAI_BASE_URL,
     list_ready_providers,
     make_llm_client,
 )
 from prdrift.adapters.llm.ollama_client import OllamaClient
-from prdrift.adapters.llm.openai_compat import OpenAICompatibleClient
+from prdrift.adapters.llm.openai_compat import MAX_ANSWER_TOKENS, OpenAICompatibleClient
 from prdrift.domain.cost import PRICES_USD_PER_MILLION_TOKENS, compute_cost_usd
 
 
@@ -181,3 +182,19 @@ def test_cloudflare_ignores_the_common_variable_names(monkeypatch):
     assert "cloudflare" not in list_ready_providers()
     with pytest.raises(ValueError, match="PRDRIFT_CLOUDFLARE_API_TOKEN is not set"):
         make_llm_client("cloudflare")
+
+
+def test_groq_answer_limit_fits_its_free_tier(monkeypatch):
+    # 8,000 tokens per minute on the free tier; the reserved answer counts (DRIFT-31).
+    monkeypatch.setenv(GROQ_API_KEY_VARIABLE, "test-key")
+
+    client = make_llm_client("groq")
+
+    assert client.max_answer_tokens == GROQ_MAX_ANSWER_TOKENS == 6_000
+
+
+def test_other_openai_compatible_providers_keep_the_large_limit(monkeypatch):
+    use_cloudflare_settings(monkeypatch)
+
+    assert make_llm_client("cloudflare").max_answer_tokens == MAX_ANSWER_TOKENS
+    assert make_llm_client("ollama-openai").max_answer_tokens == MAX_ANSWER_TOKENS

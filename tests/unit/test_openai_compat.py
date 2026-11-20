@@ -1,6 +1,12 @@
 import httpx2
 import pytest
-from openai import APITimeoutError, AuthenticationError, BadRequestError, RateLimitError
+from openai import (
+    APITimeoutError,
+    AuthenticationError,
+    BadRequestError,
+    OpenAI,
+    RateLimitError,
+)
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
@@ -275,3 +281,47 @@ def test_cloudflare_schema_failure_is_a_bad_answer_not_a_setup_error(monkeypatch
 
     with pytest.raises(LLMResponseError, match="did not match the JSON schema.*JSON Mode"):
         client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+
+def test_a_smaller_answer_limit_is_sent_when_given(monkeypatch):
+    # Groq's free tier counts the reserved answer against 8,000 tokens per minute (DRIFT-31).
+    client = OpenAICompatibleClient(
+        "groq",
+        "openai/gpt-oss-20b",
+        "https://api.groq.com/openai/v1",
+        "key",
+        max_answer_tokens=6000,
+    )
+    sent_request = use_fake_create(monkeypatch, client, "stop", '{"items": []}')
+
+    client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+
+    assert sent_request["max_completion_tokens"] == 6000
+
+
+def test_groq_error_becomes_one_readable_line():
+    # A Groq-shaped HTTP answer goes through the real SDK (only the network is replaced), so the
+    # test sees the error body exactly as the SDK unwraps it. A hand-built exception once hid that
+    # the SDK drops the outer {"error": ...}.
+    message = "Rate limit reached for model `openai/gpt-oss-20b` on tokens per minute (TPM)"
+    answer = {"error": {"message": message, "type": "tokens", "code": "rate_limit_exceeded"}}
+
+    def answer_with_rate_limit(request):
+        return httpx2.Response(429, json=answer)
+
+    client = OpenAICompatibleClient(
+        "groq", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1", "key"
+    )
+    client.sdk_client = OpenAI(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="key",
+        http_client=httpx2.Client(transport=httpx2.MockTransport(answer_with_rate_limit)),
+        # No retry: the test needs one answer, not the SDK waiting before a second one.
+        max_retries=0,
+    )
+
+    with pytest.raises(LLMProviderError) as error_info:
+        client.ask_for_json("prompt", STRICT_READY_SCHEMA)
+    assert str(error_info.value) == f"groq/openai/gpt-oss-20b: {message}"
+    assert "Error code" not in str(error_info.value)
+    assert error_info.value.status_code == 429

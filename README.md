@@ -32,7 +32,16 @@ Four commands; add `--provider` (`ollama`, `ollama-openai`, `groq`, `cloudflare`
 use another LLM provider for one run, and `--model` for another model of it. `cloudflare` is Cloudflare
 Workers AI (free daily allowance; default `@cf/openai/gpt-oss-120b`, faster but weaker
 `@cf/meta/llama-3.3-70b-instruct-fp8-fast`); it needs `PRDRIFT_CLOUDFLARE_API_TOKEN` and
-`PRDRIFT_CLOUDFLARE_ACCOUNT_ID` in `.env` (see `.env.example`). The examples use the demo shop in [`cases/`](cases/): a small discount PRD
+`PRDRIFT_CLOUDFLARE_ACCOUNT_ID` in `.env` (see `.env.example`).
+
+**Known limit of `groq` (free tier, `openai/gpt-oss-20b`):** it works for short PRDs such as the
+demo shop, but a long PRD is not extracted. On a 24,000-character PRD (about 5,300 prompt tokens)
+the model's answer broke the JSON schema in 3 runs of 3 (`json_validate_failed`), with answer
+limits of 6,000 and 12,000 tokens alike, so the limit is not the cause. Its free tier also allows
+8,000 tokens a minute, so checks right after each other can wait for a rate limit. Use
+`cloudflare` (the default) for long documents.
+
+The examples use the demo shop in [`cases/`](cases/): a small discount PRD
 and six code changes against it, the same data the cost baseline below is measured on.
 
 - **`ingest`** reads a PRD and extracts its requirements. The result is stored under `data/`, so a

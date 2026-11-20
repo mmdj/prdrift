@@ -8,7 +8,7 @@ Diagram rules (some Markdown viewers render all diagrams of a file on one page a
 one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
 `e_`, `g_`, `h_`, `l_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
 
-**State:** 2026-11-20: a fifth LLM provider, `cloudflare` (Cloudflare Workers AI through the
+**State:** 2026-11-20 (later): Groq sends a smaller answer limit (6,000 tokens): its free tier counts the reserved answer against 8,000 tokens a minute and refused the 16,000 with 413; Groq's error body is shortened to one line; the cost baseline records a 413 for its case and goes on. Earlier on 2026-11-20: a fifth LLM provider, `cloudflare` (Cloudflare Workers AI through the
 OpenAI-compatible adapter; token and account id from PRDrift's own `PRDRIFT_CLOUDFLARE_*`
 variables in `.env`, the account id only in the URL, never in a message; free on the Workers Free
 plan), now the default provider instead of `ollama` (Ollama Cloud is paid per token: its cloud models now have prices in `domain/cost.py`, only local Ollama models count as free), and server errors shortened to the
@@ -434,7 +434,7 @@ flowchart TD
     l_factory -.->|"list_ready_providers(): every variable in API_KEY_VARIABLES set"| l_ready(["cli.py timeout hint"])
     l_factory -->|"unknown provider, no API key, bad timeout"| l_err(["ValueError before any call"])
     l_factory -->|"ollama"| l_native["adapters/llm/ollama_client.py<br/>OllamaClient: format=schema, num_ctx"]
-    l_factory -->|"ollama-openai, groq, cloudflare"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format,<br/>answer limit MAX_ANSWER_TOKENS = 16000 (max_completion_tokens; max_tokens for ollama-openai)"]
+    l_factory -->|"ollama-openai, groq, cloudflare"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format,<br/>answer limit MAX_ANSWER_TOKENS = 16000, groq 6000 (free tier 8000 tokens a minute)<br/>(max_completion_tokens; max_tokens for ollama-openai)"]
     l_factory -->|"anthropic, ANTHROPIC_API_KEY"| l_claude["adapters/llm/anthropic_client.py<br/>AnthropicClient: output_config json_schema,<br/>schema via anthropic.transform_schema()"]
     l_native --> l_ollama(["Ollama: localhost:11434"])
     l_compat --> l_ollama2(["Ollama /v1, api.groq.com or<br/>api.cloudflare.com/.../accounts/{account_id}/ai/v1"])
