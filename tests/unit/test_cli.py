@@ -450,3 +450,16 @@ def test_unreachable_database_exits_1_with_one_line(tmp_path, monkeypatch, capsy
     assert exit_code == 1
     assert captured.err.startswith("error: cannot reach the database in PRDRIFT_DATABASE_URL")
     assert len(captured.err.splitlines()) == 1
+
+
+def test_ledger_does_not_call_a_paid_ollama_cloud_model_free(data_dir, capsys):
+    # A cost of None on an Ollama cloud model means "not known", not "free": it is paid per token.
+    append_ledger_entry(
+        make_ledger_entry("ollama", "gemma4:cloud", 900, None, 1500), data_dir / LEDGER_FILE_NAME
+    )
+
+    cli.main(["ledger"])
+
+    [line] = capsys.readouterr().out.splitlines()
+    assert "cost unknown" in line
+    assert "free provider" not in line

@@ -16,7 +16,7 @@ text is untrusted (rule 4). Before it goes into the comment it is made harmless:
 import re
 from collections.abc import Sequence
 
-from prdrift.domain.cost import is_free_call
+from prdrift.domain.cost import format_cost
 from prdrift.domain.models import DocumentCheckResult, RequirementStatus
 
 # Hidden in the rendered comment; the publisher finds our comment by it on the next run.
@@ -77,18 +77,6 @@ def make_list_item(text: str) -> str:
         return "\\" + line
     # "1. text" after "- " would start a numbered list inside the item; "1\. text" stays text.
     return NUMBERED_LIST_START.sub(r"\1\\\2", line)
-
-
-def format_cost(cost_usd: float | None, provider: str, model: str) -> str:
-    """Return the run's cost for the footer: the dollar amount, "n/a (free provider)" or unknown."""
-    if cost_usd is not None:
-        return f"cost ${cost_usd:.4f}"
-    # None comes from a free call or from a paid call without token counts. One run uses one
-    # provider and model, so they tell the two apart: an Ollama cloud model is paid, a local one
-    # is not. The words match the CLI.
-    if is_free_call(provider, model):
-        return "cost n/a (free provider)"
-    return "cost unknown"
 
 
 def cut_to_comment_limit(main_part: str, footer: str, run_id: str) -> str:

@@ -43,6 +43,7 @@ from prdrift.application.llm_client import (
     LLMResponseError,
     LLMTimeoutError,
 )
+from prdrift.domain.cost import format_cost
 from prdrift.domain.models import CheckResult, Requirement
 from prdrift.domain.requirements import collapse_whitespace
 
@@ -150,19 +151,12 @@ def describe_step(is_reused: bool) -> str:
     return "reused" if is_reused else "new"
 
 
-def format_cost(cost_usd: float | None) -> str:
-    """Return "cost $0.0084", or "cost n/a (free provider)" when no price applies."""
-    if cost_usd is None:
-        return "cost n/a (free provider)"
-    return f"cost ${cost_usd:.4f}"
-
-
-def format_run_summary(run_id: str, totals: LedgerTotals) -> str:
+def format_run_summary(run_id: str, totals: LedgerTotals, provider: str, model: str) -> str:
     """Return the last line of a check: tokens, time and money of one run."""
     seconds = totals.total_duration_ms / 1000
     return (
         f"run {run_id}: {totals.input_tokens} in / {totals.output_tokens} out tokens, "
-        f"{seconds:.1f} s, {format_cost(totals.cost_usd)}"
+        f"{seconds:.1f} s, {format_cost(totals.cost_usd, provider, model)}"
     )
 
 
@@ -258,7 +252,11 @@ def run_check(arguments: argparse.Namespace) -> None:
 
     # The entries in memory, not the ledger file read back: a ledger line that could not be
     # written (accounting.py logged it) does not change what this check cost.
-    print(format_run_summary(run_id, sum_ledger_entries(run_entries)))
+    print(
+        format_run_summary(
+            run_id, sum_ledger_entries(run_entries), llm_client.provider, llm_client.model
+        )
+    )
 
 
 def run_ledger(arguments: argparse.Namespace) -> None:
@@ -278,7 +276,7 @@ def run_ledger(arguments: argparse.Namespace) -> None:
         print(
             f"{provider} | {model} | {totals.call_count} calls, {totals.failed_call_count} failed"
             f" | {totals.input_tokens} in / {totals.output_tokens} out tokens"
-            f" | {format_cost(totals.cost_usd)} | median {median_seconds:.1f} s"
+            f" | {format_cost(totals.cost_usd, provider, model)} | median {median_seconds:.1f} s"
         )
 
 

@@ -1,6 +1,6 @@
 import pytest
 
-from prdrift.domain.cost import check_price_is_known, compute_cost_usd, is_free_call
+from prdrift.domain.cost import check_price_is_known, compute_cost_usd, format_cost, is_free_call
 
 
 def test_one_million_input_tokens_on_opus_cost_its_input_price():
@@ -61,3 +61,18 @@ def test_cloudflare_and_groq_are_free_for_any_model():
     assert is_free_call("cloudflare", "@cf/openai/gpt-oss-120b")
     assert is_free_call("groq", "openai/gpt-oss-20b")
     assert not is_free_call("anthropic", "claude-opus-5-5")
+
+
+@pytest.mark.parametrize(
+    ("cost_usd", "provider", "model", "expected"),
+    [
+        (0.0084, "anthropic", "claude-opus-5-5", "cost $0.0084"),
+        (None, "cloudflare", "@cf/openai/gpt-oss-120b", "cost n/a (free provider)"),
+        (None, "ollama", "granite4.2:8b", "cost n/a (free provider)"),
+        # Paid calls whose token counts the server did not send: never "free".
+        (None, "ollama-openai", "gemma4:cloud", "cost unknown"),
+        (None, "anthropic", "claude-opus-5-5", "cost unknown"),
+    ],
+)
+def test_cost_words_tell_free_from_unknown(cost_usd, provider, model, expected):
+    assert format_cost(cost_usd, provider, model) == expected

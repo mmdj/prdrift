@@ -64,3 +64,15 @@ def compute_cost_usd(
         return None
     input_price, output_price = PRICES_USD_PER_MILLION_TOKENS[(provider, model)]
     return (input_tokens * input_price + output_tokens * output_price) / TOKENS_PER_MILLION
+
+
+def format_cost(cost_usd: float | None, provider: str, model: str) -> str:
+    """Return a run's cost in words: "cost $0.0084", "cost n/a (free provider)" or "cost unknown"."""
+    if cost_usd is not None:
+        return f"cost ${cost_usd:.4f}"
+    # None comes from a free call or from a paid call without token counts. One run uses one
+    # provider and model, so they tell the two apart: an Ollama cloud model is paid, a local one
+    # is not. The CLI and the PR comment both print these words.
+    if is_free_call(provider, model):
+        return "cost n/a (free provider)"
+    return "cost unknown"
