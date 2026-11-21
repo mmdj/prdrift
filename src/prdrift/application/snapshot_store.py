@@ -7,11 +7,14 @@ Every method takes tenant_id first, so no query can forget it (AP-6).
 """
 
 from abc import abstractmethod
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
-from prdrift.domain.models import Requirement, Snapshot
+from prdrift.domain.models import Requirement, RequirementDecision, Snapshot
+
+# Where a decision was made: the PR comment command or the CLI command (ADR-0018).
+DecisionSource = Literal["pr_command", "cli"]
 
 
 class ExtractionKey(BaseModel, frozen=True):
@@ -55,15 +58,31 @@ class DocumentKey(BaseModel, frozen=True):
     repository: RepositoryKey | None = None
 
 
-class RegisteredDocument(BaseModel):
-    """What a PR check needs from a registered document: its text version and requirements."""
+class StoredRequirementSet(BaseModel):
+    """One stored requirement set of a document, with the version it was extracted from."""
 
+    set_id: int
+    # 1, 2, 3 ... per document, in upload order.
+    version_number: int
     snapshot: Snapshot
     requirements: list[Requirement]
 
 
+class DocumentReviewState(BaseModel):
+    """What approval and a PR check need from one document: its newest set and every decision."""
+
+    newest: StoredRequirementSet
+    # Every decision on the document, oldest first; a later one replaces an earlier one on the
+    # same content (ADR-0018).
+    decisions: list[RequirementDecision]
+
+
 class SnapshotStore(Protocol):
     """Anything that can store snapshots and requirement sets and find them again."""
+
+    # False for a store that cannot keep decisions (files): PR checks then use the newest list
+    # and say in the comment that nobody approved it.
+    keeps_approvals: bool
 
     @abstractmethod
     def find_snapshot_by_source_hash(self, tenant_id: str, source_hash: str) -> Snapshot | None:
@@ -107,9 +126,24 @@ class SnapshotStore(Protocol):
         ...
 
     @abstractmethod
-    def load_registered_document(self, tenant_id: str, name: str) -> RegisteredDocument | None:
-        """Return the last stored requirements of the document registered under this name, or None.
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
+        """Return the newest set of a document and its decisions, or None if it has no set.
 
-        Only documents registered by name count, not prd: files of a repository (ADR-0017).
+        A DocumentKey without a repository finds only a document registered by name, never a
+        prd: file of some repository with the same name (ADR-0017).
         """
+        ...
+
+    @abstractmethod
+    def save_requirement_decisions(
+        self,
+        tenant_id: str,
+        set_id: int,
+        decisions: list[RequirementDecision],
+        decided_by: str,
+        source: DecisionSource,
+    ) -> None:
+        """Store decisions on requirements of one set, all or none, under the set's document."""
         ...

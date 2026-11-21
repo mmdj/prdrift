@@ -39,3 +39,18 @@ which is already stored. Where a document came from matters once, when it is loa
   automatic change detection arrives with Google Docs.
 - `RepositoryConfig` and the check flow change together with the database; `find_linked_documents`
   stays as it is, because it works on `paths`.
+
+## Approval, built 2026-11-20 (owner decisions)
+
+- A `prd:` file needs approval like a registered document: the code review of the file does not
+  review what the model extracted from it, and that extraction is what F-04 protects. The webhook
+  still extracts a changed `prd:` file, so there is something to decide on.
+- "A changed document needs a new approval" now means: the new and reworded requirements of the
+  new version wait for a decision, and the accepted ones are checked at once. Decisions belong to
+  one requirement each, not to a version (ADR-0018, 2026-11-21), so "until then checks use the
+  last approved list" becomes "until then checks use the accepted requirements".
+- `/drift approve {name}` and `/drift reject {name} REQ-...` need the name in `.prdrift.yml` of the
+  base commit and the same people as `/drift check`; `prdrift approve {name}` asks per
+  requirement from the CLI for registered names.
+- The file storage of local runs keeps no decisions: its checks use the newest list and the
+  comment says that nobody approved it. Approval needs `PRDRIFT_STORAGE=postgres`.

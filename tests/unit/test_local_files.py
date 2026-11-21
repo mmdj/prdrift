@@ -205,7 +205,7 @@ def test_local_file_store_round_trip_uses_the_same_files_as_the_functions(tmp_pa
     assert get_requirements_path(snapshot.content_hash, *CACHE_KEY, tmp_path).is_file()
 
 
-def test_local_file_store_finds_no_registered_document(tmp_path, caplog):
+def test_local_file_store_finds_no_document_review(tmp_path, caplog):
     # Files keep no document names: a "document:" entry needs Postgres, and the log says so.
     store = LocalFileStore(tmp_path)
     snapshot = make_snapshot()
@@ -213,8 +213,16 @@ def test_local_file_store_finds_no_registered_document(tmp_path, caplog):
     store.save_ingest_result("local", DocumentKey(name="pricing"), snapshot, requirement_set)
 
     with caplog.at_level(logging.WARNING):
-        assert store.load_registered_document("local", "pricing") is None
+        assert store.load_document_review("local", DocumentKey(name="pricing")) is None
     assert "PRDRIFT_STORAGE=postgres" in caplog.text
+
+
+def test_local_file_store_keeps_no_decisions(tmp_path):
+    store = LocalFileStore(tmp_path)
+
+    assert store.keeps_approvals is False
+    with pytest.raises(ValueError, match="file storage keeps no approvals"):
+        store.save_requirement_decisions("local", 1, [], "pm-alice", "cli")
 
 
 @pytest.mark.parametrize(
@@ -227,7 +235,7 @@ def test_local_file_store_finds_no_registered_document(tmp_path, caplog):
         lambda store, snapshot, key: store.save_ingest_result(
             "other", DOCUMENT, snapshot, RequirementSet(key=key, requirements=[])
         ),
-        lambda store, snapshot, key: store.load_registered_document("other", "prd.md"),
+        lambda store, snapshot, key: store.load_document_review("other", DOCUMENT),
     ],
     ids=["find", "load", "save", "load registered"],
 )

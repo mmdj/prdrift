@@ -208,7 +208,8 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 | `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
 | `FigureTranscript` | figure id, anchor, caption, `image_hash`, method (`text`, `xml`, `vision`), Mermaid text, `facts[]`, model + prompt version (vision only), `ai_transcribed` | PRD F-46, ADR-0011; reused by `image_hash` |
 | `Requirement` | `req_id` (a counter assigned by code, never reused; ADR-0014), `quote_key` (sha256 of the normalised quote = identity across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | The model returns `ExtractedRequirement` (no `req_id`, `quote_key`, anchor); code adds them |
-| `RequirementSet` | snapshot, requirements, `approved_by`, `approved_at` | PR checks use approved sets only |
+| `RequirementSet` | snapshot, requirements | one extraction; a person decides on each requirement (`RequirementDecision`, ADR-0018) |
+| `RequirementDecision` | requirement content, `accepted` or `not_a_requirement`, who, when | PR checks use accepted requirements only (F-04) |
 | `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `NOT_VERIFIED` (evidence may sit in unread files, ADR-0015), `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; `DONE` keeps evidence (file, symbol, quote, head sha). Feature state = latest `DONE` / `CONTRADICTED` from a merged PR, by merge time; other statuses never change it (ADR-0016) |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
 | `Conflict` | requirement, sources in disagreement (PRD anchor, comment, decision, code), summary | Produced by flow B or A |
@@ -294,7 +295,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `source_documents` | name (unique per tenant, ADR-0017), kind, location, feature | mutable |
 | `snapshots` | hash, source revision, Markdown, anchors (JSONB), file key | INSERT only |
 | `doc_comments`, `tracker_comments` | text, author, language, anchor/link, embedding | INSERT only |
-| `requirement_sets`, `requirements` | per snapshot; stable `req_id`; approval | new version = new rows |
+| `requirement_sets`, `requirements`, `requirement_decisions` | per snapshot; stable `req_id`; a decision per requirement content | new version = new rows; decisions INSERT only |
 | `requirement_matches` | old ↔ new requirement across versions, confirmed by PM | INSERT only |
 | `jobs` | operational queue state | mutable |
 | `analysis_runs` | audit: PR, head sha, snapshot, versions, cost, latency | INSERT only |

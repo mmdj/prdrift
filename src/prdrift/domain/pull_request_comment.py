@@ -17,7 +17,12 @@ import re
 from collections.abc import Sequence
 
 from prdrift.domain.cost import format_cost
-from prdrift.domain.models import DocumentCheckResult, RequirementStatus
+from prdrift.domain.models import (
+    DocumentCheckResult,
+    Requirement,
+    RequirementReview,
+    RequirementStatus,
+)
 
 # Hidden in the rendered comment; the publisher finds our comment by it on the next run.
 PULL_REQUEST_COMMENT_MARKER = "<!-- prdrift -->"
@@ -27,6 +32,13 @@ MISSING_SECTION_NOTE = (
     "The changed code does not implement these requirements yet. They may be forgotten or planned "
     "for a later PR. This is not an error and does not block the merge."
 )
+# Our own text, so "_" is escaped by hand: GitHub shows "PRDRIFT_STORAGE".
+NOT_APPROVED_NOTE = (
+    "Checked against a requirement list that nobody approved: this PRDrift server keeps no "
+    "approvals (PRDRIFT\\_STORAGE=files)."
+)
+NOTHING_ACCEPTED_NOTE = "Not checked: no requirement of this PRD is accepted yet."
+ALL_REJECTED_NOTE = "Not checked: every requirement of this PRD is marked as not a requirement."
 # The short form of a commit id that GitHub itself shows and turns into a link.
 SHORT_COMMIT_SHA_CHARACTERS = 7
 # GitHub refuses a comment longer than 65 536 characters; the rest is room for safety.
@@ -105,14 +117,156 @@ def render_status_table(statuses: list[RequirementStatus]) -> list[str]:
     return lines
 
 
+def count_requirements(count: int) -> str:
+    """Return "1 requirement" or "3 requirements"."""
+    if count == 1:
+        return "1 requirement"
+    else:
+        return f"{count} requirements"
+
+
+def render_requirement_text(requirement: Requirement) -> str:
+    """Return "REQ-003: text" as one safe line; the text comes from the model."""
+    return f"{requirement.req_id}: {make_list_item(requirement.text)}"
+
+
+def describe_flags(requirement: Requirement) -> str:
+    """Return "functional, critical, ambiguous: why" for one requirement."""
+    flags = [requirement.category]
+    if requirement.critical:
+        flags.append("critical")
+    if requirement.ambiguous:
+        flags.append("ambiguous")
+    if requirement.phase > 1:
+        flags.append(f"phase {requirement.phase}")
+    return ", ".join(flags)
+
+
+def render_requirement_to_judge(label: str, requirement: Requirement) -> list[str]:
+    """Return a list item a PM can judge: text, flags, and the PRD sentence it was read from."""
+    lines = [f"- {label} {render_requirement_text(requirement)} ({describe_flags(requirement)})"]
+    # Indented: the quote stays inside the list item. The PRD text is untrusted too.
+    lines.append(f'  PRD: "{make_list_item(requirement.quote)}"')
+    if requirement.ambiguous and requirement.ambiguity_reason:
+        lines.append(f"  Why ambiguous: {make_list_item(requirement.ambiguity_reason)}")
+    return lines
+
+
+def describe_changes(before: Requirement, after: Requirement) -> str:
+    """Return what the new reading changes: "text, critical: no → yes", or the new text."""
+    changes = []
+    for field_name in ("category", "critical", "ambiguous", "phase"):
+        old_value = getattr(before, field_name)
+        new_value = getattr(after, field_name)
+        if old_value != new_value:
+            changes.append(f"{field_name}: {format_value(old_value)} → {format_value(new_value)}")
+    if before.text != after.text:
+        changes.insert(0, f"text: {make_list_item(after.text)}")
+    if not changes:
+        # Only the quote marks differ (for example bold text in the PRD).
+        return "the same reading with another quote formatting"
+    return "; ".join(changes)
+
+
+def format_value(value: object) -> str:
+    """Return a flag value for people: yes or no instead of True or False."""
+    if value is True:
+        return "yes"
+    if value is False:
+        return "no"
+    return str(value)
+
+
+def render_decision_examples(safe_name: str, waiting: list[Requirement]) -> str:
+    """Return the commands a PM can copy, with ids that really wait (review of DRIFT-15)."""
+    first_id = waiting[0].req_id
+    if len(waiting) == 1:
+        return (
+            f"To accept it, comment **/drift approve {safe_name}**; if it is not a requirement, "
+            f"**/drift reject {safe_name} {first_id} {{reason}}**."
+        )
+    return (
+        f"To accept them all, comment **/drift approve {safe_name}**; only some of them, "
+        f"**/drift approve {safe_name} {first_id}**; what is not a requirement, "
+        f"**/drift reject {safe_name} {first_id} {{reason}}**."
+    )
+
+
+def render_waiting_requirements(
+    document_name: str, version_number: int, review: RequirementReview
+) -> list[str]:
+    """Return the lines that ask the PM about new requirements and show what to look at."""
+    safe_name = make_list_item(document_name)
+    waiting = review.waiting
+    lines = ["", "##### Waiting for the PM", ""]
+    if waiting:
+        lines.append(
+            f"Version {version_number}: {count_requirements(len(waiting))} waiting for a "
+            f"decision, not checked yet. {render_decision_examples(safe_name, waiting)}"
+        )
+        summary = "Requirements to decide on"
+    else:
+        # Only new readings or lost ones: nothing to decide, only something to look at.
+        summary = "Requirements to look at"
+    # Folded: a first version can hold dozens of requirements, and the statuses come first.
+    lines.extend(["", f"<details><summary>{summary}</summary>", ""])
+    for requirement in review.new:
+        lines.extend(render_requirement_to_judge("New", requirement))
+    for reading in review.new_readings:
+        before, after = reading.before, reading.after
+        lines.append(
+            f"- New reading of {before.req_id} ({describe_changes(before, after)}): the accepted "
+            f"reading is still checked; to use the new one, comment "
+            f"**/drift approve {safe_name} {after.req_id}**."
+        )
+    for requirement in review.lost:
+        lines.append(
+            f"- Lost {render_requirement_text(requirement)} (still checked as accepted: the PRD "
+            "still has its sentence, but the new extraction dropped it)"
+        )
+    lines.extend(["", "</details>"])
+    return lines
+
+
+def describe_requirement_source(document_check: DocumentCheckResult) -> str | None:
+    """Return the line that says which requirements the check used, or None."""
+    if not document_check.is_approval_kept:
+        return NOT_APPROVED_NOTE
+    review = document_check.review
+    if document_check.check_result is None:
+        if review is not None and review.not_a_requirement and not review.waiting:
+            return ALL_REJECTED_NOTE
+        return NOTHING_ACCEPTED_NOTE
+    if review is None or document_check.version_number is None:
+        return None
+    checked = count_requirements(len(review.checked))
+    return f"Checked {checked} of version {document_check.version_number}, accepted by the PM."
+
+
+def render_review_lines(document_check: DocumentCheckResult) -> list[str]:
+    """Return the "Waiting for the PM" part of a section, or nothing when nobody has to decide."""
+    review = document_check.review
+    version_number = document_check.version_number
+    if review is None or version_number is None or not review.has_questions:
+        return []
+    return render_waiting_requirements(document_check.document_name, version_number, review)
+
+
 def render_document_section(document_check: DocumentCheckResult) -> str:
     """Return one PRD's part of the comment: status table, undocumented behaviour, MISSING items."""
-    check_result = document_check.check_result
-    table_statuses = [item for item in check_result.statuses if item.status != "MISSING"]
-    missing_statuses = [item for item in check_result.statuses if item.status == "MISSING"]
-
     # The path comes from a config file in the repository, so it is made safe like model text.
     lines = [f"#### PRD: {make_list_item(document_check.document_name)}", ""]
+    requirement_source = describe_requirement_source(document_check)
+    if requirement_source is not None:
+        lines.extend([requirement_source, ""])
+
+    check_result = document_check.check_result
+    if check_result is None:
+        lines.extend(render_review_lines(document_check))
+        return "\n".join(lines).rstrip()
+
+    table_statuses = [item for item in check_result.statuses if item.status != "MISSING"]
+    missing_statuses = [item for item in check_result.statuses if item.status == "MISSING"]
     if table_statuses:
         lines.extend(render_status_table(table_statuses))
     elif not missing_statuses:
@@ -131,6 +285,7 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
             lines.append(
                 f"- {requirement_status.req_id}: {make_list_item(requirement_status.reason)}"
             )
+    lines.extend(render_review_lines(document_check))
     return "\n".join(lines)
 
 
@@ -143,10 +298,18 @@ def render_pull_request_comment(
     provider: str,
     model: str,
     cost_usd: float | None,
+    decision_message: str | None = None,
 ) -> str:
-    """Return the Markdown body of the PR comment: marker, one section per PRD, footer."""
+    """Return the Markdown body of the PR comment: marker, one section per PRD, footer.
+
+    decision_message is the answer to /drift approve or /drift reject, shown above the sections.
+    """
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
-    main_part = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n{sections}"
+    heading = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n"
+    if decision_message is not None:
+        # The message holds a document name from the comment, so it is made safe.
+        heading += f"{make_list_item(decision_message)}\n\n"
+    main_part = f"{heading}{sections}"
     # The commit tells a reader when a newer push has made this comment out of date. head_sha,
     # run_id, provider and model are ours, not the model's, so they go in as they are.
     footer = (
@@ -156,10 +319,33 @@ def render_pull_request_comment(
     return cut_to_comment_limit(main_part, footer, run_id)
 
 
-def render_problem_comment(problem: str, run_id: str) -> str:
-    """Return the PR comment that says why no check ran; the problem text is made safe."""
+def render_decision_comment(decision_message: str, run_id: str) -> str:
+    """Return the PR comment that answers a decision command when no PRD of the PR is checked."""
+    main_part = "\n".join(
+        [
+            PULL_REQUEST_COMMENT_MARKER,
+            "### PRDrift: decision recorded",
+            "",
+            make_list_item(decision_message),
+            "",
+            "The changed files of this pull request match no paths of a PRD: nothing is checked.",
+        ]
+    )
+    footer = f"<sub>PRDrift · run `{run_id}`</sub>"
+    return cut_to_comment_limit(main_part, footer, run_id)
+
+
+def render_problem_comment(problem: str, run_id: str, decision_message: str | None = None) -> str:
+    """Return the PR comment that says why no check ran; the problem text is made safe.
+
+    decision_message is the answer to a decision command that was stored before the problem was
+    found: the person must still see that their decision counts.
+    """
     # The text may quote a config file from the repository, so it is untrusted too.
     items = [f"- {make_list_item(line)}" for line in problem.splitlines() if line.strip()]
-    main_part = "\n".join([PULL_REQUEST_COMMENT_MARKER, "### PRDrift: check not run", "", *items])
+    heading = [PULL_REQUEST_COMMENT_MARKER, "### PRDrift: check not run", ""]
+    if decision_message is not None:
+        heading.extend([make_list_item(decision_message), ""])
+    main_part = "\n".join([*heading, *items])
     footer = f"<sub>PRDrift · run `{run_id}`</sub>"
     return cut_to_comment_limit(main_part, footer, run_id)

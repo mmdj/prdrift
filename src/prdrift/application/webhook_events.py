@@ -53,10 +53,18 @@ class PullRequestEvent(GitHubPayloadModel):
     pull_request: PullRequest
 
 
+class CommentAuthor(GitHubPayloadModel):
+    """The GitHub user who wrote a comment."""
+
+    login: str
+
+
 class Comment(GitHubPayloadModel):
-    """A comment of an issue_comment event; the body may hold `/drift check` (PRD F-12)."""
+    """A comment of an issue_comment event; the body may hold a PRDrift command (PRD F-12, F-04)."""
 
     body: str
+    # Recorded as approved_by when the comment is /drift approve.
+    user: CommentAuthor
     # OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE...: who may run a command (triggers.py).
     author_association: str
 

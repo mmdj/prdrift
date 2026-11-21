@@ -1,6 +1,12 @@
 import pytest
 
-from prdrift.domain.models import CheckResult, DocumentCheckResult, RequirementStatus
+from prdrift.domain.models import (
+    CheckResult,
+    DocumentCheckResult,
+    RequirementReview,
+    RequirementStatus,
+    RewordedRequirement,
+)
 from prdrift.domain.pull_request_comment import (
     MAX_COMMENT_CHARACTERS,
     MISSING_SECTION_NOTE,
@@ -8,9 +14,11 @@ from prdrift.domain.pull_request_comment import (
     ZERO_WIDTH_SPACE,
     make_table_cell,
     remove_comment_marker,
+    render_decision_comment,
     render_problem_comment,
     render_pull_request_comment,
 )
+from tests.fakes import make_requirement
 
 HEAD_SHA = "abcdef1234567890abcdef1234567890abcdef12"
 
@@ -300,3 +308,203 @@ def test_an_ollama_cloud_model_is_paid_so_a_missing_cost_is_unknown():
 
     assert "cost unknown" in footer.splitlines()[-1]
     assert "free provider" not in footer
+
+
+def render_checks(document_checks, decision_message=None) -> str:
+    return render_pull_request_comment(
+        document_checks,
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="ollama",
+        model="fake",
+        cost_usd=0.0,
+        decision_message=decision_message,
+    )
+
+
+def make_review(**fields) -> RequirementReview:
+    values = {"accepted": [], "new": []}
+    values.update(fields)
+    return RequirementReview(**values)
+
+
+def with_review(check: DocumentCheckResult, review: RequirementReview, version_number=2):
+    return check.model_copy(update={"review": review, "version_number": version_number})
+
+
+ACCEPTED = make_requirement("REQ-001", text="Orders get 10% off.", quote="a")
+
+
+def test_the_number_of_accepted_requirements_is_named_above_the_table():
+    check = with_review(
+        make_document_check("pricing", [make_status()]), make_review(accepted=[ACCEPTED]), 3
+    )
+
+    body = render_checks([check])
+
+    assert "Checked 1 requirement of version 3, accepted by the PM." in body
+    assert "<summary>" not in body
+    assert "Waiting for the PM" not in body
+
+
+def test_a_document_with_nothing_accepted_shows_what_waits_and_no_table():
+    waiting = make_requirement(
+        "REQ-004",
+        text="Orders get 10% off.",
+        quote="Orders of 100 or more get 10% off.",
+        critical=True,
+        ambiguous=True,
+        ambiguity_reason="Is 100 included?",
+    )
+    check = DocumentCheckResult(
+        document_name="pricing",
+        check_result=None,
+        version_number=1,
+        review=make_review(new=[waiting]),
+    )
+
+    body = render_checks([check])
+
+    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "Version 1: 1 requirement waiting for a decision, not checked yet." in body
+    assert "- New REQ-004: Orders get 10% off. (functional, critical, ambiguous)" in body
+    # The PM judges the reading against the PRD sentence, so the comment shows it.
+    assert '  PRD: "Orders of 100 or more get 10% off."' in body
+    assert "  Why ambiguous: Is 100 included?" in body
+    assert "| REQ-ID |" not in body
+    assert "Undocumented behaviour" not in body
+
+
+def test_the_example_commands_use_ids_that_really_wait():
+    # PM review of DRIFT-15: an example with an invented id fails when copied.
+    waiting = [
+        make_requirement("REQ-007", quote="a"),
+        make_requirement("REQ-008", quote="b"),
+    ]
+    check = DocumentCheckResult(
+        document_name="pricing",
+        check_result=None,
+        version_number=2,
+        review=make_review(new=waiting),
+    )
+
+    body = render_checks([check])
+
+    assert "**/drift approve pricing**" in body
+    assert "**/drift approve pricing REQ-007**" in body
+    assert "**/drift reject pricing REQ-007 {reason}**" in body
+    assert "REQ-001" not in body
+
+
+def test_one_waiting_requirement_gets_commands_for_one():
+    check = DocumentCheckResult(
+        document_name="pricing",
+        check_result=None,
+        version_number=1,
+        review=make_review(new=[make_requirement("REQ-002", quote="a")]),
+    )
+
+    body = render_checks([check])
+
+    assert "To accept it, comment **/drift approve pricing**" in body
+
+
+def test_a_new_reading_says_what_changed_and_that_the_accepted_one_is_checked():
+    before = make_requirement("REQ-002", text="Old.", quote="b")
+    after = make_requirement("REQ-002", text="New.", quote="b", critical=True)
+    review = make_review(
+        accepted=[ACCEPTED], new_readings=[RewordedRequirement(before=before, after=after)]
+    )
+    check = with_review(make_document_check("pricing", [make_status()]), review)
+
+    body = render_checks([check])
+
+    assert body.index("| REQ-001 | DONE |") < body.index("##### Waiting for the PM")
+    assert "<summary>Requirements to look at</summary>" in body
+    assert "- New reading of REQ-002 (text: New.; critical: no → yes): the accepted" in body
+    assert "the accepted reading is still checked" in body
+    assert "**/drift approve pricing REQ-002**" in body
+    assert "Checked 2 requirements of version 2, accepted by the PM." in body
+
+
+def test_a_new_reading_with_only_other_quote_marks_says_so():
+    before = make_requirement("REQ-001", text="Same.", quote="the cap")
+    after = make_requirement("REQ-001", text="Same.", quote="the **cap**")
+    review = make_review(new_readings=[RewordedRequirement(before=before, after=after)])
+    check = with_review(make_document_check("pricing"), review)
+
+    body = render_checks([check])
+
+    assert "the same reading with another quote formatting" in body
+
+
+def test_a_lost_requirement_is_shown_and_still_checked():
+    lost = make_requirement("REQ-002", text="The discount is capped.", quote="b")
+    check = with_review(
+        make_document_check("pricing", [make_status()]),
+        make_review(accepted=[ACCEPTED], lost=[lost]),
+    )
+
+    body = render_checks([check])
+
+    assert "- Lost REQ-002: The discount is capped. (still checked as accepted: the PRD" in body
+    # Nothing waits, so no command is offered and nothing is "to decide on".
+    assert "/drift approve" not in body
+    assert "<summary>Requirements to look at</summary>" in body
+
+
+def test_a_document_whose_requirements_are_all_rejected_says_so():
+    review = make_review(not_a_requirement=[make_requirement("REQ-001", quote="a")])
+    check = DocumentCheckResult(
+        document_name="pricing", check_result=None, version_number=1, review=review
+    )
+
+    body = render_checks([check])
+
+    assert "every requirement of this PRD is marked as not a requirement" in body
+    assert "no requirement of this PRD is accepted yet" not in body
+
+
+def test_model_text_in_waiting_requirements_is_made_safe():
+    review = make_review(new=[make_requirement("REQ-001", text="Ping @admins <!-- x", quote="a")])
+    check = with_review(make_document_check("pricing"), review)
+
+    body = render_checks([check])
+
+    assert "@" + ZERO_WIDTH_SPACE + "admins" in body
+    assert "<!-- x" not in body
+
+
+def test_file_storage_says_that_nobody_approved_the_list():
+    check = make_document_check("pricing", [make_status()])
+    check = check.model_copy(update={"is_approval_kept": False})
+
+    body = render_checks([check])
+
+    assert "Checked against a requirement list that nobody approved" in body
+
+
+def test_the_decision_message_comes_first_and_is_made_safe():
+    check = make_document_check("pricing", [make_status()])
+
+    body = render_checks([check], decision_message="Accepted REQ-002 of [x](http://e.vil).")
+
+    assert body.index("Accepted REQ-002") < body.index("#### PRD: pricing")
+    assert "\\[x\\](http://e.vil)" in body
+
+
+def test_a_decision_comment_without_checks_says_why():
+    body = render_decision_comment("Accepted REQ-001 of pricing version 1.", "run-abc")
+
+    assert body.startswith(PULL_REQUEST_COMMENT_MARKER)
+    assert "### PRDrift: decision recorded" in body
+    assert "match no paths of a PRD" in body
+
+
+def test_a_problem_after_a_decision_still_says_that_the_decision_counts():
+    body = render_problem_comment(
+        "the diff is too long", "run-abc", decision_message="Accepted REQ-001 of pricing."
+    )
+
+    assert "check not run" in body
+    assert body.index("Accepted REQ-001") < body.index("the diff is too long")

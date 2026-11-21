@@ -8,8 +8,10 @@ from prdrift.domain.requirements import (
     MAX_MARKED_TEXT_LENGTH,
     assign_requirement_ids,
     carry_over_requirement_ids,
+    choose_previous_requirements,
     collapse_whitespace,
     format_requirement_id,
+    make_content_hash,
     make_quote_key,
     normalise_quote,
     read_requirement_number,
@@ -302,3 +304,49 @@ def test_requirement_number_is_read_back_from_its_id():
     assert read_requirement_number("REQ-007") == 7
     assert read_requirement_number("REQ-1000") == 1000
     assert format_requirement_id(7) == "REQ-007"
+
+
+def test_previous_requirements_are_the_accepted_ones_then_the_undecided_ones():
+    accepted = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-002", quote="b")]
+    last_stored = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-003", quote="c")]
+
+    previous = choose_previous_requirements(accepted, last_stored)
+
+    assert [item.req_id for item in previous] == ["REQ-001", "REQ-002", "REQ-003"]
+
+
+def test_an_id_accepted_in_two_readings_is_given_once():
+    # Both readings of one quote were accepted over time; carrying both over would give the id
+    # twice to a new version with two requirements on that quote.
+    accepted = [
+        make_requirement("REQ-001", text="First reading.", quote="a"),
+        make_requirement("REQ-001", text="Second reading.", quote="a"),
+    ]
+
+    previous = choose_previous_requirements(accepted, [])
+
+    assert [item.text for item in previous] == ["First reading."]
+
+
+def test_without_accepted_requirements_the_last_stored_set_gives_the_ids():
+    last_stored = [make_requirement("REQ-001", quote="a")]
+
+    assert choose_previous_requirements([], last_stored) == last_stored
+
+
+def test_the_content_hash_ignores_the_id_and_the_anchor():
+    first = make_requirement("REQ-001", quote="a", anchor_id="p-0001")
+    renumbered = make_requirement("REQ-007", quote="a", anchor_id="p-0009")
+
+    assert make_content_hash(first) == make_content_hash(renumbered)
+
+
+@pytest.mark.parametrize(
+    "changed_field",
+    [{"text": "Another reading."}, {"critical": True}, {"category": "security"}, {"phase": 2}],
+)
+def test_the_content_hash_changes_with_what_a_check_is_sent(changed_field):
+    original = make_requirement("REQ-001", quote="a")
+    changed = make_requirement("REQ-001", quote="a", **changed_field)
+
+    assert make_content_hash(original) != make_content_hash(changed)

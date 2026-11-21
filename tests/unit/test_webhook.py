@@ -103,7 +103,11 @@ def make_comment_payload(is_on_pull_request=True):
         "action": "created",
         "repository": {"id": 1296269, "full_name": "octo-org/shop"},
         "issue": issue,
-        "comment": {"body": "/drift check", "author_association": "MEMBER"},
+        "comment": {
+            "body": "/drift check",
+            "author_association": "MEMBER",
+            "user": {"login": "octocat"},
+        },
     }
 
 

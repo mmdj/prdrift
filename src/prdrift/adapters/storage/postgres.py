@@ -1,6 +1,6 @@
 """PostgreSQL storage of PRDrift: the tables as SQLAlchemy 2.0 classes and the SnapshotStore.
 
-The tables follow docs/db_schema_draft.md §1, §2.1-§2.6. PostgresSnapshotStore at the end of the
+The tables follow docs/db_schema_draft.md §1, §2.1-§2.6 and the decisions of ADR-0018. PostgresSnapshotStore at the end of the
 file implements the SnapshotStore port (application/snapshot_store.py) and is the only code that
 reads and writes these rows. The pydantic models in domain/ stay separate from these classes
 (AP-2), and every class name ends with "Row" so the two are never mixed up. There are no
@@ -46,15 +46,27 @@ from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from prdrift.application.snapshot_store import (
+    DecisionSource,
     DocumentKey,
+    DocumentReviewState,
     ExtractionKey,
-    RegisteredDocument,
     RepositoryKey,
     RequirementSet,
+    StoredRequirementSet,
 )
-from prdrift.domain.models import Category, Requirement, Snapshot, SourceKind
+from prdrift.domain.models import (
+    Category,
+    Decision,
+    Requirement,
+    RequirementDecision,
+    Snapshot,
+    SourceKind,
+)
+from prdrift.domain.requirement_review import find_latest_decisions
 from prdrift.domain.requirements import (
     carry_over_requirement_ids,
+    choose_previous_requirements,
+    make_content_hash,
     read_requirement_number,
     validate_stored_requirement,
 )
@@ -73,7 +85,8 @@ NAMING_CONVENTION = {
 }
 
 REPOSITORY_HOSTS = ("github",)
-APPROVAL_SOURCES = ("pr_command", "cli")
+DECISIONS: tuple[str, ...] = get_args(Decision)
+DECISION_SOURCES: tuple[str, ...] = get_args(DecisionSource)
 # get_args() turns Literal["docx", "markdown"] into ("docx", "markdown"), so the CHECK lists
 # below always match the domain models. The migration keeps its own copy (it must never change).
 SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
@@ -246,9 +259,9 @@ class SnapshotRow(Base):
 
 
 class RequirementSetRow(Base):
-    """One extraction result: snapshot × prompt version × provider × model (§2.5).
+    """One extraction result: snapshot × prompt version × provider × model (§2.5, INSERT only).
 
-    INSERT only; the three approval columns are written once, from NULL to a value.
+    It has no approval columns: a person decides on each requirement (RequirementDecisionRow).
     """
 
     __tablename__ = "requirement_sets"
@@ -269,10 +282,6 @@ class RequirementSetRow(Base):
             "model",
             name="uq_requirement_sets_extraction_key",
         ),
-        CheckConstraint(
-            make_allowed_values_check("approval_source", APPROVAL_SOURCES),
-            name="approval_source_known",
-        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -286,22 +295,6 @@ class RequirementSetRow(Base):
     # Ledger run_id of the extraction call, to find its cost.
     extraction_run_id: Mapped[uuid.UUID | None]
     created_at: Mapped[datetime]
-    # GitHub login or CLI user (F-04).
-    approved_by: Mapped[str | None]
-    approved_at: Mapped[datetime | None]
-    # "/drift approve" or "prdrift approve".
-    approval_source: Mapped[str | None]
-
-
-# Query: the last approved set of a document, which every PR check reads (F-04, ADR-0017).
-# Partial: only approved sets are in the index; DESC: the newest approval comes first.
-Index(
-    "ix_requirement_sets_last_approved",
-    RequirementSetRow.tenant_id,
-    RequirementSetRow.source_document_id,
-    RequirementSetRow.approved_at.desc(),
-    postgresql_where=RequirementSetRow.approved_at.is_not(None),
-)
 
 
 class RequirementRow(Base):
@@ -349,6 +342,68 @@ class RequirementRow(Base):
     ambiguous: Mapped[bool]
     ambiguity_reason: Mapped[str | None]
     phase: Mapped[int] = mapped_column(server_default=sql_text("1"))
+
+
+class RequirementDecisionRow(Base):
+    """A decision of a person on one requirement content (ADR-0018, INSERT only).
+
+    The latest row per (document, quote_key, content_hash) counts, so a person can change their
+    mind and the earlier rows stay for the audit.
+    """
+
+    __tablename__ = "requirement_decisions"
+    __table_args__ = (
+        # Named by hand: the generated names are longer than the 63 characters Postgres keeps.
+        ForeignKeyConstraint(
+            ["tenant_id", "source_document_id"],
+            ["source_documents.tenant_id", "source_documents.id"],
+            name="fk_requirement_decisions_document",
+        ),
+        # The set the person saw: which version they decided on.
+        ForeignKeyConstraint(
+            ["tenant_id", "requirement_set_id"],
+            ["requirement_sets.tenant_id", "requirement_sets.id"],
+            name="fk_requirement_decisions_set",
+        ),
+        UniqueConstraint("tenant_id", "id"),
+        # Query: every decision of a document, oldest first (load_document_review()).
+        Index(
+            "ix_requirement_decisions_document",
+            "tenant_id",
+            "source_document_id",
+            "id",
+        ),
+        CheckConstraint(make_allowed_values_check("decision", DECISIONS), name="decision_known"),
+        CheckConstraint(
+            make_allowed_values_check("decision_source", DECISION_SOURCES),
+            name="decision_source_known",
+        ),
+        CheckConstraint(make_sha256_check("quote_key"), name="quote_key_sha256"),
+        CheckConstraint(make_sha256_check("content_hash"), name="content_hash_sha256"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    tenant_id: Mapped[str]
+    source_document_id: Mapped[int] = mapped_column(BigInteger)
+    requirement_set_id: Mapped[int] = mapped_column(BigInteger)
+    quote_key: Mapped[str]
+    # sha256 of what a check is sent of the requirement (make_content_hash()), for the audit and
+    # for queries by hand. The code computes it again from the stored requirement on every load,
+    # like quote_key, so a later change of the hash rule needs no migration of this column.
+    content_hash: Mapped[str]
+    # "accepted" or "not_a_requirement".
+    decision: Mapped[str]
+    # The requirement exactly as the person saw it, so the audit can show what was decided.
+    # none_as_null: Python None becomes SQL NULL, which NOT NULL refuses; without it None would be
+    # stored as the JSON value null, and a decision without content would pass.
+    requirement: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True))
+    # A GitHub login (/drift approve, /drift reject) or the user of the computer (prdrift approve).
+    decided_by: Mapped[str]
+    decided_at: Mapped[datetime]
+    # "pr_command" or "cli".
+    decision_source: Mapped[str]
+    # Why it is not a requirement, when the person said it.
+    reason: Mapped[str | None]
 
 
 def convert_snapshot_row(snapshot_row: SnapshotRow) -> Snapshot:
@@ -406,6 +461,9 @@ class PostgresSnapshotStore:
     repository. The document is created on its first ingest.
     """
 
+    # Decisions on requirements live in requirement_decisions (ADR-0018).
+    keeps_approvals = True
+
     def __init__(self, bind: Engine | Connection) -> None:
         # An Engine in the program. Tests pass a Connection inside a transaction that they roll
         # back, so no test leaves rows behind.
@@ -458,41 +516,130 @@ class PostgresSnapshotStore:
                 return None
             return self.load_requirement_rows(session, tenant_id, requirement_set_id)
 
-    def load_registered_document(self, tenant_id: str, name: str) -> RegisteredDocument | None:
-        """Return the last stored requirement set of the document registered under this name."""
-        # The last stored set, whatever its prompt or model, with the snapshot it was made from.
-        # Once sets are approved, a check takes the last approved set instead (F-04).
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
+        """Return the newest set of the document and every decision on it, or None."""
+        with self.open_session() as session:
+            document_id = self.find_document_id(session, tenant_id, document)
+            if document_id is None:
+                return None
+            newest_row = self.find_newest_set_row(session, tenant_id, document_id)
+            if newest_row is None:
+                return None
+            return DocumentReviewState(
+                newest=self.convert_set_row(session, tenant_id, newest_row),
+                decisions=self.load_decisions(session, tenant_id, document_id),
+            )
+
+    def save_requirement_decisions(
+        self,
+        tenant_id: str,
+        set_id: int,
+        decisions: list[RequirementDecision],
+        decided_by: str,
+        source: DecisionSource,
+    ) -> None:
+        """Store the decisions under the document of the set, in one transaction."""
+        decided_at = datetime.now(UTC)
+        with self.open_session() as session, session.begin():
+            set_query = select(RequirementSetRow).where(
+                RequirementSetRow.tenant_id == tenant_id, RequirementSetRow.id == set_id
+            )
+            # one(): a set of another tenant, or no set, is a bug in the caller, not a decision.
+            set_row = session.scalars(set_query).one()
+            for decision in decisions:
+                requirement = decision.requirement
+                session.add(
+                    RequirementDecisionRow(
+                        tenant_id=tenant_id,
+                        source_document_id=set_row.source_document_id,
+                        requirement_set_id=set_row.id,
+                        quote_key=requirement.quote_key,
+                        content_hash=make_content_hash(requirement),
+                        decision=decision.decision,
+                        requirement=requirement.model_dump(mode="json"),
+                        decided_by=decided_by,
+                        decided_at=decided_at,
+                        decision_source=source,
+                        reason=decision.reason,
+                    )
+                )
+            # Sent before the commit, so a refused row fails inside this transaction.
+            session.flush()
+
+    def load_decisions(
+        self, session: Session, tenant_id: str, document_id: int
+    ) -> list[RequirementDecision]:
+        """Return every decision on the document, oldest first."""
         query = (
-            select(RequirementSetRow.id, SnapshotRow)
-            .join(
-                SnapshotRow,
-                (SnapshotRow.tenant_id == RequirementSetRow.tenant_id)
-                & (SnapshotRow.id == RequirementSetRow.snapshot_id),
+            select(RequirementDecisionRow)
+            .where(
+                RequirementDecisionRow.tenant_id == tenant_id,
+                RequirementDecisionRow.source_document_id == document_id,
             )
-            .join(
-                SourceDocumentRow,
-                (SourceDocumentRow.tenant_id == RequirementSetRow.tenant_id)
-                & (SourceDocumentRow.id == RequirementSetRow.source_document_id),
+            .order_by(RequirementDecisionRow.id)
+        )
+        return [
+            RequirementDecision(
+                requirement=validate_stored_requirement(row.requirement),
+                decision=row.decision,
+                reason=row.reason,
             )
+            for row in session.scalars(query)
+        ]
+
+    def find_document_id(
+        self, session: Session, tenant_id: str, document: DocumentKey
+    ) -> int | None:
+        """Return the id of the row of the document, or None; never creates a row."""
+        query = select(SourceDocumentRow.id).where(
+            SourceDocumentRow.tenant_id == tenant_id, SourceDocumentRow.name == document.name
+        )
+        if document.repository is None:
+            # Only documents registered by name: a prd: file of some repository may have the
+            # same name, and a config must not reach it this way.
+            query = query.where(SourceDocumentRow.repository_id.is_(None))
+        else:
+            query = query.join(
+                RepositoryRow,
+                (RepositoryRow.tenant_id == SourceDocumentRow.tenant_id)
+                & (RepositoryRow.id == SourceDocumentRow.repository_id),
+            ).where(
+                RepositoryRow.host == document.repository.host,
+                RepositoryRow.external_id == document.repository.external_id,
+            )
+        return session.scalar(query)
+
+    def find_newest_set_row(
+        self, session: Session, tenant_id: str, document_id: int
+    ) -> RequirementSetRow | None:
+        """Return the last stored set of the document, whatever its prompt or model, or None."""
+        query = (
+            select(RequirementSetRow)
             .where(
                 RequirementSetRow.tenant_id == tenant_id,
-                SourceDocumentRow.name == name,
-                # Only documents registered by name: a prd: file of some repository may have the
-                # same name, and a config must not reach it this way.
-                SourceDocumentRow.repository_id.is_(None),
+                RequirementSetRow.source_document_id == document_id,
             )
             .order_by(RequirementSetRow.id.desc())
             .limit(1)
         )
-        with self.open_session() as session:
-            found = session.execute(query).first()
-            if found is None:
-                return None
-            requirement_set_id, snapshot_row = found
-            return RegisteredDocument(
-                snapshot=convert_snapshot_row(snapshot_row),
-                requirements=self.load_requirement_rows(session, tenant_id, requirement_set_id),
-            )
+        return session.scalars(query).first()
+
+    def convert_set_row(
+        self, session: Session, tenant_id: str, set_row: RequirementSetRow
+    ) -> StoredRequirementSet:
+        """Return a set row with its snapshot, version and requirements."""
+        snapshot_query = select(SnapshotRow).where(
+            SnapshotRow.tenant_id == tenant_id, SnapshotRow.id == set_row.snapshot_id
+        )
+        snapshot_row = session.scalars(snapshot_query).one()
+        return StoredRequirementSet(
+            set_id=set_row.id,
+            version_number=snapshot_row.version_number,
+            snapshot=convert_snapshot_row(snapshot_row),
+            requirements=self.load_requirement_rows(session, tenant_id, set_row.id),
+        )
 
     def save_ingest_result(
         self,
@@ -684,25 +831,26 @@ class PostgresSnapshotStore:
         )
         return session.scalar(query)
 
-    def load_previous_requirements(
+    def load_accepted_requirements(
         self, session: Session, tenant_id: str, document_id: int
     ) -> list[Requirement]:
-        """Return the requirements of the document's last stored set, or [] for a new document."""
-        # The last stored set, whatever its prompt or model. Once sets are approved, the ids are
-        # carried over from the last approved set instead (ADR-0014, point 4).
-        query = (
-            select(RequirementSetRow.id)
-            .where(
-                RequirementSetRow.tenant_id == tenant_id,
-                RequirementSetRow.source_document_id == document_id,
-            )
-            .order_by(RequirementSetRow.id.desc())
-            .limit(1)
+        """Return the requirements whose latest decision is "accepted", oldest decision first."""
+        latest_decisions = find_latest_decisions(
+            self.load_decisions(session, tenant_id, document_id)
         )
-        last_set_id = session.scalar(query)
-        if last_set_id is None:
+        return [
+            decision.requirement
+            for decision in latest_decisions.values()
+            if decision.decision == "accepted"
+        ]
+
+    def load_set_requirements(
+        self, session: Session, tenant_id: str, set_row: RequirementSetRow | None
+    ) -> list[Requirement]:
+        """Return the requirements of a set row, or [] for no row."""
+        if set_row is None:
             return []
-        return self.load_requirement_rows(session, tenant_id, last_set_id)
+        return self.load_requirement_rows(session, tenant_id, set_row.id)
 
     def find_next_free_number(
         self, session: Session, tenant_id: str, document_row: SourceDocumentRow
@@ -751,7 +899,13 @@ class PostgresSnapshotStore:
         # document of the tenant (a copy under a new name): it gets its own rows and ids, so the
         # next version of this document has a previous set to carry the ids over from.
 
-        previous_requirements = self.load_previous_requirements(session, tenant_id, document_row.id)
+        accepted_requirements = self.load_accepted_requirements(session, tenant_id, document_row.id)
+        last_stored_row = self.find_newest_set_row(session, tenant_id, document_row.id)
+        last_stored_requirements = self.load_set_requirements(session, tenant_id, last_stored_row)
+        # The accepted ids first, then those nobody has decided yet (ADR-0014, ADR-0018).
+        previous_requirements = choose_previous_requirements(
+            accepted_requirements, last_stored_requirements
+        )
         next_free_number = self.find_next_free_number(session, tenant_id, document_row)
         requirements, next_free_number = carry_over_requirement_ids(
             previous_requirements, requirement_set.requirements, next_free_number

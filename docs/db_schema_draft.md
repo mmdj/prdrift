@@ -107,7 +107,7 @@ Indexes: PK only. Queries: none beyond the FKs.
 - `INDEX (tenant_id, source_hash)` — query: *same file bytes again → reuse the snapshot*
   (`find_snapshot_by_source_hash()`, now a scan of every `snapshot.json`).
 
-### 2.5 `requirement_sets` — INSERT only, approval columns write-once
+### 2.5 `requirement_sets` — INSERT only
 
 One extraction result: one snapshot × one extraction prompt version × provider × model (the cache
 key of `load_requirements()` today).
@@ -122,17 +122,16 @@ key of `load_requirements()` today).
 | `provider`, `model` | `text NOT NULL` | |
 | `extraction_run_id` | `uuid NULL` | Ledger `run_id` of the extraction call, for its cost |
 | `created_at` | `timestamptz NOT NULL` | |
-| `approved_by` | `text NULL` | GitHub login or CLI user (F-04). Write-once |
-| `approved_at` | `timestamptz NULL` | Write-once |
-| `approval_source` | `text NULL` CHECK `IN ('pr_command', 'cli')` | `/drift approve` or `prdrift approve` |
+
+No approval columns: revision `0001` had `approved_by`, `approved_at`, `approval_source` and a
+"last approved set" index; revision `0002` dropped them, because a person decides on each
+requirement, not on a set (ADR-0018, §2.15).
 
 - FK `(tenant_id, source_document_id, snapshot_id)` → `snapshots (tenant_id, source_document_id, id)`:
   one FK for both columns, so the copied document id always is the snapshot's document (§1).
 - `UNIQUE (tenant_id, id)`.
 - `UNIQUE (tenant_id, snapshot_id, extraction_prompt_version, provider, model)` — query: *requirements
   already extracted for this key → 0 LLM calls* (`load_requirements()`).
-- `INDEX (tenant_id, source_document_id, approved_at DESC) WHERE approved_at IS NOT NULL` — query:
-  *the last approved set of a document*: what every PR check reads (F-04, ADR-0017).
 
 ### 2.6 `requirements` — INSERT only
 
@@ -157,7 +156,8 @@ key of `load_requirements()` today).
   document order* uses it together with `position`.
 - `INDEX (tenant_id, requirement_set_id, position)` — query: *load a set for a check or the CLI*.
 - No unique on `quote_key` inside a set: one sentence can hold two atomic requirements.
-- Carry-over of ids reads the whole previous approved set (tens of rows), so it needs no extra index.
+- Carry-over of ids reads the accepted decisions (§2.15) and the last stored set (tens of rows
+  each), so it needs no extra index.
 
 ### 2.7 `analysis_runs` — INSERT only
 
@@ -327,6 +327,34 @@ a new one (a comment on every push). Every run of a large PR also reads up to 30
   marker, publish nothing and log an error instead of creating another comment.
 - Test: a fake GitHub with 3001 comments and ours last → one `PATCH`, no `POST`.
 
+### 2.15 `requirement_decisions` — INSERT only (revision `0002`, ADR-0018)
+
+A person's decision on one requirement content. The latest row per (document, `quote_key`,
+`content_hash`) counts, so a person can change their mind and the audit keeps every decision. A
+decision stays in force while its quote is in the PRD, also when the model words it differently
+later (ADR-0018).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK | |
+| `tenant_id` | `text NOT NULL` | |
+| `source_document_id` | `bigint NOT NULL`, FK `(tenant_id, source_document_id)` | |
+| `requirement_set_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_set_id)` | The set the person saw: which version they decided on |
+| `quote_key` | `text NOT NULL` (sha256) | Identity of the requirement across versions |
+| `content_hash` | `text NOT NULL` (sha256) | What a check is sent: text, quote, category, flags, phase; not the id, not the anchor |
+| `decision` | `text NOT NULL` CHECK `IN ('accepted', 'not_a_requirement')` | Later values (defer to a phase, corrected wording) come at M4 |
+| `requirement` | `jsonb NOT NULL` | The requirement exactly as decided, for the audit and the "before" of a reworded one |
+| `decided_by` | `text NOT NULL` | GitHub login (`/drift approve`, `/drift reject`) or the user of the computer (`prdrift approve`) |
+| `decided_at` | `timestamptz NOT NULL` | |
+| `decision_source` | `text NOT NULL` CHECK `IN ('pr_command', 'cli')` | |
+| `reason` | `text NULL` | Why it is not a requirement, when the person said it (at most 200 characters from a PR comment) |
+
+- `UNIQUE (tenant_id, id)`.
+- `INDEX (tenant_id, source_document_id, id)` — query: *every decision of a document, oldest first*
+  (a PR check and `prdrift approve` read them all; tens of rows).
+- Two decisions at once are both stored; the later one counts. Nothing is lost, so no lock.
+- No unique key on (document, `quote_key`, `content_hash`): a changed mind is a new row.
+
 ---
 
 ## 3. ER diagram
@@ -339,6 +367,8 @@ erDiagram
     source_documents ||--o{ snapshots : "versions"
     snapshots ||--o{ requirement_sets : "extractions"
     requirement_sets ||--o{ requirements : contains
+    source_documents ||--o{ requirement_decisions : "decisions per content"
+    requirement_sets ||--o{ requirement_decisions : "decided in version"
     repositories ||--o{ analysis_runs : "PR checks"
     analysis_runs ||--o{ run_document_checks : "per document"
     requirement_sets ||--o{ run_document_checks : "checked against"
@@ -380,7 +410,14 @@ erDiagram
         text tenant_id FK
         bigint snapshot_id FK
         text extraction_prompt_version
-        timestamptz approved_at
+    }
+    requirement_decisions {
+        bigint id PK
+        text tenant_id FK
+        bigint source_document_id FK
+        text quote_key
+        text content_hash
+        text decision
     }
     requirements {
         bigint id PK
@@ -447,7 +484,7 @@ erDiagram
 | D-4 | `source_documents`: name, kind, location, feature | + `repository_id` for `prd:` files, + `next_requirement_number`; no `location`, no `feature` | `prd:` files stay supported (ADR-0017). The counter makes "never reused" safe under two parallel ingests (ADR-0014). `location` arrives with Drive links (M6), `features` with the tracker (M5) |
 | D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence (M3) |
 | D-6 | `llm_calls` (ledger) | `run_id` without a FK to `analysis_runs` | Calls are written during the run, the run row at its end (INSERT only); `prdrift ingest` makes calls with no PR run at all |
-| D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy, write-once approval + `approval_source` | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check needs "last approved set of document X" in one index lookup |
+| D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy; no approval columns since revision `0002` (decisions per requirement, §2.15) | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check reads the newest set and the decisions of the document |
 | D-8 | `webhook_deliveries`: DynamoDB with TTL from M7 | Postgres table, deleted after 30 days | Same idea in M2 form; DynamoDB stays the M7 plan |
 | D-9 | "All tables carry `tenant_id`" | + composite FKs `(tenant_id, id)`; `tenant_id` is a text slug | The FK pair makes a cross-tenant reference impossible, not only unlikely (AP-6). The slug keeps old ledger lines and cache keys (`local`) valid |
 | D-11 | — | Copied parent ids pinned by a shared composite FK (`requirement_statuses.requirement_set_id`, `requirement_sets.source_document_id`) | Two paths to one parent must agree inside a tenant too; found in review 2026-11-12 (a status could name a requirement of another set) |

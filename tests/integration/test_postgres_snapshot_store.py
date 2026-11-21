@@ -9,12 +9,13 @@ import threading
 
 import pytest
 from sqlalchemy import Connection, delete, func, insert, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, NoResultFound
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.postgres import (
     PostgresSnapshotStore,
     RepositoryRow,
+    RequirementDecisionRow,
     RequirementRow,
     RequirementSetRow,
     SnapshotRow,
@@ -29,7 +30,7 @@ from prdrift.application.snapshot_store import (
     RepositoryKey,
     RequirementSet,
 )
-from prdrift.domain.models import Anchor, DocComment, Snapshot
+from prdrift.domain.models import Anchor, DocComment, RequirementDecision, Snapshot
 from prdrift.domain.snapshot import compute_sha256
 from tests.fakes import FakeLLMClient, make_requirement
 
@@ -420,13 +421,21 @@ def read_document_names(connection: Connection) -> list[tuple[str, int | None]]:
     return [(row.name, row.repository_id) for row in connection.execute(query)]
 
 
+def load_newest(store, name, tenant_id=LOCAL_TENANT_ID):
+    """Return the newest set of the document registered under the name, or None."""
+    review_state = store.load_document_review(tenant_id, DocumentKey(name=name))
+    if review_state is None:
+        return None
+    return review_state.newest
+
+
 def test_registered_name_gives_its_last_stored_set(connection):
     store = PostgresSnapshotStore(connection)
     pricing = DocumentKey(name="pricing")
     save_version(store, "# v1\n", ["a"], document=pricing)
     save_version(store, "# v2\n", ["b", "a"], document=pricing)
 
-    registered = store.load_registered_document(LOCAL_TENANT_ID, "pricing")
+    registered = load_newest(store, "pricing", LOCAL_TENANT_ID)
 
     assert registered.snapshot.markdown == "# v2\n"
     assert [(item.req_id, item.quote) for item in registered.requirements] == [
@@ -439,7 +448,7 @@ def test_unknown_name_gives_none(connection):
     store = PostgresSnapshotStore(connection)
     save_version(store, "# v1\n", ["a"], document=DocumentKey(name="pricing"))
 
-    assert store.load_registered_document(LOCAL_TENANT_ID, "checkout") is None
+    assert load_newest(store, "checkout", LOCAL_TENANT_ID) is None
 
 
 def test_prd_file_of_a_repository_is_not_found_by_name(connection):
@@ -448,7 +457,7 @@ def test_prd_file_of_a_repository_is_not_found_by_name(connection):
     file_document = DocumentKey(name="docs/pricing.md", repository=SHOP_REPOSITORY)
     save_version(store, "# v1\n", ["a"], document=file_document)
 
-    assert store.load_registered_document(LOCAL_TENANT_ID, "docs/pricing.md") is None
+    assert load_newest(store, "docs/pricing.md", LOCAL_TENANT_ID) is None
 
 
 def test_same_name_in_another_tenant_is_another_document(connection):
@@ -460,8 +469,8 @@ def test_same_name_in_another_tenant_is_another_document(connection):
         store, "# other pricing\n", ["b", "c"], document=pricing, tenant_id=other_tenant_id
     )
 
-    local_document = store.load_registered_document(LOCAL_TENANT_ID, "pricing")
-    other_document = store.load_registered_document(other_tenant_id, "pricing")
+    local_document = load_newest(store, "pricing", LOCAL_TENANT_ID)
+    other_document = load_newest(store, "pricing", other_tenant_id)
 
     assert local_document.snapshot.markdown == "# local pricing\n"
     assert [item.quote for item in local_document.requirements] == ["a"]
@@ -550,7 +559,7 @@ def test_older_version_uploaded_again_becomes_the_current_version(connection):
 
     save_version(store, "# v1\n", ["a"], document=pricing)
 
-    registered = store.load_registered_document(LOCAL_TENANT_ID, "pricing")
+    registered = load_newest(store, "pricing", LOCAL_TENANT_ID)
     assert registered.snapshot.markdown == "# v1\n"
     assert [item.quote for item in registered.requirements] == ["a"]
     version_numbers = connection.scalars(
@@ -598,7 +607,7 @@ def test_copy_under_a_new_name_gets_its_own_rows_and_carries_its_ids(connection,
     assert first_client.call_count == 1
     assert copy_result.reused_snapshot
     assert copy_result.reused_requirements
-    copy_document = store.load_registered_document(LOCAL_TENANT_ID, "carry-demo")
+    copy_document = load_newest(store, "carry-demo", LOCAL_TENANT_ID)
     assert copy_document.snapshot.source_name == "carry_demo.md"
     assert count_rows(connection, SnapshotRow) == 2
     assert count_rows(connection, RequirementSetRow) == 2
@@ -664,3 +673,176 @@ def test_reused_set_gets_its_anchors_computed_again(connection, tmp_path):
 
     assert fake_client.call_count == 1
     assert [requirement.anchor_id for requirement in second.requirements] == ["p-0001"]
+
+
+# Decisions on requirements (PRD F-04, ADR-0018).
+
+
+def decide(
+    store, name, req_ids, decision="accepted", decided_by="pm-bob", tenant_id=LOCAL_TENANT_ID
+):
+    """Store a decision on these requirements of the newest set of a registered document."""
+    newest = load_newest(store, name, tenant_id)
+    decisions = [
+        RequirementDecision(requirement=requirement, decision=decision)
+        for requirement in newest.requirements
+        if requirement.req_id in req_ids
+    ]
+    store.save_requirement_decisions(tenant_id, newest.set_id, decisions, decided_by, "cli")
+
+
+def load_decisions(store, name):
+    review_state = store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name=name))
+    return [(item.requirement.req_id, item.decision) for item in review_state.decisions]
+
+
+def test_a_new_document_has_no_decision(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a"], document=DocumentKey(name="pricing"))
+
+    review_state = store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name="pricing"))
+
+    assert review_state.newest.version_number == 1
+    assert review_state.decisions == []
+
+
+def test_decisions_are_kept_in_order_and_with_their_author(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a", "b"], document=DocumentKey(name="pricing"))
+
+    decide(store, "pricing", ["REQ-001"])
+    decide(store, "pricing", ["REQ-002"], decision="not_a_requirement", decided_by="pm-carol")
+
+    assert load_decisions(store, "pricing") == [
+        ("REQ-001", "accepted"),
+        ("REQ-002", "not_a_requirement"),
+    ]
+    authors = connection.scalars(
+        select(RequirementDecisionRow.decided_by).order_by(RequirementDecisionRow.id)
+    ).all()
+    assert authors == ["pm-bob", "pm-carol"]
+
+
+def test_a_changed_mind_adds_a_row_and_keeps_the_old_one(connection):
+    # INSERT only: the audit keeps every decision; the latest one counts (ADR-0018).
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a"], document=DocumentKey(name="pricing"))
+
+    decide(store, "pricing", ["REQ-001"], decision="not_a_requirement")
+    decide(store, "pricing", ["REQ-001"])
+
+    assert load_decisions(store, "pricing") == [
+        ("REQ-001", "not_a_requirement"),
+        ("REQ-001", "accepted"),
+    ]
+
+
+def test_decisions_of_one_document_stay_with_it(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# pricing\n", ["a"], document=DocumentKey(name="pricing"))
+    save_version(store, "# checkout\n", ["a"], document=DocumentKey(name="checkout"))
+
+    decide(store, "pricing", ["REQ-001"])
+
+    assert load_decisions(store, "checkout") == []
+
+
+def test_ids_come_from_the_accepted_requirements_first_then_from_the_last_stored(connection):
+    # The owner's case: v1 a, b accepted; v2 a, c not decided; v3 a, b, c. b keeps the number
+    # people accepted, c the number it got in v2.
+    store = PostgresSnapshotStore(connection)
+    pricing = DocumentKey(name="pricing")
+    assert save_version(store, "# v1\n", ["a", "b"], document=pricing) == [
+        ("REQ-001", "a"),
+        ("REQ-002", "b"),
+    ]
+    decide(store, "pricing", ["REQ-001", "REQ-002"])
+    assert save_version(store, "# v2\n", ["a", "c"], document=pricing) == [
+        ("REQ-001", "a"),
+        ("REQ-003", "c"),
+    ]
+
+    third = save_version(store, "# v3\n", ["a", "b", "c"], document=pricing)
+
+    assert third == [("REQ-001", "a"), ("REQ-002", "b"), ("REQ-003", "c")]
+
+
+def test_prd_file_review_is_found_by_repository_and_path(connection):
+    store = PostgresSnapshotStore(connection)
+    file_document = DocumentKey(name="docs/pricing.md", repository=SHOP_REPOSITORY)
+    other_repository = RepositoryKey(host="github", external_id=42, full_name="octo-org/admin")
+    save_version(store, "# v1\n", ["a"], document=file_document)
+
+    found = store.load_document_review(LOCAL_TENANT_ID, file_document)
+    in_other_repository = store.load_document_review(
+        LOCAL_TENANT_ID, file_document.model_copy(update={"repository": other_repository})
+    )
+
+    assert [item.quote for item in found.newest.requirements] == ["a"]
+    assert in_other_repository is None
+
+
+def test_a_decision_on_a_set_of_another_tenant_is_refused(connection):
+    store = PostgresSnapshotStore(connection)
+    other_tenant_id = add_other_tenant(connection)
+    save_version(store, "# v1\n", ["a"], document=DocumentKey(name="pricing"))
+    newest = load_newest(store, "pricing")
+    decision = RequirementDecision(requirement=newest.requirements[0], decision="accepted")
+
+    with pytest.raises(NoResultFound):
+        store.save_requirement_decisions(
+            other_tenant_id, newest.set_id, [decision], "intruder", "pr_command"
+        )
+
+    assert load_decisions(store, "pricing") == []
+
+
+def test_two_decisions_at_once_are_both_kept(migrated_database):
+    # Committed rows from two threads, so the engine itself and a clean-up at the end (see the
+    # parallel snapshot test above). Nothing is lost; the later row counts.
+    name = "decision-race"
+    store = PostgresSnapshotStore(migrated_database)
+    save_version(store, "# v1\n", ["a"], document=DocumentKey(name=name))
+    both_ready = threading.Barrier(2)
+
+    def decide_after_the_other(decision):
+        both_ready.wait(timeout=10)
+        decide(store, name, ["REQ-001"], decision=decision)
+
+    threads = [
+        threading.Thread(target=decide_after_the_other, args=(decision,))
+        for decision in ("accepted", "not_a_requirement")
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        decisions = load_decisions(store, name)
+    finally:
+        with migrated_database.begin() as connection:
+            connection.execute(
+                delete(RequirementDecisionRow).where(
+                    RequirementDecisionRow.decided_by == "pm-bob",
+                    RequirementDecisionRow.source_document_id.in_(
+                        select(SourceDocumentRow.id).where(SourceDocumentRow.name == name)
+                    ),
+                )
+            )
+        delete_document_rows(migrated_database, name)
+
+    assert sorted(decision for _, decision in decisions) == ["accepted", "not_a_requirement"]
+
+
+def test_a_reason_is_stored_with_a_decision(connection):
+    store = PostgresSnapshotStore(connection)
+    save_version(store, "# v1\n", ["a"], document=DocumentKey(name="pricing"))
+    newest = load_newest(store, "pricing")
+    decision = RequirementDecision(
+        requirement=newest.requirements[0], decision="not_a_requirement", reason="a goal"
+    )
+
+    store.save_requirement_decisions(LOCAL_TENANT_ID, newest.set_id, [decision], "pm-bob", "cli")
+
+    review_state = store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name="pricing"))
+    assert review_state.decisions[0].reason == "a goal"

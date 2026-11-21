@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from prdrift.adapters.storage.postgres import (
     RepositoryRow,
+    RequirementDecisionRow,
     RequirementRow,
     RequirementSetRow,
     SnapshotRow,
@@ -282,12 +283,66 @@ def test_a_repository_on_an_unknown_host_is_refused(session):
         session.flush()
 
 
-def test_an_approval_from_an_unknown_source_is_refused(session):
-    document_id = add_document(session)
-    snapshot_id = add_snapshot(session, document_id)
-    session.add(make_requirement_set(snapshot_id, document_id, approval_source="email"))
+def make_decision(**changes: object) -> RequirementDecisionRow:
+    """Return a valid decision on a new set of tenant 'local'; changes replace single fields."""
+    fields: dict[str, object] = {
+        "tenant_id": "local",
+        "quote_key": SAMPLE_HASH,
+        "content_hash": SAMPLE_HASH,
+        "decision": "accepted",
+        "requirement": {"req_id": "REQ-001", "text": "Rule.", "quote": "x", "category": "other"},
+        "decided_by": "pm-alice",
+        "decided_at": datetime.now(UTC),
+        "decision_source": "cli",
+    }
+    fields.update(changes)
+    return RequirementDecisionRow(**fields)
 
-    with pytest.raises(IntegrityError, match="ck_requirement_sets_approval_source_known"):
+
+def add_decision(session: Session, **changes: object) -> None:
+    """Insert one decision on a new document and set, then send it to the database."""
+    set_id = add_requirement_set(session)
+    set_row = session.get(RequirementSetRow, set_id)
+    decision_fields = {
+        "source_document_id": set_row.source_document_id,
+        "requirement_set_id": set_id,
+        **changes,
+    }
+    session.add(make_decision(**decision_fields))
+    session.flush()
+
+
+@pytest.mark.parametrize("decision", ["accepted", "not_a_requirement"])
+def test_a_known_decision_is_stored(session, decision):
+    add_decision(session, decision=decision)
+
+
+@pytest.mark.parametrize(
+    ("changes", "constraint"),
+    [
+        ({"decision": "maybe"}, "ck_requirement_decisions_decision_known"),
+        ({"decision_source": "email"}, "ck_requirement_decisions_decision_source_known"),
+        ({"quote_key": "not-a-hash"}, "ck_requirement_decisions_quote_key_sha256"),
+        ({"content_hash": "not-a-hash"}, "ck_requirement_decisions_content_hash_sha256"),
+    ],
+    ids=["decision", "source", "quote key", "content hash"],
+)
+def test_a_decision_with_an_unknown_value_is_refused(session, changes, constraint):
+    with pytest.raises(IntegrityError, match=constraint):
+        add_decision(session, **changes)
+
+
+@pytest.mark.parametrize("missing_column", ["decided_by", "decided_at", "requirement"])
+def test_a_decision_without_its_author_time_or_content_is_refused(session, missing_column):
+    with pytest.raises(IntegrityError, match="not-null"):
+        add_decision(session, **{missing_column: None})
+
+
+def test_a_decision_on_a_set_that_does_not_exist_is_refused(session):
+    document_id = add_document(session)
+    session.add(make_decision(source_document_id=document_id, requirement_set_id=MISSING_ID))
+
+    with pytest.raises(IntegrityError, match="fk_requirement_decisions_set"):
         session.flush()
 
 

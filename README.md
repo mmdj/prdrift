@@ -57,7 +57,9 @@ and six code changes against it, the same data the cost baseline below is measur
 uv run --env-file .env prdrift check cases/criteria.md --diff cases/case2.diff
 ```
 
-The first run extracts the requirements and says `requirements: new`; a repeat reuses them:
+The first run extracts the requirements and says `requirements: new`; a repeat reuses them. This is
+a local trial: it checks every extracted requirement, while PR checks use only the accepted ones
+(see "Approve the requirements").
 
 ```text
 requirements: reused
@@ -104,6 +106,7 @@ the server log).
 `POST /v1/webhooks/github` takes signed `pull_request` and `issue_comment` events, answers 202 at
 once and runs the check in the background. A new or reopened PR, a push, "ready for review" and a
 `/drift check` comment from the owner, a member or a collaborator start a check; drafts are skipped.
+The same people can comment `/drift approve` and `/drift reject` (see "Approve the requirements").
 The result is one PR comment, updated in place by the next run. A repeated delivery answers
 `duplicate`, and the same diff against the same PRD comes from the cache with no LLM call.
 
@@ -153,6 +156,11 @@ is read before the first one is checked, so a bad last PRD costs nothing either)
   or a symlink that does not point to a file in the repository;
 - a `document:` name that nobody registered;
 - a diff over 200 000 characters, or one GitHub refuses as too large.
+
+A decision command that cannot be done (a name that no `documents` entry has, an id the newest
+version does not have, `/drift reject` without ids, a server with file storage, a document with no
+stored list yet) is answered with "Nothing decided: {reason}" on top of the normal check, so a typo
+never hides the check. A decision stored before a later problem is still named in that comment.
 
 Any other failure publishes nothing, a wrong token or GitHub being down included, because the PR
 cannot fix it: the server log has the run id, repository and PR number, and a new push or
@@ -244,9 +252,73 @@ uv run --env-file .env prdrift ingest cases/prd_discount.docx --name discounts
   so give each its own `--name`.
 - A copy of a registered file under a new name becomes a document of its own. Its requirements are
   copied from the stored ones, with no new LLM call.
-- A PR check of a `document:` entry loads the document's last stored requirements by name and reads
+- A PR check of a `document:` entry loads the newest version and its decisions by name and reads
   no file from the repository. An unknown name gives a PR comment that names the entry, and no check
-  runs. Once approval exists, a check will use the last approved requirements (F-04).
+  runs. Only accepted requirements are checked (see the next section).
+
+## Approve the requirements
+
+The model extracts the requirements, and a model can misread a sentence, drop a flag or miss a
+requirement. So a person decides on each extracted requirement, and PR checks use only the ones
+that person accepted (PRD F-04, [ADR-0018](docs/adr/0018-per-requirement-decisions.md)). A
+decision stays in force while its PRD sentence is unchanged: what was accepted is never asked
+again, also in later versions of the PRD, and only new sentences wait. This needs
+`PRDRIFT_STORAGE=postgres`; run `alembic upgrade head` after an update (decisions came with
+revision `0002`).
+
+- **From the CLI**, for a registered document, one question per waiting requirement:
+
+  ```bash
+  uv run --env-file .env prdrift approve discounts
+  ```
+
+  ```
+  discounts version 2: 6 checked, 1 waiting, 0 not a requirement, 0 read anew, 0 lost
+  [1/1]
+    new       REQ-008 | functional | - | Gift cards get no discount.
+              quote: "Gift cards get no discount."
+    [a]ccept, [r] not a requirement, [s]kip, accept [A]ll remaining, [q]uit: a
+  saved: 1 accepted, 0 not a requirement, 0 still waiting
+  ```
+
+  After `r` it asks for an optional reason. `--all` also lists the accepted requirements and those
+  marked "not a requirement". Without a console nothing is decided.
+
+  To decide on given requirements with no questions, also on ones decided before (a changed
+  mind):
+
+  ```bash
+  uv run --env-file .env prdrift approve discounts REQ-003 REQ-004
+  uv run --env-file .env prdrift reject discounts REQ-006 --reason "a goal, not a rule"
+  ```
+- **In a pull request**, with a `document:` name or a `prd:` path from `.prdrift.yml` of the base
+  branch:
+  - `/drift approve {name}` accepts every waiting requirement of the newest version;
+  - `/drift approve {name} REQ-003 REQ-004` accepts only those (spaces or commas between ids);
+  - `/drift reject {name} REQ-006 a goal, not a rule` marks them "not a requirement", with an
+    optional reason: never checked, never asked again.
+
+  The check then runs, and the comment starts with the ids that were decided; an id that has this
+  decision already is not stored again. At M2 anyone with
+  access to the repository (owner, member, collaborator) may decide; roles come at M6. A comment
+  from anyone else does nothing, and `triggers.comment_command: false` turns every comment command
+  off.
+
+Accepted requirements are checked at once, even while others of the same version wait; the PR
+comment lists the waiting ones under "Waiting for the PM", each with its PRD sentence and flags,
+and its example commands use ids that really wait. A document with nothing accepted is not
+checked. A `prd:` file is still extracted on the first run, so that there is something to decide
+on.
+
+Any change of the PRD extracts the whole document again, and the model may word an unchanged
+requirement differently or drop it. That never switches a check off: while the PRD sentence is
+the same, the accepted requirement stays checked. A new wording is shown as "new reading" with
+what it changes (`/drift approve {name} {id}` takes it instead), and a dropped one as "lost"
+(still checked; it can be rejected by its id). A changed mind is a new decision; the earlier ones
+stay for the audit.
+
+The default file storage keeps no decisions: there a check uses the newest list, and the comment
+says that nobody approved it.
 
 ## Repository config
 
@@ -295,10 +367,11 @@ code 1.
 The model returns requirements without numbers; our code numbers them `REQ-001`, `REQ-002`, … (three
 digits or more, so `REQ-1000` follows `REQ-999`) and never renumbers. Identity across runs is a hash of the normalised quote (`quote_key`), not the
 number ([ADR-0014](docs/adr/0014-requirement-ids-assigned-by-code.md)). With `PRDRIFT_STORAGE=postgres`
-a new version of a document keeps the ids of its previous version: a requirement with the same
+a new version of a document keeps the ids of its earlier versions: a requirement with the same
 quote keeps its id, a new or edited one gets the next free number, and the number of a removed
-requirement is never given to another one. The file storage numbers every version from
-`REQ-001`.
+requirement is never given to another one. The ids come from the accepted requirements first,
+then from the ones nobody decided yet, so a requirement that comes back keeps the number people know. The
+file storage numbers every version from `REQ-001`.
 
 ## Cost baseline
 

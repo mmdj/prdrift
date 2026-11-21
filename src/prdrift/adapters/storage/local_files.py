@@ -17,7 +17,8 @@ never write into the real data/ folder by forgetting it.
 
 Files have one tenant, the local one: tenant_id is not part of a path, and LocalFileStore refuses
 any other tenant instead of handing it the local data. Files know no documents either, only
-snapshot texts: a document name is not stored, so registered documents (ADR-0017) need Postgres.
+snapshot texts: a document name is not stored, so registered documents (ADR-0017) and the
+approval of requirement lists (PRD F-04) need Postgres.
 """
 
 import json
@@ -27,12 +28,13 @@ from pathlib import Path, PurePosixPath
 
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.snapshot_store import (
+    DecisionSource,
     DocumentKey,
+    DocumentReviewState,
     ExtractionKey,
-    RegisteredDocument,
     RequirementSet,
 )
-from prdrift.domain.models import CheckResult, Requirement, Snapshot
+from prdrift.domain.models import CheckResult, Requirement, RequirementDecision, Snapshot
 from prdrift.domain.requirements import validate_stored_requirement
 from prdrift.domain.snapshot import compute_sha256
 
@@ -221,6 +223,10 @@ def save_cached_check_result(cache_key: str, check_result: CheckResult, data_dir
 class LocalFileStore:
     """Snapshots and requirement sets as files under one data folder (the SnapshotStore port)."""
 
+    # Files know no document versions, so there is nothing to decide on: PR checks use the newest
+    # list and the comment says that nobody approved it.
+    keeps_approvals = False
+
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
 
@@ -274,15 +280,27 @@ class LocalFileStore:
         )
         return requirement_set.requirements
 
-    def load_registered_document(self, tenant_id: str, name: str) -> RegisteredDocument | None:
-        """Return None: files keep no document names, so no document is registered here."""
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
+        """Return None: files keep no documents, so no document has stored sets here."""
         self.refuse_other_tenant(tenant_id)
         logger.warning(
-            "file storage keeps no registered documents, so %r is not found; "
-            "use PRDRIFT_STORAGE=postgres",
-            name,
+            "file storage keeps no documents, so %r is not found; use PRDRIFT_STORAGE=postgres",
+            document.name,
         )
         return None
+
+    def save_requirement_decisions(
+        self,
+        tenant_id: str,
+        set_id: int,
+        decisions: list[RequirementDecision],
+        decided_by: str,
+        source: DecisionSource,
+    ) -> None:
+        """Raise ValueError: files keep no decisions."""
+        raise ValueError("file storage keeps no approvals; use PRDRIFT_STORAGE=postgres")
 
     # Not part of the port: the webhook flow gets these three as plain functions (bound methods).
     def save_source_document(self, text: str, repository_path: str) -> Path:

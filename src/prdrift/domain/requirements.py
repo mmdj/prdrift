@@ -5,6 +5,7 @@ grounding check (domain/grounding.py) both use it, so they can never disagree.
 """
 
 import hashlib
+import json
 import logging
 import re
 from typing import Any
@@ -160,3 +161,35 @@ def carry_over_requirement_ids(
             next_number += 1
         renumbered.append(requirement.model_copy(update={"req_id": req_id}))
     return renumbered, next_number
+
+
+def choose_previous_requirements(
+    accepted_requirements: list[Requirement], last_stored_requirements: list[Requirement]
+) -> list[Requirement]:
+    """Return the requirements a new version takes its ids from: the accepted ones first.
+
+    The accepted requirements are what people know and what statuses refer to (F-04), so their
+    ids win. The last stored set adds the ids of requirements that nobody has decided yet, so they
+    keep their numbers too. An id follows one quote_key, so the two lists never give one id to two
+    different requirements; each id is kept once, because one requirement may have been accepted
+    in two readings.
+    """
+    previous_requirements = []
+    seen_ids = set()
+    for requirement in accepted_requirements + last_stored_requirements:
+        if requirement.req_id in seen_ids:
+            continue
+        seen_ids.add(requirement.req_id)
+        previous_requirements.append(requirement)
+    return previous_requirements
+
+
+def make_content_hash(requirement: Requirement) -> str:
+    """Return the sha256 of what a check is sent of one requirement: a decision follows it.
+
+    The id and the anchor are left out: the id is a display number (ADR-0014), and the anchor is
+    computed again on every run. Everything else counts, because another text, category or flag
+    can change a check (ADR-0018).
+    """
+    content = requirement.model_dump(mode="json", exclude={"anchor_id", "req_id"})
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()

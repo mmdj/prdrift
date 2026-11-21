@@ -3,6 +3,10 @@
 Usage:
     prdrift ingest cases/prd_discount.docx --provider groq
     prdrift ingest cases/prd_discount.docx --name discounts
+    prdrift approve discounts
+    prdrift approve discounts --all
+    prdrift approve discounts REQ-003 REQ-004
+    prdrift reject discounts REQ-006 --reason "a goal, not a rule"
     prdrift check cases/criteria.md --diff cases/case3.diff
     prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
     prdrift ledger
@@ -13,6 +17,7 @@ Exit codes: 0 success, 1 an error while working (git, the model's answer, bad in
 """
 
 import argparse
+import getpass
 import logging
 import sys
 from collections import defaultdict
@@ -44,9 +49,23 @@ from prdrift.application.llm_client import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from prdrift.application.snapshot_store import DocumentKey
+from prdrift.application.requirement_decisions import (
+    DecisionError,
+    choose_decided_requirements,
+    describe_decision,
+    review_newest_version,
+)
+from prdrift.application.snapshot_store import DocumentKey, DocumentReviewState, SnapshotStore
+from prdrift.application.triggers import MAX_REASON_CHARACTERS, DecisionCommand
 from prdrift.domain.cost import format_cost
-from prdrift.domain.models import CheckResult, Requirement
+from prdrift.domain.models import (
+    CheckResult,
+    Decision,
+    Requirement,
+    RequirementDecision,
+    RequirementReview,
+)
+from prdrift.domain.requirement_review import review_requirements
 from prdrift.domain.requirements import collapse_whitespace
 
 logger = logging.getLogger(__name__)
@@ -65,6 +84,7 @@ EXPECTED_ERRORS = (
     LLMProviderError,
     ValidationError,
     ValueError,
+    DecisionError,
 )
 
 
@@ -85,6 +105,32 @@ def build_parser() -> argparse.ArgumentParser:
             "register the PRD under this name, for 'document: {name}' in .prdrift.yml; "
             "the same name again stores a new version (default: the file name)"
         ),
+    )
+
+    approve_parser = subcommands.add_parser(
+        "approve",
+        help="decide on each new or reworded requirement of a registered document (accepted "
+        "ones are checked in PRs)",
+    )
+    approve_parser.add_argument("name", help="the name the document was registered under")
+    approve_parser.add_argument(
+        "req_ids",
+        nargs="*",
+        metavar="REQ-ID",
+        help="accept only these requirements, with no questions (also one decided before)",
+    )
+    approve_parser.add_argument(
+        "--all", action="store_true", help="also list the requirements accepted already"
+    )
+
+    reject_parser = subcommands.add_parser(
+        "reject",
+        help="mark requirements of a registered document as not a requirement: never checked",
+    )
+    reject_parser.add_argument("name", help="the name the document was registered under")
+    reject_parser.add_argument("req_ids", nargs="+", metavar="REQ-ID", help="the requirements")
+    reject_parser.add_argument(
+        "--reason", help="why it is not a requirement, for whoever asks later"
     )
 
     check_parser = subcommands.add_parser(
@@ -234,6 +280,166 @@ def run_ingest(arguments: argparse.Namespace) -> None:
     )
 
 
+# One key per answer to a requirement question; anything else skips the requirement.
+ANSWER_HELP = "[a]ccept, [r] not a requirement, [s]kip, accept [A]ll remaining, [q]uit"
+
+
+def format_requirement_line(label: str, requirement: Requirement) -> str:
+    """Return one line of the approval view: label, id, category, flags and text."""
+    return (
+        f"  {label:<9} {requirement.req_id} | {requirement.category} | "
+        f"{format_flags(requirement)} | {requirement.text}"
+    )
+
+
+def load_review_state(snapshot_store: SnapshotStore, name: str) -> DocumentReviewState:
+    """Return the newest set and the decisions of a registered document; ValueError if unknown."""
+    review_state = snapshot_store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name=name))
+    if review_state is None:
+        raise ValueError(
+            f"no document is registered under the name {name!r}; "
+            f"register it with 'prdrift ingest {{file}} --name {name}'"
+        )
+    return review_state
+
+
+def print_review_summary(
+    name: str, version_number: int, review: RequirementReview, is_listing_all: bool
+) -> None:
+    """Print the counts, the requirements in force with --all, new readings and lost ones."""
+    print(
+        f"{name} version {version_number}: {len(review.checked)} checked, "
+        f"{len(review.waiting)} waiting, {len(review.not_a_requirement)} not a requirement, "
+        f"{len(review.new_readings)} read anew, {len(review.lost)} lost"
+    )
+    if is_listing_all:
+        for requirement in review.accepted:
+            print(format_requirement_line("accepted", requirement))
+        for requirement in review.not_a_requirement:
+            print(format_requirement_line("not a req", requirement))
+    # Nothing to decide below: the accepted content stays checked, these are only told.
+    for reading in review.new_readings:
+        print(format_requirement_line("read anew", reading.after))
+        print(f"            still checked as accepted: {reading.before.text}")
+    for requirement in review.lost:
+        print(format_requirement_line("lost", requirement))
+        print("            still checked; the PRD has its sentence, the new extraction dropped it")
+
+
+def ask_answer(question: str) -> str:
+    """Return the answer to one question, or "q" when there is no console to answer on."""
+    try:
+        return input(question).strip()
+    except EOFError:
+        # No console (a script or CI): nothing more is decided without a person.
+        return "q"
+
+
+def ask_decisions(review: RequirementReview) -> list[RequirementDecision]:
+    """Ask about every waiting requirement and return the decisions, in the order asked."""
+    waiting = review.waiting
+    decisions = []
+    is_accepting_the_rest = False
+    for number, requirement in enumerate(waiting, start=1):
+        print(f"[{number}/{len(waiting)}]")
+        print(format_requirement_line("new", requirement))
+        print(f'            quote: "{requirement.quote}"')
+        if is_accepting_the_rest:
+            decisions.append(RequirementDecision(requirement=requirement, decision="accepted"))
+            continue
+        # "A" and "a" mean different things, so the case of the answer counts.
+        answer = ask_answer(f"  {ANSWER_HELP}: ")
+        if answer == "q":
+            break
+        if answer == "A":
+            is_accepting_the_rest = True
+            decisions.append(RequirementDecision(requirement=requirement, decision="accepted"))
+        elif answer == "a":
+            decisions.append(RequirementDecision(requirement=requirement, decision="accepted"))
+        elif answer == "r":
+            # Optional: the person who asks later sees why it is not a requirement.
+            reason = ask_answer("  why (optional, Enter to skip): ")
+            if reason in ("", "q"):
+                reason = None
+            decisions.append(
+                RequirementDecision(
+                    requirement=requirement, decision="not_a_requirement", reason=reason
+                )
+            )
+        elif answer != "s":
+            print("  not understood: skipped")
+    return decisions
+
+
+def decide_by_ids(name: str, decision: Decision, req_ids: list[str], reason: str | None) -> None:
+    """Store one decision on the named requirements, with no questions, and print what changed.
+
+    The same rules as "/drift approve" and "/drift reject" in a PR (application/requirement_
+    decisions.py): ids of the newest version or lost ones, an id with this decision already is
+    not stored again, a decision on an accepted one changes the PM's mind.
+    """
+    if reason is not None:
+        reason = reason[:MAX_REASON_CHARACTERS]
+    command = DecisionCommand(
+        decision=decision,
+        document_name=name,
+        req_ids=tuple(req_id.upper() for req_id in req_ids),
+        reason=reason,
+    )
+    snapshot_store = make_snapshot_store(config.STORAGE, config.DATA_DIR)
+    review_state = load_review_state(snapshot_store, name)
+    newest = review_state.newest
+    decided, decided_already = choose_decided_requirements(
+        command, review_newest_version(review_state), newest.requirements
+    )
+    if decided:
+        decisions = [
+            RequirementDecision(requirement=requirement, decision=decision, reason=reason)
+            for requirement in decided
+        ]
+        snapshot_store.save_requirement_decisions(
+            LOCAL_TENANT_ID, newest.set_id, decisions, getpass.getuser(), "cli"
+        )
+    print(describe_decision(command, newest.version_number, decided, decided_already))
+
+
+def run_reject(arguments: argparse.Namespace) -> None:
+    """Mark the named requirements as not a requirement (F-04, ADR-0018)."""
+    decide_by_ids(arguments.name, "not_a_requirement", arguments.req_ids, arguments.reason)
+
+
+def run_approve(arguments: argparse.Namespace) -> None:
+    """Ask a decision on each new requirement of a document and store them (F-04, ADR-0018)."""
+    name = arguments.name
+    if arguments.req_ids:
+        decide_by_ids(name, "accepted", arguments.req_ids, reason=None)
+        return
+    snapshot_store = make_snapshot_store(config.STORAGE, config.DATA_DIR)
+    review_state = load_review_state(snapshot_store, name)
+    newest = review_state.newest
+    review = review_requirements(
+        newest.requirements, review_state.decisions, newest.snapshot.markdown
+    )
+    print_review_summary(name, newest.version_number, review, arguments.all)
+    if not review.waiting:
+        print("nothing waits for a decision")
+        return
+
+    decisions = ask_decisions(review)
+    if not decisions:
+        print("nothing decided")
+        return
+    # The set shown above, by its id: a decision belongs to exactly the content the person saw.
+    snapshot_store.save_requirement_decisions(
+        LOCAL_TENANT_ID, newest.set_id, decisions, getpass.getuser(), "cli"
+    )
+    accepted_count = sum(1 for decision in decisions if decision.decision == "accepted")
+    print(
+        f"saved: {accepted_count} accepted, {len(decisions) - accepted_count} not a requirement, "
+        f"{len(review.waiting) - len(decisions)} still waiting"
+    )
+
+
 def read_diff(arguments: argparse.Namespace) -> str:
     """Return the diff from --diff, or from git with --repo, --base and --head."""
     if arguments.diff is not None:
@@ -358,6 +564,9 @@ def describe_error(error: Exception) -> str:
     """Return a short message for an expected error: one line, or one line per config problem."""
     if isinstance(error, LLMTimeoutError):
         return describe_timeout(error)
+    if isinstance(error, DecisionError):
+        # Already one line that names the document and the id.
+        return str(error)
     if isinstance(error, config.RepositoryConfigError):
         # Already says the file and the line or field; one line per problem, kept as it is.
         return str(error)
@@ -385,6 +594,8 @@ def describe_error(error: Exception) -> str:
 
 COMMANDS = {
     "ingest": run_ingest,
+    "approve": run_approve,
+    "reject": run_reject,
     "check": run_check,
     "ledger": run_ledger,
     "config": run_config,
@@ -408,6 +619,10 @@ def main(argv: list[str] | None = None) -> int:
     # Only ingest and check take a PRD file to check before the work starts.
     if arguments.command in ("ingest", "check"):
         check_arguments(parser, arguments)
+    if arguments.command in ("approve", "reject") and config.STORAGE != "postgres":
+        parser.error(
+            f"{arguments.command} needs PRDRIFT_STORAGE=postgres: file storage keeps no approvals"
+        )
 
     try:
         COMMANDS[arguments.command](arguments)

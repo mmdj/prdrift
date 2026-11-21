@@ -80,12 +80,86 @@ class CheckResult(BaseModel):
     undocumented_behaviour: list[str]
 
 
+# What a person decided about one requirement (ADR-0018): checked, or never checked.
+Decision = Literal["accepted", "not_a_requirement"]
+
+
+class RequirementDecision(BaseModel):
+    """A decision on one requirement exactly as the person saw it (ADR-0018)."""
+
+    requirement: Requirement
+    decision: Decision
+    # Why it is not a requirement ("a goal, not a rule"); optional, for the person who asks later.
+    reason: str | None = None
+
+
+class RewordedRequirement(BaseModel):
+    """The same quote read another way: the accepted content before, the new reading after."""
+
+    before: Requirement
+    after: Requirement
+
+
+class RequirementReview(BaseModel):
+    """The requirements of the newest version, sorted by the decisions made so far (ADR-0018).
+
+    A requirement a person accepted stays in force while its quote is in the PRD: a new reading of
+    the same quote, or an extraction that drops it, changes nothing that is checked.
+    """
+
+    # Accepted with this exact content: checked.
+    accepted: list[Requirement]
+    # Never decided: their quote has no decision yet. The only ones that wait.
+    new: list[Requirement]
+    # The model reads an accepted quote differently now. The accepted content stays checked; the
+    # new reading is only shown, and a person may accept it instead.
+    new_readings: list[RewordedRequirement] = Field(default_factory=list)
+    # Accepted earlier, no longer extracted, but the quote is still in the PRD: the model lost them.
+    # They stay checked with the accepted content.
+    lost: list[Requirement] = Field(default_factory=list)
+    # Marked "not a requirement": never checked, never asked again while the quote stays.
+    not_a_requirement: list[Requirement] = Field(default_factory=list)
+    # The ids of the newest version in document order, so the check and its table follow the PRD.
+    document_order: list[str] = Field(default_factory=list)
+
+    @property
+    def waiting(self) -> list[Requirement]:
+        """Return the requirements that wait for a decision."""
+        return self.new
+
+    @property
+    def checked(self) -> list[Requirement]:
+        """Return what a PR check is sent: the requirements in force in document order, then lost.
+
+        Lost requirements have no place in the newest version, so they come last.
+        """
+        in_force = self.accepted + [reading.before for reading in self.new_readings]
+        position = {req_id: index for index, req_id in enumerate(self.document_order)}
+        # sorted() keeps the order of ids it does not know, after the known ones.
+        in_force = sorted(
+            in_force, key=lambda requirement: position.get(requirement.req_id, len(position))
+        )
+        return in_force + self.lost
+
+    @property
+    def has_questions(self) -> bool:
+        """Say whether a person has anything to decide or to look at."""
+        return bool(self.new or self.new_readings or self.lost)
+
+
 class DocumentCheckResult(BaseModel):
     """The check of a PR against one source PRD: one section of the PR comment."""
 
-    # Path of the PRD in the repository, from .prdrift.yml.
+    # The name from .prdrift.yml: a registered name, or the path of a prd: file.
     document_name: str
-    check_result: CheckResult
+    # None when no requirement of the document is accepted yet: then it is not checked.
+    check_result: CheckResult | None
+    # The newest version the requirements come from; None when the store keeps no decisions.
+    version_number: int | None = None
+    # The decisions on that version; None when the store keeps no decisions.
+    review: RequirementReview | None = None
+    # False with file storage, which keeps no decisions: the check used every requirement.
+    is_approval_kept: bool = True
 
 
 class CodeChange(BaseModel):

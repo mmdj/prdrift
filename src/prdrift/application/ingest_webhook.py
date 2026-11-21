@@ -5,6 +5,11 @@ worker will run the same code (ARCHITECTURE §4). The payload is untrusted input
 its signature is checked before anything reads it, and the settings and the PRD are read from the
 base commit, because the PR author writes the PR branch. A PRD registered by name (ADR-0017) is not
 read at all: its stored requirements are loaded by name inside the tenant.
+
+A PR is checked only against requirements a person accepted (PRD F-04, ADR-0018): the others of
+the newest version wait for "/drift approve" or "/drift reject" and are listed in the comment. File
+storage keeps no decisions, so there the newest list is used and the comment says that nobody
+approved it.
 """
 
 import hashlib
@@ -29,13 +34,18 @@ from prdrift.application.ingest_document import SnapshotReader, ingest_document
 from prdrift.application.link_pull_request import find_linked_documents
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher
+from prdrift.application.requirement_decisions import (
+    DecisionError,
+    decide_from_comment,
+    review_newest_version,
+)
 from prdrift.application.snapshot_store import (
     DocumentKey,
-    RegisteredDocument,
+    DocumentReviewState,
     RepositoryKey,
     SnapshotStore,
 )
-from prdrift.application.triggers import decide_trigger
+from prdrift.application.triggers import Trigger, decide_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import (
     REPOSITORY_CONFIG_FILE_NAME,
@@ -44,9 +54,16 @@ from prdrift.config import (
     RepositoryConfigError,
     parse_repository_config,
 )
-from prdrift.domain.models import CheckResult, CodeChange, DocumentCheckResult, Requirement
+from prdrift.domain.models import (
+    CheckResult,
+    CodeChange,
+    DocumentCheckResult,
+    Requirement,
+    RequirementReview,
+)
 from prdrift.domain.pull_request_comment import (
     SHORT_COMMIT_SHA_CHARACTERS,
+    render_decision_comment,
     render_problem_comment,
     render_pull_request_comment,
 )
@@ -94,6 +111,16 @@ class DocumentRequirements:
     # Hash of the snapshot's Markdown, a part of the exact-cache key.
     content_hash: str
     requirements: list[Requirement]
+    # The newest version and the decisions on it; None when the store keeps no decisions.
+    version_number: int | None = None
+    review: RequirementReview | None = None
+    # False with file storage: the requirements are the newest list, approved by nobody.
+    is_approval_kept: bool = True
+
+    @property
+    def has_accepted_requirements(self) -> bool:
+        """Say whether there is anything to check: file storage checks every requirement."""
+        return self.review is None or bool(self.review.checked)
 
 
 class LinkedDocumentError(Exception):
@@ -185,8 +212,8 @@ def store_linked_documents(
 
 def load_registered_documents(
     linked_documents: list[DocumentMapping], snapshot_store: SnapshotStore, tenant_id: str
-) -> dict[str, RegisteredDocument]:
-    """Return the stored requirements of every registered document the entries name, by name.
+) -> dict[str, DocumentReviewState]:
+    """Return the newest set and the decisions of every registered document the entries name.
 
     Raises LinkedDocumentError for a name nobody registered. It runs before any LLM call, so a
     typo in a name costs nothing and no half-checked PR is shown (ADR-0017).
@@ -197,15 +224,41 @@ def load_registered_documents(
             continue
         # The tenant comes from the repository, never from the config: a name in one client's
         # config can never reach another client's document (NFR-8).
-        registered_document = snapshot_store.load_registered_document(tenant_id, document.document)
-        if registered_document is None:
+        review_state = snapshot_store.load_document_review(
+            tenant_id, DocumentKey(name=document.document)
+        )
+        if review_state is None:
             raise LinkedDocumentError(
                 f"document {document.document!r}: no document is registered under this name; "
                 f"register it with 'prdrift ingest {{file}} --name {document.document}' "
                 "(registered documents need PRDRIFT_STORAGE=postgres on the PRDrift server)"
             )
-        registered_documents[document.document] = registered_document
+        registered_documents[document.document] = review_state
     return registered_documents
+
+
+def choose_requirements_for_check(
+    document_name: str, review_state: DocumentReviewState, keeps_approvals: bool
+) -> DocumentRequirements:
+    """Return the accepted requirements of the newest version for the check (F-04, ADR-0018)."""
+    newest = review_state.newest
+    if not keeps_approvals:
+        return DocumentRequirements(
+            document_name=document_name,
+            content_hash=newest.snapshot.content_hash,
+            requirements=newest.requirements,
+            is_approval_kept=False,
+        )
+    review = review_newest_version(review_state)
+    # Only what a person accepted: no requirement gets a status from an AI extraction that no
+    # person has read (R-2). The waiting ones are listed in the comment instead.
+    return DocumentRequirements(
+        document_name=document_name,
+        content_hash=newest.snapshot.content_hash,
+        requirements=review.checked,
+        version_number=newest.version_number,
+        review=review,
+    )
 
 
 def ingest_repository_document(
@@ -219,7 +272,12 @@ def ingest_repository_document(
     run_id: str,
     run_entries: list[LedgerEntry],
 ) -> DocumentRequirements:
-    """Ingest the stored copy of a prd: file as a document of this repository."""
+    """Ingest the stored copy of a prd: file as a document of this repository.
+
+    The ingest runs even when requirements are accepted: a changed file must become a new
+    version that someone can decide on, and an unchanged one costs no LLM call.
+    """
+    document = DocumentKey(name=repository_path, repository=repository)
     ingest_result = ingest_document(
         source_path,
         llm_client,
@@ -228,17 +286,24 @@ def ingest_repository_document(
         run_id=run_id,
         # Named by its path inside the repository: docs/a/pricing.md and docs/b/pricing.md, or
         # the same path in two repositories, are different documents.
-        document=DocumentKey(name=repository_path, repository=repository),
+        document=document,
         snapshot_store=storage.snapshot_store,
         snapshot_readers=storage.snapshot_readers,
         tenant_id=tenant_id,
         run_entries=run_entries,
     )
-    return DocumentRequirements(
-        document_name=repository_path,
-        content_hash=ingest_result.snapshot.content_hash,
-        requirements=ingest_result.requirements,
-    )
+    if not storage.snapshot_store.keeps_approvals:
+        return DocumentRequirements(
+            document_name=repository_path,
+            content_hash=ingest_result.snapshot.content_hash,
+            requirements=ingest_result.requirements,
+            is_approval_kept=False,
+        )
+    review_state = storage.snapshot_store.load_document_review(tenant_id, document)
+    if review_state is None:
+        # The ingest has just stored a set, so this means the store lost it.
+        raise LookupError(f"{repository_path}: the requirement list just stored is not found")
+    return choose_requirements_for_check(repository_path, review_state, keeps_approvals=True)
 
 
 def make_requirements_hash(requirements: list[Requirement]) -> str:
@@ -298,11 +363,14 @@ def check_document(
     """
     document_name = document_requirements.document_name
     requirements = document_requirements.requirements
+    if not document_requirements.has_accepted_requirements:
+        logger.info("run %s: %s has no accepted requirements: no check", run_id, document_name)
+        return make_document_check_result(document_requirements, check_result=None)
     # A check with no requirements would pay for the whole diff and could report nothing.
     if not requirements:
         logger.info("run %s: %s has no requirements: no check", run_id, document_name)
         empty_result = CheckResult(statuses=[], undocumented_behaviour=[])
-        return DocumentCheckResult(document_name=document_name, check_result=empty_result)
+        return make_document_check_result(document_requirements, check_result=empty_result)
 
     cache_key = make_check_cache_key(
         content_hash=document_requirements.content_hash,
@@ -333,7 +401,20 @@ def check_document(
     else:
         logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
 
-    return DocumentCheckResult(document_name=document_name, check_result=check_result)
+    return make_document_check_result(document_requirements, check_result=check_result)
+
+
+def make_document_check_result(
+    document_requirements: DocumentRequirements, check_result: CheckResult | None
+) -> DocumentCheckResult:
+    """Return the comment section data of one PRD: the check and what its approval says."""
+    return DocumentCheckResult(
+        document_name=document_requirements.document_name,
+        check_result=check_result,
+        version_number=document_requirements.version_number,
+        review=document_requirements.review,
+        is_approval_kept=document_requirements.is_approval_kept,
+    )
 
 
 def compute_run_cost(run_entries: list[LedgerEntry]) -> float | None:
@@ -358,6 +439,7 @@ def build_checks_comment(
     tenant_id: str,
     check_prompt_version: str,
     run_id: str,
+    decision_message: str | None = None,
 ) -> str:
     """Check the diff against every linked PRD and return one comment with a section per PRD."""
     # The ledger entries of this run, in memory, for the cost in the footer.
@@ -377,11 +459,10 @@ def build_checks_comment(
     document_checks = []
     for document in linked_documents:
         if document.document is not None:
-            registered_document = registered_documents[document.document]
-            document_requirements = DocumentRequirements(
-                document_name=document.document,
-                content_hash=registered_document.snapshot.content_hash,
-                requirements=registered_document.requirements,
+            document_requirements = choose_requirements_for_check(
+                document.document,
+                registered_documents[document.document],
+                keeps_approvals=storage.snapshot_store.keeps_approvals,
             )
         else:
             # DocumentMapping guarantees that prd is set when document is not.
@@ -413,6 +494,7 @@ def build_checks_comment(
         provider=llm_client.provider,
         model=llm_client.model,
         cost_usd=compute_run_cost(run_entries),
+        decision_message=decision_message,
     )
 
 
@@ -438,6 +520,8 @@ def build_comment_for_event(
     # One tenant for every repository until GitHub App installations are mapped to tenants.
     tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
+    # Set before the try: a problem found after a stored decision must still say that it counts.
+    decision_message = None
     try:
         code_change = None
         if isinstance(event, PullRequestEvent):
@@ -449,10 +533,28 @@ def build_comment_for_event(
 
         repository_config = read_repository_config(repository, base_sha, read_file_text)
         # Asked again with the real settings: the repository may have switched this trigger off.
-        if decide_trigger(event, repository_config) is None:
+        trigger = decide_trigger(event, repository_config)
+        if trigger is None:
             return None
+        # Before the check, so the check that follows already uses the new decisions.
+        if trigger is Trigger.DECISION_COMMAND and isinstance(event, IssueCommentEvent):
+            try:
+                decision_message = decide_from_comment(
+                    event,
+                    repository_config,
+                    repository_key,
+                    storage.snapshot_store,
+                    tenant_id,
+                    run_id,
+                )
+            except DecisionError as error:
+                # A typo in a command is said on top of the check, never instead of it: the
+                # check the PR already shows must not disappear (review of DRIFT-15).
+                decision_message = f"Nothing decided: {error}"
         if not repository_config.documents:
             logger.info("run %s: %s#%d: no documents in the config", run_id, repository, number)
+            if decision_message is not None:
+                return render_decision_comment(decision_message, run_id)
             return None
 
         if code_change is None:
@@ -460,6 +562,10 @@ def build_comment_for_event(
         linked_documents = find_linked_documents(repository_config, code_change.changed_files)
         if not linked_documents:
             logger.info("run %s: %s#%d: no linked document", run_id, repository, number)
+            # The person who decided still gets an answer, though this PR is checked against
+            # no PRD.
+            if decision_message is not None:
+                return render_decision_comment(decision_message, run_id)
             return None
 
         # After the linking, so a large PR that no PRD covers stays silent. Before any LLM call:
@@ -482,6 +588,7 @@ def build_comment_for_event(
             tenant_id=tenant_id,
             check_prompt_version=check_prompt_version,
             run_id=run_id,
+            decision_message=decision_message,
         )
     # Problems that people in the repository can fix or need to know: said in the PR, no check.
     # Only these code host errors: a wrong token or GitHub being down is not the PR's fault, so
@@ -494,7 +601,7 @@ def build_comment_for_event(
         DiffOverLimitError,
     ) as error:
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
-        return render_problem_comment(str(error), run_id)
+        return render_problem_comment(str(error), run_id, decision_message)
 
 
 def process_pull_request_event(

@@ -22,10 +22,15 @@ from prdrift.application.ingest_webhook import (
     make_check_cache_key,
     process_pull_request_event,
 )
-from prdrift.application.snapshot_store import DocumentKey, RegisteredDocument, RepositoryKey
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    DocumentReviewState,
+    RepositoryKey,
+    StoredRequirementSet,
+)
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.cost import compute_cost_usd
-from prdrift.domain.models import CodeChange
+from prdrift.domain.models import CodeChange, RequirementDecision
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
 from tests.fakes import FakeGitHubClient, FakeLLMClient, make_requirement
 
@@ -95,13 +100,17 @@ def make_pull_request_event(draft=False):
     )
 
 
-def make_comment_event(author_association="MEMBER"):
+def make_comment_event(author_association="MEMBER", body="/drift check"):
     return IssueCommentEvent.model_validate(
         {
             "action": "created",
             "repository": {"id": REPOSITORY_ID, "full_name": REPOSITORY},
             "issue": {"number": NUMBER, "pull_request": {"url": "https://x"}},
-            "comment": {"body": "/drift check", "author_association": author_association},
+            "comment": {
+                "body": body,
+                "author_association": author_association,
+                "user": {"login": "pm-alice"},
+            },
         }
     )
 
@@ -809,38 +818,100 @@ def test_cache_file_lives_under_check_cache(tmp_path, llm_client):
 REGISTERED_CONFIG_TEXT = "documents:\n  - document: pricing\n    paths: ['src/**']\n"
 
 
-class RegisteredDocumentStore(LocalFileStore):
-    """The file store plus documents registered by name, kept the way the Postgres store keeps them.
+REPOSITORY_KEY = RepositoryKey(host="github", external_id=REPOSITORY_ID, full_name=REPOSITORY)
+FIRST_REQUIREMENTS = [
+    make_requirement(
+        "REQ-001",
+        text="Orders of 100 get 10% off.",
+        quote=EXTRACTION_ANSWER["requirements"][0]["quote"],
+    ),
+    make_requirement(
+        "REQ-002",
+        text="The discount is capped.",
+        quote="The discount is capped at 50.",
+        category="limit",
+    ),
+]
 
-    It also records the document of every save.
+
+def accept(requirement):
+    return RequirementDecision(requirement=requirement, decision="accepted")
+
+
+class DecisionStore(LocalFileStore):
+    """The file store plus document versions and decisions, kept the way the Postgres store does.
+
+    Documents in review_states are found by DocumentKey; the save of another document adds its
+    list as version 1 with no decision. It records the document of every save and every decision.
     """
 
-    def __init__(self, data_dir, registered_documents):
-        super().__init__(data_dir)
-        self.registered_documents = registered_documents
-        self.saved_documents = []
+    keeps_approvals = True
 
-    def load_registered_document(self, tenant_id, name):
+    def __init__(self, data_dir, review_states=None):
+        super().__init__(data_dir)
+        self.review_states = dict(review_states or {})
+        self.saved_documents = []
+        self.saved_decisions = []
+
+    def load_document_review(self, tenant_id, document):
         self.refuse_other_tenant(tenant_id)
-        return self.registered_documents.get(name)
+        return self.review_states.get(document)
 
     def save_ingest_result(self, tenant_id, document, snapshot, requirement_set):
         self.saved_documents.append(document)
-        return super().save_ingest_result(tenant_id, document, snapshot, requirement_set)
+        requirements = super().save_ingest_result(tenant_id, document, snapshot, requirement_set)
+        if document not in self.review_states:
+            newest = StoredRequirementSet(
+                set_id=100, version_number=1, snapshot=snapshot, requirements=requirements
+            )
+            self.review_states[document] = DocumentReviewState(newest=newest, decisions=[])
+        return requirements
+
+    def save_requirement_decisions(self, tenant_id, set_id, decisions, decided_by, source):
+        self.refuse_other_tenant(tenant_id)
+        for document, review_state in self.review_states.items():
+            if review_state.newest.set_id == set_id:
+                self.saved_decisions.extend(
+                    (document, decision.requirement.req_id, decision.decision, decided_by, source)
+                    for decision in decisions
+                )
+                review_state.decisions.extend(decisions)
+                return
+        raise LookupError(f"no set {set_id}")
 
 
-def make_registered_storage(tmp_path):
-    prd_copy = tmp_path / "pricing.md"
+class FileStoreWithRegisteredDocuments(DecisionStore):
+    """A store that knows registered documents but keeps no decisions, like the file store."""
+
+    keeps_approvals = False
+
+
+def make_stored_set(set_id, version_number, requirements, tmp_path):
+    prd_copy = tmp_path / f"pricing_v{version_number}.md"
     prd_copy.write_text(PRD_TEXT, encoding="utf-8")
-    registered_document = RegisteredDocument(
+    return StoredRequirementSet(
+        set_id=set_id,
+        version_number=version_number,
         snapshot=SNAPSHOT_READERS[".md"](prd_copy),
-        requirements=[
-            make_requirement("REQ-001", quote="Orders of 100 or more get 10% off."),
-            make_requirement("REQ-002", quote="The discount is capped at 50.", category="limit"),
-        ],
+        requirements=requirements,
+    )
+
+
+def make_registered_storage(
+    tmp_path, accepted=FIRST_REQUIREMENTS, newest_requirements=None, store_class=DecisionStore
+):
+    """Return a store with the registered document "pricing" and a WebhookStorage around it.
+
+    accepted are accepted already; newest_requirements makes version 2 the newest one.
+    """
+    newest = make_stored_set(1, 1, FIRST_REQUIREMENTS, tmp_path)
+    if newest_requirements is not None:
+        newest = make_stored_set(2, 2, newest_requirements, tmp_path)
+    review_state = DocumentReviewState(
+        newest=newest, decisions=[accept(requirement) for requirement in accepted]
     )
     data_dir = tmp_path / "data"
-    store = RegisteredDocumentStore(data_dir, {"pricing": registered_document})
+    store = store_class(data_dir, {DocumentKey(name="pricing"): review_state})
     return store, replace(make_file_storage(data_dir), snapshot_store=store)
 
 
@@ -897,3 +968,368 @@ def test_prd_entry_is_stored_under_its_path_in_the_repository(tmp_path, llm_clie
 
     repository = RepositoryKey(host="github", external_id=REPOSITORY_ID, full_name=REPOSITORY)
     assert store.saved_documents == [DocumentKey(name=PRD_PATH, repository=repository)]
+
+
+def test_registered_document_says_how_many_accepted_requirements_were_checked(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "Checked 2 requirements of version 1, accepted by the PM." in body
+    assert "Waiting for the PM" not in body
+
+
+def test_document_with_nothing_accepted_is_not_checked(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(tmp_path, accepted=[])
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "Version 1: 2 requirements waiting for a decision" in body
+    assert "- New REQ-001: Orders of 100 get 10% off." in body
+    assert "**/drift approve pricing**" in body
+    assert "| REQ-ID |" not in body
+    assert llm_client.call_count == 0
+
+
+def test_accepted_requirements_are_checked_while_new_ones_wait(tmp_path, llm_client):
+    # Owner decision: one waiting requirement does not hold the accepted ones back.
+    gift_cards = make_requirement("REQ-003", text="Gift cards get no discount.", quote="Gift.")
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(
+        tmp_path, newest_requirements=[*FIRST_REQUIREMENTS, gift_cards]
+    )
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "Checked 2 requirements of version 2, accepted by the PM." in body
+    assert "Version 2: 1 requirement waiting for a decision" in body
+    assert "- New REQ-003: Gift cards get no discount." in body
+    [check_prompt] = llm_client.prompts
+    assert "The discount is capped." in check_prompt
+    assert "Gift cards get no discount." not in check_prompt
+
+
+def test_file_storage_checks_and_says_nobody_approved(tmp_path, llm_client):
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "Checked against a requirement list that nobody approved" in body
+    assert "PRDRIFT\\_STORAGE=files" in body
+    assert "| REQ-001 | DONE |" in body
+
+
+def test_registered_document_without_decisions_kept_is_checked_with_the_note(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(
+        tmp_path, accepted=[], store_class=FileStoreWithRegisteredDocuments
+    )
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "Checked against a requirement list that nobody approved" in body
+    assert llm_client.call_count == 1
+
+
+def test_first_prd_file_is_extracted_but_not_checked(tmp_path, llm_client):
+    # The extraction must run: without a stored list nobody could decide on anything.
+    github = make_github()
+    store = DecisionStore(tmp_path / "data")
+    storage = replace(make_file_storage(tmp_path / "data"), snapshot_store=store)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "**/drift approve docs/pricing.md**" in body
+    assert llm_client.call_count == 1
+
+
+def test_approve_without_ids_accepts_every_waiting_requirement_and_checks(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift approve pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    pricing = DocumentKey(name="pricing")
+    assert store.saved_decisions == [
+        (pricing, "REQ-001", "accepted", "pm-alice", "pr_command"),
+        (pricing, "REQ-002", "accepted", "pm-alice", "pr_command"),
+    ]
+    body = github.published[0][2]
+    assert "Accepted REQ-001, REQ-002 of pricing version 1: they are checked from now on." in body
+    assert "| REQ-001 | DONE |" in body
+
+
+def test_approve_with_ids_accepts_only_those(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift approve pricing req-002")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert [decision[1:3] for decision in store.saved_decisions] == [("REQ-002", "accepted")]
+    body = github.published[0][2]
+    assert "Checked 1 requirement of version 1" in body
+    assert "- New REQ-001:" in body
+
+
+def test_reject_marks_a_requirement_that_is_never_checked(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+    event = make_comment_event(body="/drift reject pricing REQ-002")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert [decision[1:3] for decision in store.saved_decisions] == [
+        ("REQ-002", "not_a_requirement")
+    ]
+    body = github.published[0][2]
+    assert "Marked REQ-002 of pricing version 1 as not a requirement" in body
+    assert "Waiting for the PM" not in body
+
+
+def test_reject_without_ids_says_which_ids_to_name(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift reject pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert store.saved_decisions == []
+    body = github.published[0][2]
+    assert "Nothing decided: pricing: name the requirements" in body
+    assert "/drift reject pricing REQ-003" in body
+
+
+def test_an_unknown_id_decides_nothing_and_keeps_the_check(tmp_path, llm_client):
+    # Review of DRIFT-15: a typo in a command must not wipe the check the PR already shows.
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path)
+    run_event(github, llm_client, tmp_path, storage=storage)
+    event = make_comment_event(body="/drift approve pricing REQ-001 REQ-099")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert store.saved_decisions == []
+    body = github.published[-1][2]
+    assert "Nothing decided: pricing: the newest version has no REQ-099" in body
+    assert "| REQ-001 | DONE |" in body
+    assert "check not run" not in body
+
+
+def test_a_decision_on_an_accepted_requirement_is_not_stored_again(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+    event = make_comment_event(body="/drift approve pricing REQ-001 REQ-002")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert [decision[1] for decision in store.saved_decisions] == ["REQ-002"]
+    body = github.published[0][2]
+    assert "Accepted REQ-002 of pricing version 1" in body
+    assert "REQ-001 accepted already." in body
+
+
+def test_a_rejected_requirement_can_be_accepted_later(tmp_path, llm_client):
+    # A changed mind: the reject is not "already", the new decision is stored.
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+        event=make_comment_event(body="/drift reject pricing REQ-002"),
+    )
+
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+        event=make_comment_event(body="/drift approve pricing REQ-002"),
+    )
+
+    assert [decision[1:3] for decision in store.saved_decisions] == [
+        ("REQ-002", "not_a_requirement"),
+        ("REQ-002", "accepted"),
+    ]
+
+
+def test_approve_for_a_prd_file_decides_on_the_document_of_this_repository(tmp_path, llm_client):
+    github = make_github()
+    store = DecisionStore(tmp_path / "data")
+    storage = replace(make_file_storage(tmp_path / "data"), snapshot_store=store)
+    # The first run stores the list, the comment then accepts it.
+    run_event(github, llm_client, tmp_path, storage=storage)
+    event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    document = DocumentKey(name=PRD_PATH, repository=REPOSITORY_KEY)
+    assert {decision[0] for decision in store.saved_decisions} == {document}
+    assert "| REQ-001 | DONE |" in github.published[-1][2]
+
+
+def test_a_decision_command_from_a_stranger_does_nothing(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(author_association="NONE", body="/drift approve pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert store.saved_decisions == []
+    assert github.published == []
+    assert llm_client.call_count == 0
+
+
+def test_a_decision_for_a_name_not_in_the_config_is_said_above_the_check(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path)
+    event = make_comment_event(body="/drift approve checkout")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert store.saved_decisions == []
+    body = github.published[0][2]
+    assert "Nothing decided: checkout: no documents entry of .prdrift.yml names it" in body
+    assert "| REQ-001 | DONE |" in body
+
+
+@pytest.mark.parametrize(
+    ("config_text", "name", "expected"),
+    [
+        (REGISTERED_CONFIG_TEXT, "pricing", "pricing: no document is registered under this name"),
+        (CONFIG_TEXT, PRD_PATH, f"{PRD_PATH}: no requirement list is stored yet"),
+    ],
+    ids=["registered", "prd file"],
+)
+def test_a_decision_before_any_stored_list_says_what_to_do(
+    tmp_path, llm_client, config_text, name, expected
+):
+    github = make_github(config_text=config_text)
+    store = DecisionStore(tmp_path / "data")
+    storage = replace(make_file_storage(tmp_path / "data"), snapshot_store=store)
+    event = make_comment_event(body=f"/drift approve {name}")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert f"Nothing decided: {expected}" in github.published[0][2]
+    assert store.saved_decisions == []
+
+
+def test_a_decision_with_file_storage_says_postgres_is_needed(tmp_path, llm_client):
+    github = make_github()
+    event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+
+    run_event(github, llm_client, tmp_path, event=event)
+
+    body = github.published[0][2]
+    assert "Nothing decided: approval needs PRDRIFT\\_STORAGE=postgres" in body
+    # The check of the file storage still runs, marked as unapproved.
+    assert "Checked against a requirement list that nobody approved" in body
+
+
+def test_approve_when_nothing_waits_changes_nothing(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path)
+    event = make_comment_event(body="/drift approve pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert store.saved_decisions == []
+    assert "Nothing waits in version 1 of pricing: nothing changed." in github.published[0][2]
+
+
+def test_a_decision_on_a_pr_with_no_linked_prd_still_answers(tmp_path, llm_client):
+    github = make_github(
+        config_text=REGISTERED_CONFIG_TEXT,
+        code_change=make_code_change(changed_files=("README.md",)),
+    )
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift approve pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert len(store.saved_decisions) == 2
+    body = github.published[0][2]
+    assert "### PRDrift: decision recorded" in body
+    assert "Accepted REQ-001, REQ-002 of pricing" in body
+    assert llm_client.call_count == 0
+
+
+def test_a_problem_after_a_decision_still_says_that_it_counts(tmp_path, llm_client):
+    # Review of DRIFT-15: the decision is stored before the diff size is known.
+    long_diff = "+x\n" * (MAX_DIFF_CHARACTERS // 3 + 10)
+    github = make_github(
+        config_text=REGISTERED_CONFIG_TEXT, code_change=make_code_change(diff=long_diff)
+    )
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift approve pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert len(store.saved_decisions) == 2
+    body = github.published[0][2]
+    assert "check not run" in body
+    assert "Accepted REQ-001, REQ-002 of pricing" in body
+
+
+def test_accepted_requirements_stay_checked_when_the_model_rewords_or_drops_them(
+    tmp_path, llm_client
+):
+    # PM review of DRIFT-15: the PM changed one sentence, the model reworded REQ-001 and dropped
+    # REQ-002. Both stay checked as accepted; only the new sentence waits.
+    reworded = FIRST_REQUIREMENTS[0].model_copy(update={"text": "Every order of 100 gets 10% off."})
+    gift_cards = make_requirement("REQ-003", text="Gift cards get no discount.", quote="Gift.")
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(tmp_path, newest_requirements=[reworded, gift_cards])
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    body = github.published[0][2]
+    assert "Checked 2 requirements of version 2, accepted by the PM." in body
+    assert "Version 2: 1 requirement waiting for a decision" in body
+    assert "- New reading of REQ-001 (text: Every order of 100 gets 10% off.): the" in body
+    assert "- Lost REQ-002: The discount is capped. (still checked as accepted" in body
+    [check_prompt] = llm_client.prompts
+    assert "Orders of 100 get 10% off." in check_prompt
+    assert "The discount is capped." in check_prompt
+    assert "Every order of 100 gets 10% off." not in check_prompt
+
+
+def test_a_lost_requirement_can_be_rejected_by_its_id(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, newest_requirements=FIRST_REQUIREMENTS[:1])
+    event = make_comment_event(body="/drift reject pricing REQ-002 dropped from the product")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert [decision[1:3] for decision in store.saved_decisions] == [
+        ("REQ-002", "not_a_requirement")
+    ]
+    body = github.published[0][2]
+    assert "Marked REQ-002 of pricing version 2 as not a requirement (dropped from the" in body
+    assert "it is never checked" in body
+    assert "Lost REQ-002" not in body
+
+
+def test_accepting_a_lost_requirement_says_it_is_accepted_already(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, newest_requirements=FIRST_REQUIREMENTS[:1])
+    event = make_comment_event(body="/drift approve pricing REQ-002")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert store.saved_decisions == []
+    assert "REQ-002 accepted already." in github.published[0][2]

@@ -7,10 +7,11 @@ from prdrift import config
 from prdrift.application import accounting
 from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, append_ledger_entry
 from prdrift.application.llm_client import LLMResponseError, LLMTimeoutError
+from prdrift.application.snapshot_store import DocumentReviewState, StoredRequirementSet
 from prdrift.domain.cost import compute_cost_usd
-from prdrift.domain.models import CodeChange
+from prdrift.domain.models import CodeChange, RequirementDecision, Snapshot
 from prdrift.entrypoints import cli
-from tests.fakes import FakeLLMClient
+from tests.fakes import FakeLLMClient, make_requirement
 
 PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
 DIFF_TEXT = "+    if total >= 100:\n+        rate = 0.10\n"
@@ -530,3 +531,267 @@ def test_ledger_does_not_call_a_paid_ollama_cloud_model_free(data_dir, capsys):
     [line] = capsys.readouterr().out.splitlines()
     assert "cost unknown" in line
     assert "free provider" not in line
+
+
+# prdrift approve (PRD F-04, ADR-0018)
+
+PRD_MARKDOWN = "# Pricing\n\nOrders get 10% off.\n\nGift cards get no discount.\n"
+KEEP = make_requirement("REQ-001", text="Orders get 10% off.", quote="Orders get 10% off.")
+GIFT_CARDS = make_requirement(
+    "REQ-002", text="Gift cards get no discount.", quote="Gift cards get no discount."
+)
+FAST = make_requirement("REQ-003", text="The checkout should feel fast.", quote="Fast.")
+
+
+class DecisionOnlyStore:
+    """The two store methods prdrift approve uses, with one registered document."""
+
+    def __init__(self, review_state):
+        self.review_state = review_state
+        self.saved = []
+        self.saved_reasons = []
+
+    def load_document_review(self, tenant_id, document):
+        if document.name == "pricing":
+            return self.review_state
+        return None
+
+    def save_requirement_decisions(self, tenant_id, set_id, decisions, decided_by, source):
+        self.saved.extend(
+            (set_id, decision.requirement.req_id, decision.decision, decided_by, source)
+            for decision in decisions
+        )
+        self.saved_reasons.extend(decision.reason for decision in decisions)
+
+
+def make_review_state(requirements, accepted=()):
+    snapshot = Snapshot(
+        source_kind="markdown",
+        source_name="pricing.md",
+        source_hash="a" * 64,
+        content_hash="b" * 64,
+        markdown=PRD_MARKDOWN,
+        anchors=(),
+        comments=(),
+    )
+    newest = StoredRequirementSet(
+        set_id=7, version_number=2, snapshot=snapshot, requirements=list(requirements)
+    )
+    decisions = [
+        RequirementDecision(requirement=requirement, decision="accepted")
+        for requirement in accepted
+    ]
+    return DocumentReviewState(newest=newest, decisions=decisions)
+
+
+def use_decision_store(monkeypatch, review_state, answers):
+    store = DecisionOnlyStore(review_state)
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: store)
+    monkeypatch.setattr(cli.getpass, "getuser", lambda: "pm-bob")
+    remaining_answers = iter(answers)
+
+    def answer(question):
+        try:
+            return next(remaining_answers)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", answer)
+    return store
+
+
+def test_approve_asks_only_about_waiting_requirements(monkeypatch, capsys):
+    store = use_decision_store(
+        monkeypatch,
+        make_review_state([KEEP, GIFT_CARDS, FAST], accepted=[KEEP]),
+        ["a", "r", "a goal, not a rule"],
+    )
+
+    assert cli.main(["approve", "pricing"]) == 0
+
+    output = capsys.readouterr().out
+    assert "pricing version 2: 1 checked, 2 waiting, 0 not a requirement, 0 read anew, 0 lost" in (
+        output
+    )
+    assert "[1/2]" in output
+    assert "new       REQ-002 | functional | - | Gift cards get no discount." in output
+    # Accepted and unchanged: not shown without --all.
+    assert "Orders get 10% off." not in output
+    assert store.saved == [
+        (7, "REQ-002", "accepted", "pm-bob", "cli"),
+        (7, "REQ-003", "not_a_requirement", "pm-bob", "cli"),
+    ]
+    assert "saved: 1 accepted, 1 not a requirement, 0 still waiting" in output
+
+
+def test_all_lists_the_accepted_requirements_too(monkeypatch, capsys):
+    use_decision_store(monkeypatch, make_review_state([KEEP, GIFT_CARDS], accepted=[KEEP]), ["s"])
+
+    cli.main(["approve", "pricing", "--all"])
+
+    assert "accepted  REQ-001 | functional | - | Orders get 10% off." in capsys.readouterr().out
+
+
+def test_accept_all_remaining_decides_the_rest_without_more_questions(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, GIFT_CARDS, FAST]), ["s", "A"])
+
+    cli.main(["approve", "pricing"])
+
+    assert [item[1:3] for item in store.saved] == [
+        ("REQ-002", "accepted"),
+        ("REQ-003", "accepted"),
+    ]
+
+
+def test_quit_saves_what_was_decided_before_it(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, GIFT_CARDS]), ["a", "q"])
+
+    cli.main(["approve", "pricing"])
+
+    assert [item[1] for item in store.saved] == ["REQ-001"]
+    assert "1 still waiting" in capsys.readouterr().out
+
+
+def test_without_a_console_nothing_is_decided(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, GIFT_CARDS]), [])
+
+    assert cli.main(["approve", "pricing"]) == 0
+
+    assert store.saved == []
+    assert "nothing decided" in capsys.readouterr().out
+
+
+def test_an_answer_that_is_not_understood_skips_the_requirement(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP]), ["yes please"])
+
+    cli.main(["approve", "pricing"])
+
+    assert store.saved == []
+    assert "not understood: skipped" in capsys.readouterr().out
+
+
+def test_a_new_reading_is_told_and_not_asked(monkeypatch, capsys):
+    # PM review of DRIFT-15: the PRD sentence did not change, so the accepted reading stays.
+    new_reading = KEEP.model_copy(update={"text": "Every order gets 10% off."})
+    store = use_decision_store(monkeypatch, make_review_state([new_reading], accepted=[KEEP]), [])
+
+    cli.main(["approve", "pricing"])
+
+    output = capsys.readouterr().out
+    assert "read anew REQ-001 | functional | - | Every order gets 10% off." in output
+    assert "still checked as accepted: Orders get 10% off." in output
+    assert "nothing waits for a decision" in output
+    assert store.saved == []
+
+
+def test_a_reason_for_not_a_requirement_is_saved(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([FAST]), ["r", "a goal"])
+
+    cli.main(["approve", "pricing"])
+
+    assert store.saved_reasons == ["a goal"]
+
+
+def test_an_empty_reason_is_none(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([FAST]), ["r", ""])
+
+    cli.main(["approve", "pricing"])
+
+    assert store.saved_reasons == [None]
+
+
+def test_a_lost_requirement_is_reported_and_not_asked(monkeypatch, capsys):
+    # Accepted earlier, dropped by the new extraction, but the PRD still has its sentence.
+    store = use_decision_store(
+        monkeypatch, make_review_state([KEEP], accepted=[KEEP, GIFT_CARDS]), []
+    )
+
+    cli.main(["approve", "pricing"])
+
+    output = capsys.readouterr().out
+    assert "lost      REQ-002" in output
+    assert "nothing waits for a decision" in output
+    assert store.saved == []
+
+
+def test_approve_of_an_unknown_name_is_an_error(monkeypatch, capsys):
+    use_decision_store(monkeypatch, make_review_state([KEEP]), [])
+
+    assert cli.main(["approve", "checkout"]) == 1
+
+    assert "no document is registered under the name 'checkout'" in capsys.readouterr().err
+
+
+def test_approve_with_file_storage_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "files")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["approve", "pricing"])
+
+    assert exit_info.value.code == 2
+    assert "approve needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err
+
+
+# Decisions by id, with no questions.
+
+
+def test_reject_by_id_saves_the_reason_and_says_what_changed(monkeypatch, capsys):
+    store = use_decision_store(
+        monkeypatch, make_review_state([KEEP, FAST], accepted=[KEEP, FAST]), []
+    )
+
+    exit_code = cli.main(["reject", "pricing", "req-003", "--reason", "a goal, not a rule"])
+
+    assert exit_code == 0
+    assert store.saved == [(7, "REQ-003", "not_a_requirement", "pm-bob", "cli")]
+    assert store.saved_reasons == ["a goal, not a rule"]
+    output = capsys.readouterr().out
+    assert "Marked REQ-003 of pricing version 2 as not a requirement (a goal, not a rule)" in output
+
+
+def test_approve_by_id_accepts_with_no_questions(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, GIFT_CARDS]), [])
+
+    assert cli.main(["approve", "pricing", "REQ-002"]) == 0
+
+    assert [item[1:3] for item in store.saved] == [("REQ-002", "accepted")]
+    assert "Accepted REQ-002 of pricing version 2: it is checked from now on." in (
+        capsys.readouterr().out
+    )
+
+
+def test_approve_by_id_of_an_accepted_one_says_so(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP], accepted=[KEEP]), [])
+
+    cli.main(["approve", "pricing", "REQ-001"])
+
+    assert store.saved == []
+    assert "REQ-001 accepted already." in capsys.readouterr().out
+
+
+def test_an_unknown_id_is_one_line_and_exit_code_1(monkeypatch, capsys):
+    use_decision_store(monkeypatch, make_review_state([KEEP]), [])
+
+    assert cli.main(["reject", "pricing", "REQ-099"]) == 1
+
+    assert "error: pricing: the newest version has no REQ-099" in capsys.readouterr().err
+
+
+def test_reject_without_ids_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["reject", "pricing"])
+
+    assert exit_info.value.code == 2
+
+
+def test_reject_with_file_storage_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "files")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["reject", "pricing", "REQ-001"])
+
+    assert exit_info.value.code == 2
+    assert "reject needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err

@@ -79,3 +79,11 @@ and they run out (nothing fits between `0010` and `0011`).
   order. The file storage knows no document across versions, so there every extraction is still
   numbered from `REQ-001`. The exact check cache now has the requirement list in its key: the
   same PRD text can carry other ids in another storage.
+- Done 2026-11-21 (with approval, F-04, ADR-0018): ids are carried over from the **accepted**
+  requirements of the document first, then from its last stored set for the requirements nobody
+  has decided yet (`choose_previous_requirements()` in `domain/requirements.py`); with nothing
+  accepted, the last stored set alone, as before. Example: v1 `a, b` (REQ-001, REQ-002) accepted,
+  v2 `a, c` (c = REQ-003) not decided, v3 `a, b, c` → b keeps REQ-002 from the accepted list and c
+  keeps REQ-003 from v2. The last stored set alone gave b a new number, although the list people
+  accepted calls it REQ-002 (owner decision 2026-11-20). An id follows one `quote_key`, so the two
+  lists never give one id to two requirements; each id is taken once.

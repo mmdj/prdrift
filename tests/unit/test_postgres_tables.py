@@ -31,28 +31,52 @@ KEYS_WITHOUT_TENANT_FIRST = {
 
 POSTGRES_DIALECT = postgresql.dialect()
 CREATE_TABLE_PATTERN = re.compile(r"CREATE TABLE (\w+) \((.*?)\n\)", re.DOTALL)
-CREATE_INDEX_PATTERN = re.compile(r"CREATE (?:UNIQUE )?INDEX (\w+) ON [^;]*")
+# An index that a later revision creates or drops, in the order the statements come.
+INDEX_CHANGE_PATTERN = re.compile(r"CREATE (?:UNIQUE )?INDEX (\w+) ON [^;]*|DROP INDEX (\w+)")
 DROP_TABLE_PATTERN = re.compile(r"DROP TABLE (\w+)")
+# A later revision changes a table with these; they are applied in the order they come.
+ALTER_TABLE_PATTERN = re.compile(
+    r"ALTER TABLE (\w+) "
+    r"(?:ADD (CONSTRAINT \w+ .*?)|DROP CONSTRAINT (\w+)|DROP COLUMN (\w+));\n"
+)
 
 
 def read_table_lines(sql: str) -> dict[str, set[str]]:
-    """Map each table in CREATE TABLE statements to its column and constraint lines.
+    """Map each table to its column and constraint lines, after every later revision.
 
-    Lines are compared as a set, because the order of the constraints does not matter.
+    Lines are compared as a set, because the order of the constraints does not matter. The
+    statements are read in order, so a constraint that a later revision drops and adds again ends
+    up as the later revision wrote it, and a dropped column is gone.
     """
-    tables = {}
+    tables: dict[str, set[str]] = {}
     for table_name, body in CREATE_TABLE_PATTERN.findall(sql):
         lines = {line.strip().rstrip(",").strip() for line in body.splitlines()}
         tables[table_name] = lines - {""}
+    for table_name, added_line, dropped_constraint, dropped_column in ALTER_TABLE_PATTERN.findall(
+        sql
+    ):
+        table_lines = tables[table_name]
+        if added_line:
+            table_lines.add(added_line)
+        elif dropped_constraint:
+            table_lines -= {
+                line for line in table_lines if line.startswith(f"CONSTRAINT {dropped_constraint} ")
+            }
+        else:
+            table_lines -= {line for line in table_lines if line.startswith(f"{dropped_column} ")}
     return tables
 
 
 def read_index_statements(sql: str) -> dict[str, str]:
-    """Map each index in CREATE INDEX statements to the statement with single spaces."""
-    return {
-        match.group(1): " ".join(match.group(0).split())
-        for match in CREATE_INDEX_PATTERN.finditer(sql)
-    }
+    """Map each index to its CREATE INDEX statement with single spaces; dropped ones are gone."""
+    indexes = {}
+    for match in INDEX_CHANGE_PATTERN.finditer(sql):
+        created_name, dropped_name = match.groups()
+        if dropped_name:
+            indexes.pop(dropped_name)
+        else:
+            indexes[created_name] = " ".join(match.group(0).split())
+    return indexes
 
 
 def compile_models_to_sql() -> str:
@@ -157,6 +181,14 @@ def test_downgrade_drops_every_table_children_first(monkeypatch):
     migration_sql = render_migration_sql(monkeypatch, upgrade=False)
 
     dropped_tables = DROP_TABLE_PATTERN.findall(migration_sql)
-    tables_parents_first = [table.name for table in Base.metadata.sorted_tables]
 
-    assert dropped_tables == list(reversed(tables_parents_first))
+    assert sorted(dropped_tables) == sorted(Base.metadata.tables)
+    # Every table goes before each table it points to; the order among others does not matter.
+    position = {table_name: index for index, table_name in enumerate(dropped_tables)}
+    parents_dropped_first = [
+        f"{table.name} after {key.referred_table.name}"
+        for table in Base.metadata.sorted_tables
+        for key in table.foreign_key_constraints
+        if position[table.name] > position[key.referred_table.name]
+    ]
+    assert parents_dropped_first == []

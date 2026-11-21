@@ -2,7 +2,12 @@ import logging
 
 import pytest
 
-from prdrift.application.triggers import Trigger, decide_trigger
+from prdrift.application.triggers import (
+    DecisionCommand,
+    Trigger,
+    decide_trigger,
+    read_decision_command,
+)
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import RepositoryConfig, Triggers
 
@@ -40,7 +45,11 @@ def make_comment_event(
             "action": action,
             "repository": {"id": 1296269, "full_name": "octo-sandbox/shop"},
             "issue": issue,
-            "comment": {"body": body, "author_association": author_association},
+            "comment": {
+                "body": body,
+                "author_association": author_association,
+                "user": {"login": "octocat"},
+            },
         }
     )
 
@@ -101,6 +110,72 @@ def test_any_other_comment_starts_nothing(body):
     assert decide_trigger(make_comment_event(body), make_config()) is None
 
 
+@pytest.mark.parametrize(
+    ("body", "command"),
+    [
+        ("/drift approve pricing", DecisionCommand("accepted", "pricing", ())),
+        (
+            "/DRIFT Approve docs/pricing.md req-003 REQ-004",
+            DecisionCommand("accepted", "docs/pricing.md", ("REQ-003", "REQ-004")),
+        ),
+        ("  /drift approve price list  \nthanks", DecisionCommand("accepted", "price list", ())),
+        (
+            "/drift reject pricing REQ-006",
+            DecisionCommand("not_a_requirement", "pricing", ("REQ-006",)),
+        ),
+        (
+            "/drift reject pricing REQ-006 a goal, not a rule",
+            DecisionCommand("not_a_requirement", "pricing", ("REQ-006",), "a goal, not a rule"),
+        ),
+        (
+            "/drift approve pricing REQ-001, REQ-002",
+            DecisionCommand("accepted", "pricing", ("REQ-001", "REQ-002")),
+        ),
+        (
+            "/drift reject pricing REQ-006,REQ-007, both are goals",
+            DecisionCommand(
+                "not_a_requirement", "pricing", ("REQ-006", "REQ-007"), "both are goals"
+            ),
+        ),
+        # Words after a name without ids belong to the name, not to a reason.
+        ("/drift approve price list", DecisionCommand("accepted", "price list", ())),
+        # Read here; the webhook answers that the ids are missing.
+        ("/drift reject pricing", DecisionCommand("not_a_requirement", "pricing", ())),
+    ],
+)
+def test_a_decision_command_names_a_document_and_maybe_ids(body, command):
+    assert decide_trigger(make_comment_event(body), make_config()) is Trigger.DECISION_COMMAND
+    assert read_decision_command(body) == command
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "/drift approve",
+        "/drift approve   ",
+        "please /drift approve pricing",
+        "/drift approved x",
+        "/drift reject",
+    ],
+)
+def test_a_decision_command_without_a_name_starts_nothing(body):
+    assert decide_trigger(make_comment_event(body), make_config()) is None
+    assert read_decision_command(body) is None
+
+
+@pytest.mark.parametrize("association", ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE"])
+def test_people_without_access_may_not_approve(association):
+    event = make_comment_event("/drift approve pricing", author_association=association)
+
+    assert decide_trigger(event, make_config()) is None
+
+
+def test_the_approve_command_follows_the_comment_command_switch():
+    event = make_comment_event("/drift approve pricing")
+
+    assert decide_trigger(event, make_config(comment_command=False)) is None
+
+
 @pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
 def test_people_with_access_may_run_the_command(association):
     event = make_comment_event(author_association=association)
@@ -145,7 +220,7 @@ def test_editing_or_deleting_a_comment_starts_nothing(action):
         (make_pull_request_event(draft=True), make_config(), "draft"),
         (make_comment_event(action="deleted"), make_config(), "comment action 'deleted'"),
         (make_comment_event(is_pull_request=False), make_config(), "not on a pull request"),
-        (make_comment_event("hello"), make_config(), "not the check command"),
+        (make_comment_event("hello"), make_config(), "no PRDrift command"),
         (make_comment_event(), make_config(comment_command=False), "comment_command is off"),
         (make_comment_event(author_association="NONE"), make_config(), "association 'NONE'"),
     ],
@@ -175,3 +250,9 @@ def test_the_comment_text_is_not_logged(caplog):
         decide_trigger(event, make_config())
 
     assert "secret-looking" not in caplog.text
+
+
+def test_a_long_reason_is_cut():
+    command = read_decision_command("/drift reject pricing REQ-006 " + "x" * 500)
+
+    assert len(command.reason) == 200

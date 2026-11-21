@@ -36,6 +36,17 @@ def hide_the_developers_provider_settings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def use_file_storage(monkeypatch):
+    """Use the file storage, whatever .env says (autouse).
+
+    With PRDRIFT_STORAGE=postgres in .env, every CLI and API test would reach the developer's
+    database. A test of the Postgres path sets the storage itself; the database tests in
+    tests/integration/ pass their own connection.
+    """
+    monkeypatch.setattr(config, "STORAGE", "files")
+
+
+@pytest.fixture(autouse=True)
 def reset_api_dependencies():
     """Give every test fresh API settings and no dependency overrides (autouse: none can leak).
 
