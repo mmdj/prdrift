@@ -11,6 +11,7 @@ Usage:
     prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
     prdrift ledger
     prdrift config --file cases/prdrift.yml
+    prdrift --version
 
 Exit codes: 0 success, 1 an error while working (git, the model's answer, bad input data),
 2 a wrong command line (argparse).
@@ -21,6 +22,7 @@ import getpass
 import logging
 import sys
 from collections import defaultdict
+from importlib.metadata import version
 from pathlib import Path
 
 import yaml
@@ -93,6 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="prdrift", description="Check a pull request against its PRD requirements."
     )
+    # argparse prints it and exits with code 0 before it asks for a subcommand. The value comes
+    # from the installed package metadata, like the version in GET /health.
+    parser.add_argument("--version", action="version", version=f"prdrift {version('prdrift')}")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     ingest_parser = subcommands.add_parser(
