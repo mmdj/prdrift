@@ -154,7 +154,7 @@ flowchart TD
     h_hook_json -->|"pull_request or issue_comment"| h_hook_parse["PullRequestEvent / IssueCommentEvent<br/>(pydantic, extra fields ignored)"]
     h_hook_parse -->|"fields we use are missing"| h_hook_400
     h_hook_json -->|"other event"| h_hook_ignored(["202 ignored + reason"])
-    h_hook_parse -->|"PR action not opened, synchronize, reopened,<br/>ready_for_review; comment action not created;<br/>comment not on a PR or not the check command"| h_hook_ignored
+    h_hook_parse -->|"PR action not opened, synchronize, reopened,<br/>ready_for_review; comment action not created;<br/>comment not on a PR or not a PRDrift command"| h_hook_ignored
     h_hook_parse --> h_hook_flow(["checked event: see Flow D"])
     h_user -->|"POST /v1/checks"| h_body["CheckRequest (pydantic):<br/>1-300 RequirementInput (no quote_key; text, quote,<br/>reason length limits; 100 000 chars in all),<br/>diff 1-200 000 chars, provider in DEFAULT_MODELS or null,<br/>req_id unique"]
     h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])

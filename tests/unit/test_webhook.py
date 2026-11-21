@@ -243,6 +243,25 @@ def test_comment_on_a_pull_request_is_accepted(client):
     assert response.json()["status"] == "accepted"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "/drift approve current-task",
+        "/drift approve pricing REQ-003",
+        "/drift reject pricing REQ-006",
+    ],
+)
+def test_decision_command_comment_is_accepted(client, body):
+    # The route used to let only "/drift check" through, so a decision in a PR was dropped.
+    payload = make_comment_payload()
+    payload["comment"]["body"] = body
+
+    response = post_delivery(client, "issue_comment", payload)
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "accepted", "delivery_id": DELIVERY_ID}
+
+
 def test_comment_that_is_not_the_command_is_ignored_and_not_recorded(client, github_client):
     payload = make_comment_payload()
     payload["comment"]["body"] = "Looks good to me."
@@ -250,7 +269,7 @@ def test_comment_that_is_not_the_command_is_ignored_and_not_recorded(client, git
     response = post_delivery(client, "issue_comment", payload)
 
     assert response.status_code == 202
-    assert response.json() == {"status": "ignored", "reason": "comment is not the check command"}
+    assert response.json() == {"status": "ignored", "reason": "comment is not a PRDrift command"}
     assert github_client.published == []
     settings = app.dependency_overrides[get_settings]()
     assert not (settings.data_dir / "webhook_deliveries.jsonl").exists()

@@ -15,7 +15,7 @@ from prdrift.application.ingest_webhook import (
     process_pull_request_event,
     verify_github_signature,
 )
-from prdrift.application.triggers import PULL_REQUEST_ACTIONS, is_comment_command
+from prdrift.application.triggers import PULL_REQUEST_ACTIONS, read_comment_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.entrypoints.api.dependencies import (
     ApiSettings,
@@ -58,6 +58,8 @@ async def read_body_within_limit(request: Request, limit_bytes: int) -> bytes | 
 
 def make_ignored_response(reason: str) -> JSONResponse:
     """Return 202 for a delivery we do not act on: GitHub treats any other code as a failure."""
+    # Logged, because GitHub and smee show only "202" and a dropped command is otherwise silent.
+    logger.info("webhook: ignored: %s", reason)
     return JSONResponse(status_code=202, content={"status": "ignored", "reason": reason})
 
 
@@ -172,9 +174,10 @@ async def receive_github_webhook(
             if not comment_event.issue.is_pull_request:
                 return make_ignored_response("comment is not on a pull request")
             # Here and not only in the background: most PR comments, also our own, are not
-            # commands, and they should not take a place in the delivery record.
-            if not is_comment_command(comment_event.comment.body):
-                return make_ignored_response("comment is not the check command")
+            # commands, and they should not take a place in the delivery record. "/drift approve"
+            # and "/drift reject" pass too: they decide on requirements and then check.
+            if read_comment_trigger(comment_event.comment.body) is None:
+                return make_ignored_response("comment is not a PRDrift command")
             checked_event = comment_event
         else:
             return make_ignored_response(f"event {event!r} is not handled")
