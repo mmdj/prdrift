@@ -166,6 +166,17 @@ def test_the_example_file_loads():
     assert repository_config.ignored_paths == ["docs/**"]
 
 
+def test_the_own_repository_file_checks_only_on_a_comment():
+    own_config_path = Path(__file__).parents[2] / config.REPOSITORY_CONFIG_FILE_NAME
+
+    repository_config = config.load_repository_config(own_config_path)
+
+    assert repository_config.documents[0].document == "current-task"
+    assert repository_config.documents[0].paths == ["src/**", "tests/**"]
+    assert repository_config.triggers.on_pull_request is False
+    assert repository_config.triggers.comment_command is True
+
+
 def test_default_lists_are_not_shared_between_configs():
     first_config = config.RepositoryConfig()
     first_config.critical_categories.append("ui")

@@ -352,6 +352,25 @@ untrusted input: `yaml.safe_load` only; aliases, duplicate keys, deep nesting an
 fail; paths must stay inside the repository. A broken file gives one line per problem and exit
 code 1.
 
+### PRDrift checks its own PRs
+
+This repository has its own [`.prdrift.yml`](.prdrift.yml): one entry `document: current-task` for
+`src/**` and `tests/**`, and `triggers.on_pull_request: false`, so only a `/drift check` comment
+starts a check. A chosen task goes through a pull request like this:
+
+1. Write the task's requirements as numbered plain English sentences (like
+   [`cases/criteria.md`](cases/criteria.md)) in a Markdown file outside the repository, and
+   register them: `uv run --env-file .env prdrift ingest {file} --name current-task`. Each task
+   is a new version of the same document.
+2. Code on a branch, open a pull request to `main`.
+3. In the pull request, accept the requirements with `/drift approve current-task`; the check runs
+   right after. Later pushes are checked again with `/drift check`.
+4. Squash merge.
+
+No requirements file is committed: PRDrift reads the config from the base branch on purpose, and
+the requirements come from the registered document. The webhook needs this repository in the
+GitHub token and a webhook with the same secret (see "GitHub webhook").
+
 ## Security
 
 - PRDs, comments and PR diffs are untrusted data, never instructions (PRD F-17).

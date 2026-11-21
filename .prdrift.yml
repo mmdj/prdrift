@@ -1,0 +1,12 @@
+# PRDrift checks its own pull requests (see "PRDrift checks its own PRs" in README.md).
+# The requirements of the task in progress are registered as the document "current-task"
+# ("prdrift ingest {file} --name current-task"); no requirements file lives in this repository.
+version: 1
+documents:
+  - document: current-task
+    paths:
+      - "src/**"
+      - "tests/**"
+triggers:
+  # Only "/drift check" starts a check: most changes here have no registered requirements.
+  on_pull_request: false
