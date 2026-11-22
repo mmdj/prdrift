@@ -9,11 +9,12 @@ Layout:
     data/check_cache/<cache_key>.json                one CheckResult (exact cache, AP-7)
     data/webhook_deliveries.jsonl                    the delivery ids seen last (AP-7)
 
-LocalFileStore implements the SnapshotStore port (application/snapshot_store.py) on top of the
-plain functions below; adapters/storage/postgres.py is the second implementation. Webhook
-deliveries, the check cache and the copies of repository PRDs stay plain functions until they get
-a table too. data_dir has no default: the caller always says where the data lives, so a test can
-never write into the real data/ folder by forgetting it.
+LocalFileStore implements the SnapshotStore port (application/snapshot_store.py), FileCheckCache
+the CheckCache port (application/check_cache.py), and FileDeliveryLog keeps the webhook delivery
+ids for the entry point; all three sit on top of the plain functions below. The Postgres versions
+are in postgres.py and postgres_records.py. The copies of repository PRDs stay a plain function:
+they have no table (draft decision D-10). data_dir has no default: the caller always says where
+the data lives, so a test can never write into the real data/ folder by forgetting it.
 
 Files have one tenant, the local one: tenant_id is not part of a path, and LocalFileStore refuses
 any other tenant instead of handing it the local data. Files know no documents either, only
@@ -27,6 +28,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from prdrift.application.accounting import LOCAL_TENANT_ID
+from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.snapshot_store import (
     DecisionSource,
     DocumentKey,
@@ -34,6 +36,7 @@ from prdrift.application.snapshot_store import (
     ExtractionKey,
     RequirementSet,
 )
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.models import CheckResult, Requirement, RequirementDecision, Snapshot
 from prdrift.domain.requirements import validate_stored_requirement
 from prdrift.domain.snapshot import compute_sha256
@@ -220,6 +223,16 @@ def save_cached_check_result(cache_key: str, check_result: CheckResult, data_dir
     write_text_atomically(cache_path, check_result.model_dump_json(indent=2))
 
 
+def refuse_other_tenant(tenant_id: str) -> None:
+    """Raise ValueError for any tenant but the local one: the files keep no tenant apart."""
+    # Without this check a second tenant would silently read and overwrite the local data.
+    if tenant_id != LOCAL_TENANT_ID:
+        raise ValueError(
+            f"file storage keeps only the tenant {LOCAL_TENANT_ID!r}, got {tenant_id!r}; "
+            "use PRDRIFT_STORAGE=postgres for more tenants"
+        )
+
+
 class LocalFileStore:
     """Snapshots and requirement sets as files under one data folder (the SnapshotStore port)."""
 
@@ -232,12 +245,7 @@ class LocalFileStore:
 
     def refuse_other_tenant(self, tenant_id: str) -> None:
         """Raise ValueError for any tenant but the local one: the files keep no tenant apart."""
-        # Without this check a second tenant would silently read and overwrite the local data.
-        if tenant_id != LOCAL_TENANT_ID:
-            raise ValueError(
-                f"file storage keeps only the tenant {LOCAL_TENANT_ID!r}, got {tenant_id!r}; "
-                "use PRDRIFT_STORAGE=postgres for more tenants"
-            )
+        refuse_other_tenant(tenant_id)
 
     def find_snapshot_by_source_hash(self, tenant_id: str, source_hash: str) -> Snapshot | None:
         """Return the stored snapshot made from a file with these bytes, or None."""
@@ -302,15 +310,52 @@ class LocalFileStore:
         """Raise ValueError: files keep no decisions."""
         raise ValueError("file storage keeps no approvals; use PRDRIFT_STORAGE=postgres")
 
-    # Not part of the port: the webhook flow gets these three as plain functions (bound methods).
+    # Not part of the port: the webhook flow gets it as a plain function (a bound method).
     def save_source_document(self, text: str, repository_path: str) -> Path:
         """Store a PRD read from a repository and return the path of the copy."""
         return save_source_document(text, repository_path, self.data_dir)
 
-    def load_cached_check_result(self, cache_key: str) -> CheckResult | None:
-        """Return the stored check for this key, or None."""
-        return load_cached_check_result(cache_key, self.data_dir)
 
-    def save_cached_check_result(self, cache_key: str, check_result: CheckResult) -> None:
-        """Store one finished check under its exact-cache key."""
-        save_cached_check_result(cache_key, check_result, self.data_dir)
+class FileCheckCache:
+    """The exact cache as one JSON file per key under data/check_cache/ (the CheckCache port)."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+
+    def load_check_result(self, tenant_id: str, key: CheckCacheKey) -> CheckResult | None:
+        """Return the stored check for this key, or None."""
+        refuse_other_tenant(tenant_id)
+        return load_cached_check_result(key.cache_key, self.data_dir)
+
+    def save_check_result(
+        self, tenant_id: str, key: CheckCacheKey, check_result: CheckResult
+    ) -> None:
+        """Store one finished check under its key; a full disk raises StorageWriteError."""
+        refuse_other_tenant(tenant_id)
+        try:
+            save_cached_check_result(key.cache_key, check_result, self.data_dir)
+        except OSError as error:
+            raise StorageWriteError(
+                f"cannot write the check cache entry {key.cache_key}"
+            ) from error
+
+
+class FileDeliveryLog:
+    """The webhook delivery ids seen last, in data/webhook_deliveries.jsonl."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+
+    def remember_delivery(
+        self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
+    ) -> bool:
+        """Record the delivery id; return False when it was recorded before (AP-7).
+
+        The file keeps only the id: event and action are for the Postgres table.
+        """
+        refuse_other_tenant(tenant_id)
+        return remember_delivery(delivery_id, self.data_dir)
+
+    def delete_old_deliveries(self) -> int:
+        """Delete nothing and return 0: the file keeps the last MAX_SEEN_DELIVERIES ids instead."""
+        return 0

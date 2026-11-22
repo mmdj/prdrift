@@ -1,29 +1,103 @@
-"""Builds the SnapshotStore that PRDRIFT_STORAGE names, for the entry points."""
+"""Builds the stores that PRDRIFT_STORAGE names, for the entry points.
 
+"files" (the default) keeps everything under data/; "postgres" keeps snapshots, requirements,
+decisions, the ledger, the check cache and the webhook deliveries in the database at
+PRDRIFT_DATABASE_URL. The copies of repository PRDs stay files in both (draft decision D-10).
+"""
+
+from abc import abstractmethod
+from functools import lru_cache
 from pathlib import Path
+from typing import Protocol
 
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 
 from prdrift import config
-from prdrift.adapters.storage.local_files import LocalFileStore
+from prdrift.adapters.storage.local_files import FileCheckCache, FileDeliveryLog, LocalFileStore
 from prdrift.adapters.storage.postgres import PostgresSnapshotStore
+from prdrift.adapters.storage.postgres_records import (
+    PostgresCheckCache,
+    PostgresDeliveryLog,
+    PostgresLedger,
+)
+from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
+from prdrift.application.check_cache import CheckCache
 from prdrift.application.snapshot_store import SnapshotStore
 
 # Without a timeout psycopg on Windows waits forever for a stopped database container.
 DATABASE_CONNECT_TIMEOUT_SECONDS = 5
 
 
+class DeliveryLog(Protocol):
+    """The webhook delivery ids seen (AP-7), as files or as a table.
+
+    Not a port of application/: only the webhook entry point uses it, so it lives here.
+    """
+
+    @abstractmethod
+    def remember_delivery(
+        self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
+    ) -> bool:
+        """Record the delivery; return False when it was recorded before."""
+        ...
+
+    @abstractmethod
+    def delete_old_deliveries(self) -> int:
+        """Delete the deliveries that no longer matter and return how many went."""
+        ...
+
+
+# One engine per database URL for the whole process: an engine holds a pool of connections, and
+# the four stores below share it instead of opening four pools.
+@lru_cache
+def get_database_engine(database_url: str) -> Engine:
+    """Return the engine for this URL, built on the first call; it opens no connection yet."""
+    return create_engine(
+        database_url, connect_args={"connect_timeout": DATABASE_CONNECT_TIMEOUT_SECONDS}
+    )
+
+
+def connect_to_database() -> Engine:
+    """Return the engine for PRDRIFT_DATABASE_URL; fail fast when the URL is not set."""
+    # read_database_url() raises ValueError before any LLM call. The first query connects.
+    return get_database_engine(config.read_database_url())
+
+
+def is_postgres_storage(storage: str) -> bool:
+    """Say whether storage names Postgres; raise ValueError for a name that is neither kind."""
+    # config refuses other values at import; this guards a caller that passes its own text.
+    if storage not in config.STORAGE_KINDS:
+        raise ValueError(f"unknown storage {storage!r}; allowed: {', '.join(config.STORAGE_KINDS)}")
+    return storage == "postgres"
+
+
 def make_snapshot_store(storage: str, data_dir: Path) -> SnapshotStore:
     """Return the file store under data_dir, or the Postgres store at PRDRIFT_DATABASE_URL."""
-    if storage == "files":
+    if is_postgres_storage(storage):
+        return PostgresSnapshotStore(connect_to_database())
+    else:
         return LocalFileStore(data_dir)
-    if storage == "postgres":
-        # read_database_url() fails fast on a missing URL, before any LLM call. The engine opens
-        # no connection yet: the first query does.
-        engine = create_engine(
-            config.read_database_url(),
-            connect_args={"connect_timeout": DATABASE_CONNECT_TIMEOUT_SECONDS},
-        )
-        return PostgresSnapshotStore(engine)
-    # config refuses other values at import; this guards a caller that passes its own text.
-    raise ValueError(f"unknown storage {storage!r}; allowed: {', '.join(config.STORAGE_KINDS)}")
+
+
+def make_check_cache(storage: str, data_dir: Path) -> CheckCache:
+    """Return the exact check cache: files under data_dir/check_cache, or the table check_cache."""
+    if is_postgres_storage(storage):
+        return PostgresCheckCache(connect_to_database())
+    else:
+        return FileCheckCache(data_dir)
+
+
+def make_ledger(storage: str, data_dir: Path) -> Ledger:
+    """Return the LLM ledger: data_dir/ledger.jsonl, or the table llm_calls."""
+    if is_postgres_storage(storage):
+        return PostgresLedger(connect_to_database())
+    else:
+        return JsonLinesLedger(data_dir / LEDGER_FILE_NAME)
+
+
+def make_delivery_log(storage: str, data_dir: Path) -> DeliveryLog:
+    """Return the webhook delivery log: data_dir/webhook_deliveries.jsonl, or its table."""
+    if is_postgres_storage(storage):
+        return PostgresDeliveryLog(connect_to_database())
+    else:
+        return FileDeliveryLog(data_dir)

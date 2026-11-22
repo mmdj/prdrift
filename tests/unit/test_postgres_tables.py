@@ -21,12 +21,15 @@ from prdrift.adapters.storage.postgres import Base
 ALEMBIC_DIR = Path(__file__).parents[2] / "alembic"
 # Postgres cuts longer names silently, so two long names could become one.
 MAX_POSTGRES_NAME_LENGTH = 63
-# Keys that do not start with tenant_id, on purpose (draft §2.2, §2.6).
+# Keys and indexes that do not start with tenant_id, on purpose (draft §2.2, §2.6, §2.11, §2.12).
 KEYS_WITHOUT_TENANT_FIRST = {
     # A GitHub repository id is global: a webhook delivery finds the tenant through this key.
     "uq_repositories_host_external_id",
     # requirement_set_id already belongs to one tenant.
     "uq_requirements_requirement_set_id_req_id",
+    # The age rules delete old rows of every tenant at once; no query reads rows by these.
+    "ix_webhook_deliveries_received_at",
+    "ix_check_cache_last_used_at",
 }
 
 POSTGRES_DIALECT = postgresql.dialect()
@@ -138,8 +141,9 @@ def test_the_listed_exceptions_are_real_keys():
         for constraint in table.constraints
         if not isinstance(constraint, PrimaryKeyConstraint)
     }
+    index_names = {index.name for table in Base.metadata.sorted_tables for index in table.indexes}
 
-    assert KEYS_WITHOUT_TENANT_FIRST <= key_names
+    assert KEYS_WITHOUT_TENANT_FIRST <= key_names | index_names
 
 
 def test_every_name_fits_the_postgres_limit():

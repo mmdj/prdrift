@@ -1,0 +1,323 @@
+"""The ledger, the exact check cache and the webhook delivery log in PostgreSQL.
+
+Records that a run writes beside the documents (docs/db_schema_draft.md §2.10-§2.12); the tables
+are in postgres.py. PostgresLedger implements the Ledger port (application/accounting.py),
+PostgresCheckCache the CheckCache port (application/check_cache.py), and PostgresDeliveryLog is
+used by the webhook entry point only. The file versions are in local_files.py and accounting.py.
+
+Each method opens its own short Session from the engine and closes it, also in the background
+check of a webhook: a Session is never shared between requests or threads, and never comes from a
+FastAPI "yield" dependency, whose clean-up may run before the background task does.
+"""
+
+import logging
+import re
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from itertools import batched
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import Connection, Engine, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from prdrift.adapters.storage.postgres import CheckCacheRow, LlmCallRow, WebhookDeliveryRow
+from prdrift.application.accounting import LedgerEntry, LedgerTotals, TotalsByModel
+from prdrift.application.check_cache import CheckCacheKey
+from prdrift.application.storage_errors import StorageWriteError
+from prdrift.domain.models import CheckResult
+
+logger = logging.getLogger(__name__)
+
+# GitHub repeats a delivery within minutes or days; after a month an id no longer matters.
+DELIVERY_RETENTION = timedelta(days=30)
+# "prdrift import-ledger" writes this many lines per transaction: a crash keeps the batches done,
+# and the next run skips them.
+IMPORT_BATCH_SIZE = 500
+# The rule of the table's CHECK on input_hash (make_sha256_check() in postgres.py): 64 of 0-9, a-f.
+SHA256_HEX_PATTERN = re.compile(r"[0-9a-f]{64}")
+
+
+def open_session(bind: Engine | Connection) -> Session:
+    """Return a new Session; inside a test's transaction it works in a SAVEPOINT."""
+    # The same rule as PostgresSnapshotStore.open_session(): a failed write rolls back only its own
+    # SAVEPOINT, so a test's outer transaction stays usable.
+    return Session(bind, join_transaction_mode="create_savepoint")
+
+
+def make_llm_call_values(entry: LedgerEntry) -> dict[str, Any]:
+    """Return the column values of one entry; ValueError for a bad run id or input hash."""
+    # Checked here, not left to the CHECK: a hand-edited line is then refused like a bad run id,
+    # instead of an IntegrityError that stops "prdrift import-ledger" in the middle of a batch.
+    if not SHA256_HEX_PATTERN.fullmatch(entry.input_hash):
+        raise ValueError(f"input hash {entry.input_hash!r} is not a sha256")
+    return {
+        "tenant_id": entry.tenant_id,
+        # new_run_id() makes a uuid4 as 32 hex characters; the column keeps it as a uuid.
+        "run_id": uuid.UUID(entry.run_id),
+        "called_at": datetime.fromisoformat(entry.timestamp),
+        "provider": entry.provider,
+        "model": entry.model,
+        "prompt_name": entry.prompt_name,
+        "prompt_version": entry.prompt_version,
+        "model_version": entry.model_version,
+        "stop_reason": entry.stop_reason,
+        "error_type": entry.error_type,
+        "input_hash": entry.input_hash,
+        "input_tokens": entry.input_tokens,
+        "output_tokens": entry.output_tokens,
+        "cache_read_input_tokens": entry.cache_read_input_tokens,
+        "cache_write_input_tokens": entry.cache_write_input_tokens,
+        "duration_ms": entry.duration_ms,
+        "cost_usd": entry.cost_usd,
+        "ok": entry.ok,
+    }
+
+
+@dataclass(frozen=True)
+class LedgerImportCounts:
+    """What one "prdrift import-ledger" did with the lines of the file."""
+
+    added: int
+    # Lines whose call the table has already: from an earlier import of the same file.
+    already_stored: int
+    # Lines the table cannot take (a run id not a UUID, an input hash not a sha256); each is logged.
+    refused: int
+
+
+class PostgresLedger:
+    """The ledger in the table llm_calls (the Ledger port)."""
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        self.bind = bind
+
+    def append_entry(self, entry: LedgerEntry) -> None:
+        """Insert one row; any database failure becomes StorageWriteError."""
+        try:
+            values = make_llm_call_values(entry)
+            with open_session(self.bind) as session, session.begin():
+                session.execute(insert(LlmCallRow).values(values))
+        # ValueError: a run id not a UUID or an input hash not a sha256. SQLAlchemyError: the
+        # database is down, the table is missing, a check refused the row.
+        except (ValueError, SQLAlchemyError) as error:
+            raise StorageWriteError("cannot insert the ledger entry into llm_calls") from error
+
+    def sum_by_model(self, tenant_id: str) -> TotalsByModel:
+        """Return the totals of the tenant's calls per (provider, model), in one GROUP BY query."""
+        query = (
+            select(
+                LlmCallRow.provider,
+                LlmCallRow.model,
+                func.count().label("call_count"),
+                # COUNT(*) FILTER (WHERE NOT ok): the failed calls of the group.
+                func.count().filter(LlmCallRow.ok.is_(False)).label("failed_call_count"),
+                # SUM skips NULL and gives NULL for a group of only NULL; COALESCE makes it 0, as
+                # sum_ledger_entries() counts calls without token counts.
+                func.coalesce(func.sum(LlmCallRow.input_tokens), 0).label("input_tokens"),
+                func.coalesce(func.sum(LlmCallRow.output_tokens), 0).label("output_tokens"),
+                # Stays NULL when no call of the group has a price, like cost_usd=None in Python.
+                func.sum(LlmCallRow.cost_usd).label("cost_usd"),
+                func.sum(LlmCallRow.duration_ms).label("total_duration_ms"),
+                # The median the same way as statistics.median(): the middle value, or the mean
+                # of the two middle ones.
+                func.percentile_cont(0.5)
+                .within_group(LlmCallRow.duration_ms)
+                .label("median_duration_ms"),
+            )
+            .where(LlmCallRow.tenant_id == tenant_id)
+            .group_by(LlmCallRow.provider, LlmCallRow.model)
+            .order_by(LlmCallRow.provider, LlmCallRow.model)
+        )
+        with open_session(self.bind) as session:
+            rows = session.execute(query).all()
+        return {(row.provider, row.model): convert_totals_row(row) for row in rows}
+
+    def import_entries(self, entries: Iterable[LedgerEntry]) -> LedgerImportCounts:
+        """Insert the entries the table does not have yet, IMPORT_BATCH_SIZE per transaction.
+
+        Running it twice on the same file adds nothing the second time: a call is known by its
+        tenant, run, end time and prompt hash. entries may be a generator: it is read one batch
+        at a time.
+        """
+        added = 0
+        already_stored = 0
+        refused = 0
+        # batched() cuts any iterable into tuples of at most IMPORT_BATCH_SIZE items, without
+        # reading further ahead.
+        for batch in batched(entries, IMPORT_BATCH_SIZE):
+            new_values, batch_refused = self.choose_new_values(batch)
+            refused += batch_refused
+            already_stored += len(batch) - len(new_values) - batch_refused
+            if new_values:
+                with open_session(self.bind) as session, session.begin():
+                    session.execute(insert(LlmCallRow), new_values)
+                added += len(new_values)
+        return LedgerImportCounts(added=added, already_stored=already_stored, refused=refused)
+
+    def choose_new_values(self, batch: tuple[LedgerEntry, ...]) -> tuple[list[dict[str, Any]], int]:
+        """Return the row values of the batch's calls not stored yet, and the refused count."""
+        values_by_call: dict[tuple[Any, ...], dict[str, Any]] = {}
+        refused = 0
+        for entry in batch:
+            try:
+                values = make_llm_call_values(entry)
+            except ValueError as error:
+                logger.warning("ledger line of run %r is not imported: %s", entry.run_id, error)
+                refused += 1
+                continue
+            # A dict by call: the same line twice in the file is imported once.
+            values_by_call[make_call_identity(values)] = values
+        stored_calls = self.find_stored_calls(list(values_by_call.values()))
+        new_values = [values for call, values in values_by_call.items() if call not in stored_calls]
+        return new_values, refused
+
+    def find_stored_calls(self, batch_values: list[dict[str, Any]]) -> set[tuple[Any, ...]]:
+        """Return the identities of the batch's calls that the table has already."""
+        if not batch_values:
+            return set()
+        tenant_ids = {values["tenant_id"] for values in batch_values}
+        run_ids = {values["run_id"] for values in batch_values}
+        # The index (tenant_id, run_id) finds the rows of these runs. A row of another tenant's
+        # run with the same id cannot match by mistake: the tenant is part of the identity.
+        query = select(
+            LlmCallRow.tenant_id,
+            LlmCallRow.run_id,
+            LlmCallRow.called_at,
+            LlmCallRow.input_hash,
+        ).where(LlmCallRow.tenant_id.in_(tenant_ids), LlmCallRow.run_id.in_(run_ids))
+        with open_session(self.bind) as session:
+            return {tuple(row) for row in session.execute(query)}
+
+
+def make_call_identity(values: dict[str, Any]) -> tuple[Any, ...]:
+    """Return what tells one call from another: tenant, run, end time and prompt hash."""
+    return (values["tenant_id"], values["run_id"], values["called_at"], values["input_hash"])
+
+
+def convert_totals_row(row: Any) -> LedgerTotals:
+    """Turn one row of the GROUP BY query into LedgerTotals."""
+    # SUM over numeric comes back as a Decimal; LedgerTotals keeps a float, like the file ledger.
+    stored_cost: Decimal | None = row.cost_usd
+    if stored_cost is None:
+        cost_usd = None
+    else:
+        cost_usd = float(stored_cost)
+    return LedgerTotals(
+        call_count=row.call_count,
+        failed_call_count=row.failed_call_count,
+        input_tokens=row.input_tokens,
+        output_tokens=row.output_tokens,
+        cost_usd=cost_usd,
+        total_duration_ms=row.total_duration_ms,
+        median_duration_ms=row.median_duration_ms,
+    )
+
+
+class PostgresCheckCache:
+    """The exact cache in the table check_cache (the CheckCache port)."""
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        self.bind = bind
+
+    def load_check_result(self, tenant_id: str, key: CheckCacheKey) -> CheckResult | None:
+        """Return the stored check and mark the entry used, in one UPDATE ... RETURNING."""
+        # One statement both reads the entry and moves last_used_at forward, so the age rule
+        # (90 days unused) never deletes an entry that PR checks still hit.
+        statement = (
+            update(CheckCacheRow)
+            .where(CheckCacheRow.tenant_id == tenant_id, CheckCacheRow.cache_key == key.cache_key)
+            .values(last_used_at=datetime.now(UTC))
+            .returning(CheckCacheRow.check_result)
+        )
+        with open_session(self.bind) as session, session.begin():
+            stored_result = session.scalar(statement)
+        if stored_result is None:
+            return None
+        try:
+            return CheckResult.model_validate(stored_result)
+        except ValidationError:
+            # Not an error for the run: the check is made again and the upsert overwrites it.
+            logger.warning("ignored a damaged check cache entry: %s", key.cache_key)
+            return None
+
+    def save_check_result(
+        self, tenant_id: str, key: CheckCacheKey, check_result: CheckResult
+    ) -> None:
+        """Insert the entry, or overwrite the one with the same key (a damaged one, say)."""
+        now = datetime.now(UTC)
+        statement = insert(CheckCacheRow).values(
+            tenant_id=tenant_id,
+            cache_key=key.cache_key,
+            content_hash=key.content_hash,
+            diff_hash=key.diff_hash,
+            extraction_prompt_version=key.extraction_prompt_version,
+            check_prompt_version=key.check_prompt_version,
+            provider=key.provider,
+            model=key.model,
+            check_result=check_result.model_dump(mode="json"),
+            created_at=now,
+            last_used_at=now,
+        )
+        # INSERT ... ON CONFLICT DO UPDATE (an upsert): two runs of the same diff at once both
+        # end with one row, and neither fails. "excluded" is the row this INSERT tried to add.
+        statement = statement.on_conflict_do_update(
+            index_elements=["tenant_id", "cache_key"],
+            set_={
+                "check_result": statement.excluded.check_result,
+                "last_used_at": statement.excluded.last_used_at,
+            },
+        )
+        try:
+            with open_session(self.bind) as session, session.begin():
+                session.execute(statement)
+        except SQLAlchemyError as error:
+            raise StorageWriteError(f"cannot save the check cache entry {key.cache_key}") from error
+
+
+class PostgresDeliveryLog:
+    """The GitHub delivery ids seen, in the table webhook_deliveries."""
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        self.bind = bind
+
+    def remember_delivery(
+        self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
+    ) -> bool:
+        """Record the delivery; return False when it was recorded before (AP-7).
+
+        One atomic statement: INSERT ... ON CONFLICT (delivery_id) DO NOTHING RETURNING. Two
+        copies of a delivery at the same moment, even in two server processes, cannot both get a
+        row back, so only one starts a check. No lock and no read before the write.
+        """
+        statement = (
+            insert(WebhookDeliveryRow)
+            .values(
+                delivery_id=delivery_id,
+                tenant_id=tenant_id,
+                event=event,
+                action=action,
+                received_at=datetime.now(UTC),
+            )
+            .on_conflict_do_nothing(index_elements=["delivery_id"])
+            .returning(WebhookDeliveryRow.delivery_id)
+        )
+        with open_session(self.bind) as session, session.begin():
+            inserted_id = session.scalar(statement)
+        # No row back means the id was there already: a duplicate.
+        return inserted_id is not None
+
+    def delete_old_deliveries(self) -> int:
+        """Delete the deliveries older than DELIVERY_RETENTION and return how many went."""
+        oldest_kept = datetime.now(UTC) - DELIVERY_RETENTION
+        statement = delete(WebhookDeliveryRow).where(WebhookDeliveryRow.received_at < oldest_kept)
+        with open_session(self.bind) as session, session.begin():
+            deleted_count = session.execute(statement).rowcount
+        logger.info(
+            "deleted %d webhook deliveries older than %s", deleted_count, DELIVERY_RETENTION
+        )
+        return deleted_count

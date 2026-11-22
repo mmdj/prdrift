@@ -4,9 +4,8 @@ Usage: prdrift check cases/criteria.md --diff cases/case3.diff
 """
 
 import logging
-from pathlib import Path
 
-from prdrift.application.accounting import LedgerEntry, ask_with_accounting, new_run_id
+from prdrift.application.accounting import Ledger, LedgerEntry, ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.domain.grounding import find_status_problems
@@ -96,7 +95,7 @@ def check_pr(
     run_id: str | None = None,
     *,
     run_entries: list[LedgerEntry],
-    ledger_path: Path | None = None,
+    ledger: Ledger,
 ) -> CheckResult:
     """Ask the model for the status of every requirement in this diff and return it checked.
 
@@ -125,7 +124,7 @@ def check_pr(
         prompt_version,
         run_id,
         run_entries=run_entries,
-        ledger_path=ledger_path,
+        ledger=ledger,
     )
     # The gate checks quotes against the original diff: a quote copied from the neutralised text
     # still matches, because normalise_quote() folds "<\/" back to "</".

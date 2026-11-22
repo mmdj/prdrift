@@ -15,9 +15,16 @@ from fastapi import Depends
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import make_llm_client
-from prdrift.adapters.storage.factory import make_snapshot_store
+from prdrift.adapters.storage.factory import (
+    DeliveryLog,
+    make_check_cache,
+    make_delivery_log,
+    make_ledger,
+    make_snapshot_store,
+)
 from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.vcs.github import GitHubClient
+from prdrift.application.accounting import Ledger
 from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.snapshot_store import SnapshotStore
@@ -56,8 +63,23 @@ def get_settings() -> ApiSettings:
 
 
 def get_data_dir(settings: Annotated[ApiSettings, Depends(get_settings)]) -> Path:
-    """Return the folder for generated data (the LLM ledger)."""
+    """Return the folder for generated data (the files of PRDRIFT_STORAGE=files)."""
     return settings.data_dir
+
+
+def get_ledger(
+    settings: Annotated[ApiSettings, Depends(get_settings)],
+    data_dir: Annotated[Path, Depends(get_data_dir)],
+) -> Ledger:
+    """Return the LLM ledger PRDRIFT_STORAGE names: a file under data_dir, or the table."""
+    # The Postgres ledger shares the one engine of the process (storage/factory.py), so a new
+    # ledger object per request opens no new connections.
+    return make_ledger(settings.storage, data_dir)
+
+
+def get_delivery_log(settings: Annotated[ApiSettings, Depends(get_settings)]) -> DeliveryLog:
+    """Return where the webhook route records the delivery ids it has seen."""
+    return make_delivery_log(settings.storage, settings.data_dir)
 
 
 def get_llm_client_factory() -> LLMClientFactory:
@@ -83,15 +105,15 @@ def get_snapshot_store(storage: str, data_dir: Path) -> SnapshotStore:
 
 
 def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)]) -> WebhookStorage:
-    """Return where webhook runs keep snapshots, requirements, PRD copies and the check cache."""
-    # The PRD copies and the check cache stay files for now; only snapshots and requirement sets
-    # follow PRDRIFT_STORAGE.
+    """Return where webhook runs keep snapshots, requirements, PRD copies, cache and ledger."""
+    # The PRD copies stay files in both storages (draft decision D-10); the rest follows
+    # PRDRIFT_STORAGE. No database Session is made here: each store opens its own short one from
+    # the shared engine, so the background check never uses a Session closed after the response.
     local_store = LocalFileStore(settings.data_dir)
     return WebhookStorage(
         snapshot_store=get_snapshot_store(settings.storage, settings.data_dir),
         snapshot_readers=SNAPSHOT_READERS,
         save_source_document=local_store.save_source_document,
-        load_cached_check_result=local_store.load_cached_check_result,
-        save_cached_check_result=local_store.save_cached_check_result,
-        data_dir=settings.data_dir,
+        check_cache=make_check_cache(settings.storage, settings.data_dir),
+        ledger=make_ledger(settings.storage, settings.data_dir),
     )

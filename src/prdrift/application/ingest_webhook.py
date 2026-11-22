@@ -14,19 +14,19 @@ approved it.
 
 import hashlib
 import hmac
-import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from prdrift.application.accounting import (
-    LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
+    Ledger,
     LedgerEntry,
     new_run_id,
     sum_ledger_entries,
 )
+from prdrift.application.check_cache import CheckCache, make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
 from prdrift.application.diff_source import DiffSource, DiffTooLargeError, UnusableFileError
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
@@ -45,6 +45,7 @@ from prdrift.application.snapshot_store import (
     RepositoryKey,
     SnapshotStore,
 )
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.triggers import Trigger, decide_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import (
@@ -67,7 +68,6 @@ from prdrift.domain.pull_request_comment import (
     render_problem_comment,
     render_pull_request_comment,
 )
-from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -81,13 +81,8 @@ REPOSITORY_DOCUMENT_SUFFIX = ".md"
 # A plain function type, not a port: GitHub is the only implementation (AP-3).
 FileTextReader = Callable[[str, str, str], str | None]
 # Stores the text of a PRD read from a repository under its repository path; returns the copy's
-# path. Plain function types too: the copies and the check cache have only the file
-# implementation until they get tables (AP-3).
+# path. A plain function type too: the copies stay files (draft decision D-10), one implementation.
 SourceDocumentSaver = Callable[[str, str], Path]
-# Returns the check stored under an exact-cache key, or None.
-CachedCheckLoader = Callable[[str], CheckResult | None]
-# Stores one finished check under its exact-cache key.
-CachedCheckSaver = Callable[[str, CheckResult], None]
 
 
 @dataclass(frozen=True)
@@ -97,10 +92,9 @@ class WebhookStorage:
     snapshot_store: SnapshotStore
     snapshot_readers: Mapping[str, SnapshotReader]
     save_source_document: SourceDocumentSaver
-    load_cached_check_result: CachedCheckLoader
-    save_cached_check_result: CachedCheckSaver
-    # The LLM ledger; it moves to a table later.
-    data_dir: Path
+    # Ports with a file and a Postgres implementation each; PRDRIFT_STORAGE picks them.
+    check_cache: CheckCache
+    ledger: Ledger
 
 
 @dataclass(frozen=True)
@@ -281,9 +275,9 @@ def ingest_repository_document(
     ingest_result = ingest_document(
         source_path,
         llm_client,
-        storage.data_dir,
         prompt_version=EXTRACTION_PROMPT_VERSION,
         run_id=run_id,
+        ledger=storage.ledger,
         # Named by its path inside the repository: docs/a/pricing.md and docs/b/pricing.md, or
         # the same path in two repositories, are different documents.
         document=document,
@@ -306,53 +300,13 @@ def ingest_repository_document(
     return choose_requirements_for_check(repository_path, review_state, keeps_approvals=True)
 
 
-def make_requirements_hash(requirements: list[Requirement]) -> str:
-    """Return the sha256 of the requirements a check is sent: ids, texts, quotes and flags."""
-    # anchor_id is left out: it is computed again on every run, and a fix in the anchor rule must
-    # not throw the whole cache away.
-    items = [
-        requirement.model_dump(mode="json", exclude={"anchor_id"}) for requirement in requirements
-    ]
-    return compute_sha256(json.dumps(items, sort_keys=True).encode("utf-8"))
-
-
-def make_check_cache_key(
-    # "*": all seven are passed by name, so two of them cannot swap places unnoticed.
-    *,
-    content_hash: str,
-    requirements: list[Requirement],
-    diff: str,
-    extraction_prompt_version: str,
-    check_prompt_version: str,
-    provider: str,
-    model: str,
-) -> str:
-    """Return the exact-cache key: any change in the PRD, code, prompts or model gives a new key."""
-    key_parts = [
-        LOCAL_TENANT_ID,
-        content_hash,
-        # The statuses in the cache name requirement ids. The same PRD text can have other ids
-        # (carried over from an earlier version in Postgres, numbered from REQ-001 in files) or
-        # another list (a separate extraction in each storage), so the list itself is in the key.
-        make_requirements_hash(requirements),
-        compute_sha256(diff.encode("utf-8")),
-        # A new extraction prompt can give another requirement list from the same PRD, and the
-        # statuses in the cache belong to the requirements they were checked against.
-        extraction_prompt_version,
-        check_prompt_version,
-        provider,
-        model,
-    ]
-    # A JSON list, not joined text: ("a", "bc") and ("ab", "c") must stay two different keys.
-    return compute_sha256(json.dumps(key_parts).encode("utf-8"))
-
-
 def check_document(
     *,
     document_requirements: DocumentRequirements,
     diff: str,
     llm_client: LLMClient,
     storage: WebhookStorage,
+    tenant_id: str,
     check_prompt_version: str,
     run_id: str,
     run_entries: list[LedgerEntry],
@@ -373,6 +327,7 @@ def check_document(
         return make_document_check_result(document_requirements, check_result=empty_result)
 
     cache_key = make_check_cache_key(
+        tenant_id=tenant_id,
         content_hash=document_requirements.content_hash,
         requirements=requirements,
         diff=diff,
@@ -381,7 +336,7 @@ def check_document(
         provider=llm_client.provider,
         model=llm_client.model,
     )
-    check_result = storage.load_cached_check_result(cache_key)
+    check_result = storage.check_cache.load_check_result(tenant_id, cache_key)
     if check_result is None:
         check_result = check_pr(
             requirements,
@@ -390,13 +345,13 @@ def check_document(
             prompt_version=check_prompt_version,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=storage.data_dir / LEDGER_FILE_NAME,
+            ledger=storage.ledger,
         )
         try:
-            storage.save_cached_check_result(cache_key, check_result)
-        except OSError:
-            # The check is already paid: a full disk must not lose its comment. The next run on
-            # this diff only pays once more.
+            storage.check_cache.save_check_result(tenant_id, cache_key, check_result)
+        except StorageWriteError:
+            # The check is already paid: a full disk or a lost database connection must not lose
+            # its comment. The next run on this diff only pays once more.
             logger.warning("run %s: could not save the check cache entry", run_id, exc_info=True)
     else:
         logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
@@ -482,6 +437,7 @@ def build_checks_comment(
                 diff=code_change.diff,
                 llm_client=llm_client,
                 storage=storage,
+                tenant_id=tenant_id,
                 check_prompt_version=check_prompt_version,
                 run_id=run_id,
                 run_entries=run_entries,

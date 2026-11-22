@@ -50,7 +50,10 @@ and six code changes against it, the same data the cost baseline below is measur
 - **`check`** checks a code change against the PRD's requirements: a saved diff (`--diff`) or a
   local repository (`--repo` with `--base` and `--head`). It runs `ingest` itself, so you can start
   with it.
-- **`ledger`** sums every LLM call in `data/ledger.jsonl` per provider and model: tokens, $, time.
+- **`ledger`** sums every LLM call in the ledger per provider and model: tokens, $, time. The ledger
+  is `data/ledger.jsonl`, or the table `llm_calls` with `PRDRIFT_STORAGE=postgres`.
+- **`import-ledger`** copies `data/ledger.jsonl` into the table `llm_calls` once, when you switch
+  to Postgres (see "Run the database").
 - **`config`** shows the repository settings (see "Repository config").
 
 ```bash
@@ -170,10 +173,12 @@ cannot fix it: the server log has the run id, repository and PR number, and a ne
 
 PRDrift is moving its state from `data/` files to PostgreSQL with the
 [pgvector](https://github.com/pgvector/pgvector) extension. The commands below start the database
-locally in Docker. With `PRDRIFT_STORAGE=postgres` in `.env`, `prdrift ingest`, `prdrift check`
-and the webhook keep snapshots and requirements in the database (run the migrations first, see
-below); the default `PRDRIFT_STORAGE=files` keeps them in `data/`. Webhook deliveries, the check
-cache and the LLM ledger stay in `data/` either way. You need
+locally in Docker. With `PRDRIFT_STORAGE=postgres` in `.env`, `prdrift ingest`, `prdrift check`,
+`prdrift ledger` and the webhook keep their state in the database (run the migrations first, see
+below): snapshots, requirements and decisions, the LLM ledger (`llm_calls`), the webhook delivery
+ids (`webhook_deliveries`, deleted after 30 days when the server starts) and the exact check cache
+(`check_cache`). The default `PRDRIFT_STORAGE=files` keeps all of it in `data/`. The copies of PRD
+files read from a repository stay in `data/sources/` either way. You need
 [Docker Desktop](https://www.docker.com/products/docker-desktop/) running.
 
 Start it once (pick your own password; the port is open only on this machine, and the named volume
@@ -212,6 +217,21 @@ have yet; the first one creates the tenant `local`):
 ```bash
 uv run --env-file .env alembic upgrade head
 ```
+
+Moving from files to the database? Copy the old ledger once, so `prdrift ledger` keeps its
+history (it reads `data/ledger.jsonl` line by line, 500 lines per transaction; running it again
+adds nothing twice):
+
+```bash
+uv run --env-file .env prdrift import-ledger
+```
+
+The check cache and the delivery ids are not moved: an old cache entry is only made again (one
+paid check per PR on its next push), and GitHub does not repeat an old delivery.
+
+The scripts in `experiments/` always write to `data/ledger.jsonl`, because their reports read that
+file back after a run. With `PRDRIFT_STORAGE=postgres`, `prdrift ledger` shows the table only, so
+their spending is not in it; see it with `PRDRIFT_STORAGE=files uv run prdrift ledger`.
 
 `uv run --env-file .env alembic downgrade base` removes them again, with all their rows. To see
 the SQL without running it, add `--sql`. To look at one table, open `psql` as above and type

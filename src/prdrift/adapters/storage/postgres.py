@@ -1,11 +1,12 @@
 """PostgreSQL storage of PRDrift: the tables as SQLAlchemy 2.0 classes and the SnapshotStore.
 
-The tables follow docs/db_schema_draft.md §1, §2.1-§2.6 and the decisions of ADR-0018. PostgresSnapshotStore at the end of the
-file implements the SnapshotStore port (application/snapshot_store.py) and is the only code that
-reads and writes these rows. The pydantic models in domain/ stay separate from these classes
-(AP-2), and every class name ends with "Row" so the two are never mixed up. There are no
-relationship() attributes: the store loads related rows with its own queries, so nothing can load
-them unnoticed.
+The tables follow docs/db_schema_draft.md §1, §2.1-§2.6, §2.10-§2.12 and the decisions of
+ADR-0018. PostgresSnapshotStore at the end of the file implements the SnapshotStore port
+(application/snapshot_store.py) and is the only code that reads and writes the document rows; the
+ledger, the webhook deliveries and the check cache are read and written in postgres_records.py.
+The pydantic models in domain/ stay separate from these classes (AP-2), and every class name ends
+with "Row" so the two are never mixed up. There are no relationship() attributes: the store loads
+related rows with its own queries, so nothing can load them unnoticed.
 
 Alembic builds its migrations from Base.metadata (alembic/env.py). A change here needs a new
 revision in alembic/versions/; the migration test against a real database fails while they differ.
@@ -21,6 +22,7 @@ Rules of the draft (§1) that shape every table:
 import logging
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, ClassVar, get_args
 
 from sqlalchemy import (
@@ -34,6 +36,7 @@ from sqlalchemy import (
     Identity,
     Index,
     MetaData,
+    Numeric,
     Text,
     UniqueConstraint,
     func,
@@ -404,6 +407,103 @@ class RequirementDecisionRow(Base):
     decision_source: Mapped[str]
     # Why it is not a requirement, when the person said it.
     reason: Mapped[str | None]
+
+
+class LlmCallRow(Base):
+    """One LLM call with its tokens, time and money: the ledger (§2.10, INSERT only).
+
+    The same fields as LedgerEntry (application/accounting.py), so data/ledger.jsonl can be loaded
+    into it once ("prdrift import-ledger").
+    """
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        # Query: the calls of one run (support, audit). The PR comment footer does not read it:
+        # it sums the run's entries in memory.
+        Index("ix_llm_calls_tenant_id_run_id", "tenant_id", "run_id"),
+        # Query: totals per provider and model over a period ("prdrift ledger"; later the budget
+        # per tenant and month, NFR-13).
+        Index("ix_llm_calls_tenant_id_called_at", "tenant_id", "called_at"),
+        CheckConstraint(make_sha256_check("input_hash"), name="input_hash_sha256"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    tenant_id: Mapped[str]
+    # No key to a runs table (draft D-6): calls are written during the run, and "prdrift ingest"
+    # makes calls that belong to no PR run at all.
+    run_id: Mapped[uuid.UUID]
+    # When the call ended (the "timestamp" of a ledger line).
+    called_at: Mapped[datetime]
+    provider: Mapped[str]
+    model: Mapped[str]
+    prompt_name: Mapped[str]
+    prompt_version: Mapped[str]
+    model_version: Mapped[str | None]
+    stop_reason: Mapped[str | None]
+    error_type: Mapped[str | None]
+    # sha256 of the prompt: shows that two calls had the same input without storing it.
+    input_hash: Mapped[str]
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cache_read_input_tokens: Mapped[int | None]
+    cache_write_input_tokens: Mapped[int | None]
+    duration_ms: Mapped[int]
+    # numeric, not a float: a float loses cents when many small costs are summed.
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    ok: Mapped[bool]
+
+
+class WebhookDeliveryRow(Base):
+    """One GitHub delivery id seen, for the dedupe (§2.11, INSERT, then deleted by age)."""
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "repository_id"], ["repositories.tenant_id", "repositories.id"]
+        ),
+        # Query: delete the deliveries older than 30 days.
+        Index("ix_webhook_deliveries_received_at", "received_at"),
+    )
+
+    # X-GitHub-Delivery, a GUID unique across GitHub. The key is not tenant-first on purpose: the
+    # dedupe must work before anything else in the delivery is trusted.
+    delivery_id: Mapped[str] = mapped_column(primary_key=True)
+    tenant_id: Mapped[str]
+    # NULL for now: the repository row is written later in the run, by the snapshot store.
+    repository_id: Mapped[int | None] = mapped_column(BigInteger)
+    event: Mapped[str]
+    action: Mapped[str | None]
+    received_at: Mapped[datetime]
+
+
+class CheckCacheRow(Base):
+    """One finished check under its exact-cache key (§2.12, mutable: upsert)."""
+
+    __tablename__ = "check_cache"
+    __table_args__ = (
+        # Query: delete the entries unused for 90 days.
+        Index("ix_check_cache_last_used_at", "last_used_at"),
+        CheckConstraint(make_sha256_check("cache_key"), name="cache_key_sha256"),
+        CheckConstraint(make_sha256_check("content_hash"), name="content_hash_sha256"),
+        CheckConstraint(make_sha256_check("diff_hash"), name="diff_hash_sha256"),
+    )
+
+    # Primary key (tenant_id, cache_key) — query: an exact cache hit.
+    tenant_id: Mapped[str] = mapped_column(primary_key=True)
+    # make_check_cache_key(); the tenant is inside the key too.
+    cache_key: Mapped[str] = mapped_column(primary_key=True)
+    # The parts of the key as columns: "drop every entry of check prompt v5" is one DELETE.
+    content_hash: Mapped[str]
+    diff_hash: Mapped[str]
+    extraction_prompt_version: Mapped[str]
+    check_prompt_version: Mapped[str]
+    provider: Mapped[str]
+    model: Mapped[str]
+    # The CheckResult as JSON. none_as_null: Python None becomes SQL NULL, which NOT NULL refuses.
+    check_result: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime]
+    # Moved forward on every hit, so the age rule deletes only entries nobody uses.
+    last_used_at: Mapped[datetime]
 
 
 def convert_snapshot_row(snapshot_row: SnapshotRow) -> Snapshot:

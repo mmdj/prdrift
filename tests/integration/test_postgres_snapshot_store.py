@@ -22,7 +22,12 @@ from prdrift.adapters.storage.postgres import (
     SourceDocumentRow,
     TenantRow,
 )
-from prdrift.application.accounting import LOCAL_TENANT_ID, new_run_id
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LOCAL_TENANT_ID,
+    JsonLinesLedger,
+    new_run_id,
+)
 from prdrift.application.ingest_document import ingest_document
 from prdrift.application.snapshot_store import (
     DocumentKey,
@@ -208,7 +213,7 @@ def test_repeated_ingest_of_the_same_file_makes_no_llm_call(connection, tmp_path
         return ingest_document(
             prd_path,
             fake_client,
-            data_dir=tmp_path / "data",
+            ledger=JsonLinesLedger(tmp_path / "data" / LEDGER_FILE_NAME),
             document=DOCUMENT,
             snapshot_store=store,
             snapshot_readers=SNAPSHOT_READERS,
@@ -592,7 +597,7 @@ def test_copy_under_a_new_name_gets_its_own_rows_and_carries_its_ids(connection,
         return ingest_document(
             path,
             llm_client,
-            data_dir=tmp_path / "data",
+            ledger=JsonLinesLedger(tmp_path / "data" / LEDGER_FILE_NAME),
             document=DocumentKey(name=name),
             snapshot_store=store,
             snapshot_readers=SNAPSHOT_READERS,
@@ -658,7 +663,7 @@ def test_reused_set_gets_its_anchors_computed_again(connection, tmp_path):
         return ingest_document(
             prd_path,
             fake_client,
-            data_dir=tmp_path / "data",
+            ledger=JsonLinesLedger(tmp_path / "data" / LEDGER_FILE_NAME),
             document=DOCUMENT,
             snapshot_store=store,
             snapshot_readers=SNAPSHOT_READERS,

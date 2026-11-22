@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from prdrift.application.accounting import read_ledger
+from prdrift.application.accounting import JsonLinesLedger, read_ledger
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.domain.requirements import make_quote_key
 from tests.fakes import FakeLLMClient
@@ -19,7 +19,7 @@ def test_answer_is_validated_into_requirements(tmp_path):
     ledger_path = tmp_path / "ledger.jsonl"
 
     requirements = extract_requirements(
-        PRD_TEXT, fake_client, run_entries=[], ledger_path=ledger_path
+        PRD_TEXT, fake_client, run_entries=[], ledger=JsonLinesLedger(ledger_path)
     )
 
     assert [requirement.req_id for requirement in requirements] == ["REQ-001"]
@@ -45,7 +45,7 @@ def test_ids_from_the_model_are_replaced_by_our_own(tmp_path):
         FakeLLMClient(answer_text),
         prompt_version="v3",
         run_entries=[],
-        ledger_path=tmp_path / "ledger.jsonl",
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
     )
 
     assert [requirement.req_id for requirement in requirements] == ["REQ-001", "REQ-002"]
@@ -55,7 +55,7 @@ def test_default_prompt_does_not_ask_the_model_for_ids(tmp_path):
     fake_client = FakeLLMClient('{"requirements": []}')
 
     extract_requirements(
-        PRD_TEXT, fake_client, run_entries=[], ledger_path=tmp_path / "ledger.jsonl"
+        PRD_TEXT, fake_client, run_entries=[], ledger=JsonLinesLedger(tmp_path / "ledger.jsonl")
     )
 
     assert "req_id" not in fake_client.prompts[0]
@@ -69,5 +69,5 @@ def test_answer_that_breaks_the_schema_raises(tmp_path):
 
     with pytest.raises(ValidationError):
         extract_requirements(
-            PRD_TEXT, fake_client, run_entries=[], ledger_path=tmp_path / "ledger.jsonl"
+            PRD_TEXT, fake_client, run_entries=[], ledger=JsonLinesLedger(tmp_path / "ledger.jsonl")
         )

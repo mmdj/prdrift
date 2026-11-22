@@ -7,9 +7,14 @@ from dataclasses import replace
 import pytest
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
-from prdrift.adapters.storage.local_files import LocalFileStore, get_check_cache_path
+from prdrift.adapters.storage.local_files import (
+    FileCheckCache,
+    LocalFileStore,
+    get_check_cache_path,
+)
 from prdrift.application import accounting
-from prdrift.application.accounting import read_ledger
+from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, read_ledger
+from prdrift.application.check_cache import make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
 from prdrift.application.diff_source import (
     CodeHostSetupError,
@@ -19,7 +24,6 @@ from prdrift.application.diff_source import (
 )
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
-    make_check_cache_key,
     process_pull_request_event,
 )
 from prdrift.application.snapshot_store import (
@@ -28,6 +32,7 @@ from prdrift.application.snapshot_store import (
     RepositoryKey,
     StoredRequirementSet,
 )
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange, RequirementDecision
@@ -140,9 +145,8 @@ def make_file_storage(data_dir):
         snapshot_store=local_store,
         snapshot_readers=SNAPSHOT_READERS,
         save_source_document=local_store.save_source_document,
-        load_cached_check_result=local_store.load_cached_check_result,
-        save_cached_check_result=local_store.save_cached_check_result,
-        data_dir=data_dir,
+        check_cache=FileCheckCache(data_dir),
+        ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
     )
 
 
@@ -372,8 +376,9 @@ def test_new_diff_is_a_cache_miss(tmp_path, llm_client):
         "model",
     ],
 )
-def test_every_part_of_the_cache_key_changes_the_key(changed_part, monkeypatch):
+def test_every_part_of_the_cache_key_changes_the_key(changed_part):
     parts = {
+        "tenant_id": "local",
         "content_hash": "c" * 64,
         "requirements": [make_requirement("REQ-001", quote="a")],
         "diff": DIFF,
@@ -384,7 +389,7 @@ def test_every_part_of_the_cache_key_changes_the_key(changed_part, monkeypatch):
     }
     first_key = make_check_cache_key(**parts)
     if changed_part == "tenant":
-        monkeypatch.setattr("prdrift.application.ingest_webhook.LOCAL_TENANT_ID", "another-company")
+        parts["tenant_id"] = "another-company"
     elif changed_part == "requirement id":
         # The same requirement under a carried-over id, as Postgres gives it.
         parts["requirements"] = [make_requirement("REQ-007", quote="a")]
@@ -401,7 +406,7 @@ def test_every_part_of_the_cache_key_changes_the_key(changed_part, monkeypatch):
         }[changed_part]
         parts[field_name] = "changed"
 
-    assert make_check_cache_key(**parts) != first_key
+    assert make_check_cache_key(**parts).cache_key != first_key.cache_key
 
 
 def test_new_extraction_prompt_version_is_a_cache_miss(tmp_path, llm_client, monkeypatch):
@@ -432,10 +437,11 @@ def test_damaged_cache_file_is_logged_and_the_check_runs_again(tmp_path, llm_cli
 
 
 def test_failed_cache_write_still_publishes_the_paid_result(tmp_path, llm_client):
-    def fail_to_save(*arguments):
-        raise OSError("disk full")
+    class FullDiskCache(FileCheckCache):
+        def save_check_result(self, tenant_id, key, check_result):
+            raise StorageWriteError("disk full")
 
-    storage = replace(make_file_storage(tmp_path), save_cached_check_result=fail_to_save)
+    storage = replace(make_file_storage(tmp_path), check_cache=FullDiskCache(tmp_path))
     github = make_github()
 
     run_event(github, llm_client, tmp_path, storage=storage)

@@ -1,7 +1,6 @@
 """POST /v1/checks: the same PR check as `prdrift check`, with requirements and diff sent as text."""
 
 import logging
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -10,7 +9,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers
 from prdrift.application.accounting import (
-    LEDGER_FILE_NAME,
+    Ledger,
     LedgerEntry,
     new_run_id,
     sum_ledger_entries,
@@ -27,7 +26,7 @@ from prdrift.domain.requirements import make_quote_key
 from prdrift.entrypoints.api.dependencies import (
     ApiSettings,
     LLMClientFactory,
-    get_data_dir,
+    get_ledger,
     get_llm_client_factory,
     get_settings,
 )
@@ -164,13 +163,12 @@ def make_error_response(status_code: int, detail: str, run_id: str) -> JSONRespo
 def create_check(
     request: CheckRequest,
     settings: Annotated[ApiSettings, Depends(get_settings)],
-    data_dir: Annotated[Path, Depends(get_data_dir)],
+    ledger: Annotated[Ledger, Depends(get_ledger)],
     make_llm_client: Annotated[LLMClientFactory, Depends(get_llm_client_factory)],
 ) -> CheckResponse | JSONResponse:
     """Check one diff against the given requirements and return the statuses and the cost."""
     # A run id of its own, as in the CLI: the ledger can tell what this check cost.
     run_id = new_run_id()
-    ledger_path = data_dir / LEDGER_FILE_NAME
     provider = request.provider or settings.llm_provider
     # A provider without its API key is the server's setup, not the caller's mistake and not a
     # bug: 503 says "not available here". The key's variable name stays in the log.
@@ -191,7 +189,7 @@ def create_check(
             llm_client,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=ledger_path,
+            ledger=ledger,
         )
     # LLMTimeoutError first: it is a subclass of LLMProviderError.
     except LLMTimeoutError as error:

@@ -34,6 +34,7 @@ from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
+    JsonLinesLedger,
     LedgerEntry,
     new_run_id,
     sum_ledger_entries,
@@ -150,7 +151,8 @@ def run_once(
 ) -> dict[str, Any]:
     """Extract once and score the result; a rejected answer becomes a row with an error."""
     run_id = new_run_id()
-    ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
+    # Always the file: the report reads the ledger file back after the runs.
+    ledger = JsonLinesLedger(config.DATA_DIR / LEDGER_FILE_NAME)
     requirements: list[Requirement] = []
     run_entries: list[LedgerEntry] = []
     error_text = None
@@ -161,7 +163,7 @@ def run_once(
             prompt_version,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=ledger_path,
+            ledger=ledger,
         )
     except (ValidationError, LLMResponseError, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server are setup errors, not results: stop the eval.

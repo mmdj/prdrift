@@ -5,13 +5,16 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 from prdrift.application.ingest_webhook import verify_github_signature
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.models import CodeChange
+from prdrift.entrypoints.api import app as api_app_module
 from prdrift.entrypoints.api import webhooks
 from prdrift.entrypoints.api.app import app
 from prdrift.entrypoints.api.dependencies import (
+    get_delivery_log,
     get_github_client_factory,
     get_llm_client_factory,
     get_settings,
@@ -443,3 +446,59 @@ def test_verify_github_signature_returns_false_and_never_raises_on_a_bad_header(
 
 def test_verify_github_signature_accepts_the_right_header():
     assert verify_github_signature(TEST_SECRET, b"{}", sign(b"{}")) is True
+
+
+class RecordingDeliveryLog:
+    """Stands in for the delivery log: keeps every call, says every delivery is new."""
+
+    def __init__(self):
+        self.calls = []
+        self.clean_up_count = 0
+
+    def remember_delivery(self, tenant_id, *, delivery_id, event, action):
+        self.calls.append((tenant_id, delivery_id, event, action))
+        return True
+
+    def delete_old_deliveries(self):
+        self.clean_up_count += 1
+        return 0
+
+
+def test_delivery_is_recorded_with_its_tenant_event_and_action(client):
+    delivery_log = RecordingDeliveryLog()
+    app.dependency_overrides[get_delivery_log] = lambda: delivery_log
+
+    post_delivery(client, "pull_request", make_pull_request_payload(action="synchronize"))
+
+    assert delivery_log.calls == [("local", DELIVERY_ID, "pull_request", "synchronize")]
+
+
+class UnreachableDeliveryLog(RecordingDeliveryLog):
+    """A delivery log whose database is down."""
+
+    def remember_delivery(self, tenant_id, *, delivery_id, event, action):
+        raise OperationalError(
+            "INSERT INTO webhook_deliveries", {}, Exception("connection refused")
+        )
+
+
+def test_database_that_is_down_gives_503_and_starts_no_check(client, github_client, llm_client):
+    app.dependency_overrides[get_delivery_log] = lambda: UnreachableDeliveryLog()
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "storage is not available"}
+    assert llm_client.call_count == 0
+    assert github_client.published == []
+
+
+def test_server_start_deletes_old_deliveries(monkeypatch):
+    delivery_log = RecordingDeliveryLog()
+    monkeypatch.setattr(api_app_module, "make_delivery_log", lambda storage, data_dir: delivery_log)
+
+    # "with" runs the startup code (lifespan).
+    with TestClient(app):
+        pass
+
+    assert delivery_log.clean_up_count == 1

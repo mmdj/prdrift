@@ -32,6 +32,7 @@ from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
+    JsonLinesLedger,
     LedgerEntry,
     LedgerTotals,
     new_run_id,
@@ -178,7 +179,8 @@ def call_check_pr_once_more_after_rate_limit(
     the retry both count in the cost of this PR. A wait longer than MAX_RATE_LIMIT_WAIT_SECONDS
     is not made: the error goes to the caller and is recorded for this case.
     """
-    ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
+    # Always the file: the report reads the ledger file back after the runs.
+    ledger = JsonLinesLedger(config.DATA_DIR / LEDGER_FILE_NAME)
     # print_report() reads the ledger file after all runs, so the entries in memory are not used.
     run_entries: list[LedgerEntry] = []
     try:
@@ -188,7 +190,7 @@ def call_check_pr_once_more_after_rate_limit(
             llm_client,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=ledger_path,
+            ledger=ledger,
         )
     except LLMProviderError as error:
         is_short_rate_limit = (
@@ -208,7 +210,7 @@ def call_check_pr_once_more_after_rate_limit(
             llm_client,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=ledger_path,
+            ledger=ledger,
         )
 
 

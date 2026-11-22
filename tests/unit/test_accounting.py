@@ -1,15 +1,19 @@
+import inspect
 import json
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
 from prdrift.application.accounting import (
+    JsonLinesLedger,
     LedgerEntry,
     ask_with_accounting,
+    iterate_ledger_entries,
     new_run_id,
     read_ledger,
 )
 from prdrift.application.llm_client import LLMAnswer, LLMProviderError, LLMResponseError
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.snapshot import compute_sha256
 from tests.fakes import FakeLLMClient
 
@@ -40,7 +44,7 @@ def ask(
         "v1",
         run_id,
         run_entries=run_entries,
-        ledger_path=ledger_path,
+        ledger=JsonLinesLedger(ledger_path),
     )
 
 
@@ -236,13 +240,11 @@ def test_failed_ledger_write_keeps_the_original_error(tmp_path):
         ask(make_opus_fake(error=provider_error), ledger_path)
 
 
-def test_default_ledger_in_tests_is_a_temporary_file(tmp_path):
-    # tests/conftest.py points LEDGER_PATH into tmp_path, so a call without ledger_path is safe.
-    ask_with_accounting(
-        make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1", run_entries=[]
-    )
-
-    assert len(read_ledger(tmp_path / "default_ledger.jsonl")) == 1
+def test_forgetting_the_ledger_is_an_error_not_a_silent_file_write(tmp_path):
+    with pytest.raises(TypeError, match="ledger"):
+        ask_with_accounting(
+            make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1", run_entries=[]
+        )
 
 
 def test_the_entry_in_memory_is_the_same_as_the_ledger_line(tmp_path):
@@ -303,3 +305,41 @@ def test_broken_ledger_line_is_skipped_with_a_warning(tmp_path, caplog):
 
     assert [entry.run_id for entry in entries] == ["before", "after"]
     assert "line 2 is broken, skipped" in caplog.text
+
+
+def test_file_ledger_turns_a_failed_write_into_the_storage_error(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger_path.mkdir()
+    ask(make_opus_fake(), tmp_path / "other.jsonl", run_id="paid-call")
+    [entry] = read_ledger(tmp_path / "other.jsonl")
+
+    with pytest.raises(StorageWriteError, match="cannot write the ledger file"):
+        JsonLinesLedger(ledger_path).append_entry(entry)
+
+
+def test_file_ledger_sums_only_the_tenants_lines(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    ask(make_opus_fake(), ledger_path, run_id="ours")
+    [entry] = read_ledger(ledger_path)
+    JsonLinesLedger(ledger_path).append_entry(entry.model_copy(update={"tenant_id": "other"}))
+
+    totals_by_model = JsonLinesLedger(ledger_path).sum_by_model("local")
+
+    [totals] = totals_by_model.values()
+    assert totals.call_count == 1
+
+
+def test_ledger_lines_are_read_one_at_a_time(tmp_path):
+    ledger_path = tmp_path / "ledger.jsonl"
+    ask(FakeLLMClient('{"items": ["a"]}'), ledger_path, run_id="first")
+    ask(FakeLLMClient('{"items": ["a"]}'), ledger_path, run_id="second")
+
+    entries = iterate_ledger_entries(ledger_path)
+
+    # A generator, not a list: import-ledger never holds the whole file in memory.
+    assert inspect.isgenerator(entries)
+    assert next(entries).run_id == "first"
+
+
+def test_missing_ledger_file_yields_no_lines(tmp_path):
+    assert list(iterate_ledger_entries(tmp_path / "no-such-ledger.jsonl")) == []

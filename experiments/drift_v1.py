@@ -17,7 +17,12 @@ from pydantic import ValidationError
 
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
-from prdrift.application.accounting import LedgerEntry, new_run_id
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    JsonLinesLedger,
+    LedgerEntry,
+    new_run_id,
+)
 from prdrift.application.check_pr import check_pr
 from prdrift.application.extract_requirements import extract_requirements
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
@@ -73,9 +78,11 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
     run_id = new_run_id()
     # This spike prints no cost; the whole run is in the ledger under run_id.
     run_entries: list[LedgerEntry] = []
+    # Always the file, like the other experiments.
+    ledger = JsonLinesLedger(config.DATA_DIR / LEDGER_FILE_NAME)
     try:
         requirements = extract_requirements(
-            criteria_markdown, llm_client, run_id=run_id, run_entries=run_entries
+            criteria_markdown, llm_client, run_id=run_id, run_entries=run_entries, ledger=ledger
         )
     except ANSWER_ERRORS as error:
         if not is_rejected_answer(error):
@@ -94,7 +101,12 @@ def run_eval(llm_client: LLMClient, criteria_markdown: str) -> None:
         print(f"=== {case_name} ===")
         try:
             check_result = check_pr(
-                requirements, diff, llm_client, run_id=run_id, run_entries=run_entries
+                requirements,
+                diff,
+                llm_client,
+                run_id=run_id,
+                run_entries=run_entries,
+                ledger=ledger,
             )
             answers = actual_answers(check_result)
         except ANSWER_ERRORS as error:

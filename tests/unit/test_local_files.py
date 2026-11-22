@@ -5,6 +5,8 @@ import pytest
 
 from prdrift.adapters.storage import local_files
 from prdrift.adapters.storage.local_files import (
+    FileCheckCache,
+    FileDeliveryLog,
     LocalFileStore,
     find_snapshot_by_source_hash,
     get_check_cache_path,
@@ -20,7 +22,9 @@ from prdrift.adapters.storage.local_files import (
     save_source_document,
     write_text_atomically,
 )
+from prdrift.application.check_cache import make_check_cache_key
 from prdrift.application.snapshot_store import DocumentKey, ExtractionKey, RequirementSet
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.models import CheckResult, RequirementStatus, Snapshot
 from tests.fakes import make_requirement
 
@@ -249,3 +253,53 @@ def test_local_file_store_refuses_another_tenant(tmp_path, call_store):
 
     with pytest.raises(ValueError, match="file storage keeps only the tenant 'local', got 'other'"):
         call_store(store, snapshot, key)
+
+
+def make_cache_key():
+    return make_check_cache_key(
+        tenant_id="local",
+        content_hash="c" * 64,
+        requirements=[make_requirement()],
+        diff="+ a line",
+        extraction_prompt_version="v5",
+        check_prompt_version="v2",
+        provider="groq",
+        model="llama",
+    )
+
+
+def test_file_check_cache_keeps_one_file_per_key(tmp_path):
+    cache = FileCheckCache(tmp_path)
+    key = make_cache_key()
+
+    cache.save_check_result("local", key, make_check_result())
+
+    assert cache.load_check_result("local", key) == make_check_result()
+    assert get_check_cache_path(key.cache_key, tmp_path).is_file()
+
+
+def test_file_check_cache_refuses_another_tenant(tmp_path):
+    with pytest.raises(ValueError, match="file storage keeps only the tenant 'local'"):
+        FileCheckCache(tmp_path).load_check_result("other", make_cache_key())
+
+
+def test_file_check_cache_turns_a_failed_write_into_the_storage_error(tmp_path):
+    # A file where the cache folder should be: creating the folder fails with an OSError.
+    (tmp_path / "check_cache").write_text("not a folder", encoding="utf-8")
+
+    with pytest.raises(StorageWriteError, match="cannot write the check cache entry"):
+        FileCheckCache(tmp_path).save_check_result("local", make_cache_key(), make_check_result())
+
+
+def test_file_delivery_log_says_false_for_a_repeated_delivery(tmp_path):
+    delivery_log = FileDeliveryLog(tmp_path)
+
+    first = delivery_log.remember_delivery(
+        "local", delivery_id="delivery-1", event="pull_request", action="opened"
+    )
+    second = delivery_log.remember_delivery(
+        "local", delivery_id="delivery-1", event="pull_request", action="opened"
+    )
+
+    assert (first, second) == (True, False)
+    assert delivery_log.delete_old_deliveries() == 0

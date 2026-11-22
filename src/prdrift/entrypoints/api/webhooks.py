@@ -7,9 +7,10 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
-from prdrift.adapters.storage.local_files import remember_delivery
-from prdrift.application.accounting import new_run_id
+from prdrift.adapters.storage.factory import DeliveryLog
+from prdrift.application.accounting import LOCAL_TENANT_ID, new_run_id
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
@@ -21,6 +22,7 @@ from prdrift.entrypoints.api.dependencies import (
     ApiSettings,
     GitHubClientFactory,
     LLMClientFactory,
+    get_delivery_log,
     get_github_client_factory,
     get_llm_client_factory,
     get_settings,
@@ -106,7 +108,10 @@ def run_check_in_background(
         },
         401: {"description": "Missing or wrong X-Hub-Signature-256"},
         413: {"description": "Body over 2 MB"},
-        503: {"description": "The webhook secret or the GitHub token is not set on this server"},
+        503: {
+            "description": "The webhook secret or the GitHub token is not set on this server, "
+            "or its database is not available"
+        },
     },
 )
 async def receive_github_webhook(
@@ -114,6 +119,7 @@ async def receive_github_webhook(
     background_tasks: BackgroundTasks,
     settings: Annotated[ApiSettings, Depends(get_settings)],
     storage: Annotated[WebhookStorage, Depends(get_webhook_storage)],
+    delivery_log: Annotated[DeliveryLog, Depends(get_delivery_log)],
     make_github_client: Annotated[GitHubClientFactory, Depends(get_github_client_factory)],
     make_llm_client: Annotated[LLMClientFactory, Depends(get_llm_client_factory)],
 ) -> JSONResponse:
@@ -198,9 +204,21 @@ async def receive_github_webhook(
         return JSONResponse(status_code=400, content={"detail": "bad X-GitHub-Delivery header"})
 
     # Called directly, without a worker thread and with no await around it: the server handles one
-    # such step at a time, so two copies of a delivery cannot both pass the check. The file is
-    # under 1 MB, so the short wait does not matter (NFR-1).
-    if not remember_delivery(delivery_id, settings.data_dir):
+    # such step at a time, so with file storage two copies of a delivery cannot both pass the
+    # check. The table needs no such care: its INSERT ... ON CONFLICT is atomic even across server
+    # processes. Either step takes milliseconds while the storage works, so the short wait does
+    # not matter (NFR-1); a stopped database holds the server up to its connect timeout (5 s).
+    # The tenant is the local one until deliveries name their tenant (M7, GitHub App).
+    try:
+        is_new_delivery = delivery_log.remember_delivery(
+            LOCAL_TENANT_ID, delivery_id=delivery_id, event=event, action=checked_event.action
+        )
+    except SQLAlchemyError:
+        # The server's setup, not the sender's mistake: 503 says "not available here", as for a
+        # missing secret. The delivery is not recorded, so it can be sent again later.
+        logger.warning("webhook %s: the database is not available", delivery_id, exc_info=True)
+        return JSONResponse(status_code=503, content={"detail": "storage is not available"})
+    if not is_new_delivery:
         logger.info("webhook %s: duplicate %s", delivery_id, event)
         return JSONResponse(
             status_code=202, content={"status": "duplicate", "delivery_id": delivery_id}

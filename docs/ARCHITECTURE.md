@@ -128,6 +128,8 @@ prdrift/
 │   ├── application/
 │   │   ├── llm_client.py           #   port: LLMClient + LLMAnswer and its errors (ADR-0013)
 │   │   ├── snapshot_store.py       #   port: SnapshotStore + ExtractionKey, RequirementSet (M2)
+│   │   ├── check_cache.py          #   port: CheckCache + CheckCacheKey, make_check_cache_key() (M2)
+│   │   ├── storage_errors.py       #   StorageWriteError: a write a paid run can live without
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
 │   │   │                           #   DiffSource, CodeIndex, Repository, Publisher, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
@@ -140,7 +142,7 @@ prdrift/
 │   │   ├── webhook_events.py       #   GitHub payload models read by triggers and ingest_webhook
 │   │   ├── triggers.py             #   decide_trigger(): does this event start a check
 │   │   ├── link_pull_request.py    #   find_linked_documents(): PRDs by changed files
-│   │   └── accounting.py           #   ledger wrapper for every LLM call
+│   │   └── accounting.py           #   ledger wrapper for every LLM call; port Ledger + JsonLinesLedger
 │   ├── adapters/
 │   │   ├── llm/                    #   ollama_client.py, openai_compat.py (Ollama/Groq/OpenAI/Cloudflare),
 │   │   │                           #   anthropic_client.py, bedrock.py; factory.py (provider name → client),
@@ -154,8 +156,10 @@ prdrift/
 │   │   │                           #   patches, comments, check runs; ADR-0015)
 │   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
 │   │   ├── storage/                #   postgres.py (SQLAlchemy table classes *Row + PostgresSnapshotStore;
-│   │   │                           #   migrations in alembic/ at the root), local_files.py (+ LocalFileStore),
-│   │   │                           #   factory.py (PRDRIFT_STORAGE → store), s3_files.py
+│   │   │                           #   migrations in alembic/ at the root), postgres_records.py (ledger,
+│   │   │                           #   check cache, webhook deliveries), local_files.py (+ LocalFileStore,
+│   │   │                           #   FileCheckCache, FileDeliveryLog), factory.py (PRDRIFT_STORAGE → stores,
+│   │   │                           #   one engine per URL), s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
 │   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py, checklist_markdown.py
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
@@ -189,7 +193,8 @@ prdrift/
 else from the project; nothing in `src/` imports `entrypoints` or `experiments` (tests may).
 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SnapshotStore` —
-local files, Postgres (M2; snapshots and requirement sets); `SourceDocumentStore` —
+local files, Postgres (M2; snapshots and requirement sets); `CheckCache` and `Ledger` — local
+files, Postgres (M2; the exact cache and the LLM ledger); `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
 and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory

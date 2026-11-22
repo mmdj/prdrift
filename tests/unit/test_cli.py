@@ -281,6 +281,7 @@ def record_document_names(monkeypatch):
     monkeypatch.setattr(cli, "ingest_document", fake_ingest_document)
     # No store is used: the fake stops before it, and a Postgres store would need a database.
     monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: None)
+    monkeypatch.setattr(cli, "make_ledger", lambda storage, data_dir: None)
     return document_names
 
 
@@ -795,3 +796,34 @@ def test_reject_with_file_storage_is_a_usage_error(monkeypatch, capsys):
 
     assert exit_info.value.code == 2
     assert "reject needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err
+
+
+def test_import_ledger_with_file_storage_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["import-ledger"])
+
+    assert exit_info.value.code == 2
+    assert "import-ledger needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err
+
+
+def test_import_ledger_without_a_ledger_file_imports_nothing(monkeypatch, capsys):
+    # The file is checked first, so no database is reached.
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+
+    exit_code = cli.main(["import-ledger"])
+
+    assert exit_code == 0
+    assert "nothing to import" in capsys.readouterr().out
+
+
+def test_ledger_reads_the_storage_that_prdrift_storage_names(monkeypatch, capsys):
+    class EmptyTableLedger:
+        def sum_by_model(self, tenant_id):
+            return {}
+
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(cli, "make_ledger", lambda storage, data_dir: EmptyTableLedger())
+
+    cli.main(["ledger"])
+
+    assert capsys.readouterr().out == "ledger is empty\n"

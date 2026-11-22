@@ -10,6 +10,7 @@ Usage:
     prdrift check cases/criteria.md --diff cases/case3.diff
     prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
     prdrift ledger
+    prdrift import-ledger
     prdrift config --file cases/prdrift.yml
 
 Exit codes: 0 success, 1 an error while working (git, the model's answer, bad input data),
@@ -20,7 +21,6 @@ import argparse
 import getpass
 import logging
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 import yaml
@@ -30,15 +30,16 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
-from prdrift.adapters.storage.factory import make_snapshot_store
+from prdrift.adapters.storage.factory import connect_to_database, make_ledger, make_snapshot_store
+from prdrift.adapters.storage.postgres_records import PostgresLedger
 from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
     LedgerEntry,
     LedgerTotals,
+    iterate_ledger_entries,
     new_run_id,
-    read_ledger,
     sum_ledger_entries,
 )
 from prdrift.application.check_pr import check_pr
@@ -145,6 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--head", help="PR branch, with --repo")
 
     subcommands.add_parser("ledger", help="sum the LLM ledger per provider and model")
+    subcommands.add_parser(
+        "import-ledger",
+        help="copy data/ledger.jsonl into the database ledger once (PRDRIFT_STORAGE=postgres); "
+        "lines already there are skipped",
+    )
 
     config_parser = subcommands.add_parser(
         "config", help="show the repository settings with defaults filled in, or what is wrong"
@@ -249,7 +255,7 @@ def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> Ing
     return ingest_document(
         prd_path,
         llm_client,
-        data_dir=config.DATA_DIR,
+        ledger=make_ledger(config.STORAGE, config.DATA_DIR),
         # A document of the CLI belongs to no repository (ADR-0017).
         document=DocumentKey(name=document_name),
         snapshot_store=snapshot_store,
@@ -485,7 +491,7 @@ def run_check(arguments: argparse.Namespace) -> None:
         llm_client,
         run_id=run_id,
         run_entries=run_entries,
-        ledger_path=config.DATA_DIR / LEDGER_FILE_NAME,
+        ledger=make_ledger(config.STORAGE, config.DATA_DIR),
     )
 
     # Said first, because the run cost below does not include a new extraction: it is paid once
@@ -496,8 +502,8 @@ def run_check(arguments: argparse.Namespace) -> None:
         print("requirements: new (extracted now; its cost is in the ledger, not in this run)")
     print_check_result(check_result)
 
-    # The entries in memory, not the ledger file read back: a ledger line that could not be
-    # written (accounting.py logged it) does not change what this check cost.
+    # The entries in memory, not the ledger read back: an entry that could not be written
+    # (accounting.py logged it) does not change what this check cost.
     print(
         format_run_summary(
             run_id, sum_ledger_entries(run_entries), llm_client.provider, llm_client.model
@@ -505,25 +511,42 @@ def run_check(arguments: argparse.Namespace) -> None:
     )
 
 
+def format_ledger_line(provider: str, model: str, totals: LedgerTotals) -> str:
+    """Return one line of "prdrift ledger": calls, tokens, money and median time of one model."""
+    median_seconds = totals.median_duration_ms / 1000
+    return (
+        f"{provider} | {model} | {totals.call_count} calls, {totals.failed_call_count} failed"
+        f" | {totals.input_tokens} in / {totals.output_tokens} out tokens"
+        f" | {format_cost(totals.cost_usd, provider, model)} | median {median_seconds:.1f} s"
+    )
+
+
 def run_ledger(arguments: argparse.Namespace) -> None:
     """Print one line of totals per provider and model found in the ledger."""
-    entries = read_ledger(config.DATA_DIR / LEDGER_FILE_NAME)
-    if not entries:
+    # The file or the table llm_calls, as PRDRIFT_STORAGE says; the table adds up in SQL.
+    ledger = make_ledger(config.STORAGE, config.DATA_DIR)
+    totals_by_model = ledger.sum_by_model(LOCAL_TENANT_ID)
+    if not totals_by_model:
         print("ledger is empty")
         return
-    # defaultdict(list): a missing key starts as an empty list, so append() always works.
-    entries_by_model: defaultdict[tuple[str, str], list[LedgerEntry]] = defaultdict(list)
-    for entry in entries:
-        entries_by_model[(entry.provider, entry.model)].append(entry)
+    for (provider, model), totals in totals_by_model.items():
+        print(format_ledger_line(provider, model, totals))
 
-    for (provider, model), model_entries in sorted(entries_by_model.items()):
-        totals = sum_ledger_entries(model_entries)
-        median_seconds = totals.median_duration_ms / 1000
-        print(
-            f"{provider} | {model} | {totals.call_count} calls, {totals.failed_call_count} failed"
-            f" | {totals.input_tokens} in / {totals.output_tokens} out tokens"
-            f" | {format_cost(totals.cost_usd, provider, model)} | median {median_seconds:.1f} s"
-        )
+
+def run_import_ledger(arguments: argparse.Namespace) -> None:
+    """Copy the lines of data/ledger.jsonl into the table llm_calls, skipping those already there."""
+    ledger_path = config.DATA_DIR / LEDGER_FILE_NAME
+    if not ledger_path.is_file():
+        print(f"nothing to import: {ledger_path} does not exist")
+        return
+    # A generator, read in batches by import_entries(): the whole file is never in memory.
+    counts = PostgresLedger(connect_to_database()).import_entries(
+        iterate_ledger_entries(ledger_path)
+    )
+    print(
+        f"imported {counts.added} ledger lines from {ledger_path}; "
+        f"{counts.already_stored} were in the table already, {counts.refused} refused"
+    )
 
 
 def run_config(arguments: argparse.Namespace) -> None:
@@ -598,6 +621,7 @@ COMMANDS = {
     "reject": run_reject,
     "check": run_check,
     "ledger": run_ledger,
+    "import-ledger": run_import_ledger,
     "config": run_config,
 }
 
@@ -622,6 +646,11 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command in ("approve", "reject") and config.STORAGE != "postgres":
         parser.error(
             f"{arguments.command} needs PRDRIFT_STORAGE=postgres: file storage keeps no approvals"
+        )
+    if arguments.command == "import-ledger" and config.STORAGE != "postgres":
+        parser.error(
+            "import-ledger needs PRDRIFT_STORAGE=postgres: it copies the file ledger into the "
+            "database"
         )
 
     try:

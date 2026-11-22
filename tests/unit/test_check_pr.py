@@ -1,6 +1,6 @@
 import json
 
-from prdrift.application.accounting import read_ledger
+from prdrift.application.accounting import JsonLinesLedger, read_ledger
 from prdrift.application.check_pr import check_pr, format_requirements_for_prompt
 from tests.fakes import FakeLLMClient, make_requirement
 
@@ -44,7 +44,7 @@ def test_check_pr_validates_the_answer_and_sends_the_diff(tmp_path):
         fake_client,
         run_id="pr-7",
         run_entries=[],
-        ledger_path=ledger_path,
+        ledger=JsonLinesLedger(ledger_path),
     )
 
     assert check_result.statuses[0].status == "DONE"
@@ -69,7 +69,7 @@ def test_check_pr_turns_an_ungrounded_done_into_needs_decision(tmp_path):
         "+    rate = 0.10",
         FakeLLMClient(answer_text),
         run_entries=[],
-        ledger_path=tmp_path / "ledger.jsonl",
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
     )
 
     [requirement_status] = check_result.statuses
@@ -108,7 +108,7 @@ def test_check_pr_drops_unknown_ids_and_adds_skipped_requirements(tmp_path):
         "+pass",
         FakeLLMClient(answer_text),
         run_entries=[],
-        ledger_path=tmp_path / "ledger.jsonl",
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
     )
 
     statuses = [(status.req_id, status.status, status.reason) for status in check_result.statuses]
@@ -142,7 +142,7 @@ def test_closing_tag_in_the_diff_is_neutralised_and_a_quote_of_it_stays_grounded
         diff,
         fake_client,
         run_entries=[],
-        ledger_path=tmp_path / "ledger.jsonl",
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
     )
 
     prompt = fake_client.prompts[0]
@@ -160,7 +160,7 @@ def test_placeholder_in_a_requirement_does_not_receive_the_diff(tmp_path):
         "+secret = 1",
         fake_client,
         run_entries=[],
-        ledger_path=tmp_path / "ledger.jsonl",
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
     )
 
     prompt = fake_client.prompts[0]

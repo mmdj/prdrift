@@ -3,9 +3,7 @@
 Usage: prdrift ingest cases/prd_discount.md (extraction runs inside ingest)
 """
 
-from pathlib import Path
-
-from prdrift.application.accounting import LedgerEntry, ask_with_accounting, new_run_id
+from prdrift.application.accounting import Ledger, LedgerEntry, ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.domain.models import ExtractionResult, Requirement
@@ -28,7 +26,7 @@ def extract_requirements(
     run_id: str | None = None,
     *,
     run_entries: list[LedgerEntry],
-    ledger_path: Path | None = None,
+    ledger: Ledger,
 ) -> list[Requirement]:
     """Ask the model for the requirements in the PRD; return them validated and numbered.
 
@@ -50,7 +48,7 @@ def extract_requirements(
         prompt_version,
         run_id,
         run_entries=run_entries,
-        ledger_path=ledger_path,
+        ledger=ledger,
     )
     # The model returns no IDs; ours follow the order of its answer (ADR-0014, point 2).
     return assign_requirement_ids(extraction.requirements)

@@ -5,7 +5,12 @@ import pytest
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.local_files import LocalFileStore
-from prdrift.application.accounting import LEDGER_FILE_NAME, LOCAL_TENANT_ID, read_ledger
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LOCAL_TENANT_ID,
+    JsonLinesLedger,
+    read_ledger,
+)
 from prdrift.application.ingest_document import ingest_document
 from prdrift.application.llm_client import LLMProviderError
 from prdrift.application.snapshot_store import DocumentKey
@@ -49,7 +54,7 @@ def ingest(path: Path, fake_client: FakeLLMClient, data_dir: Path, prompt_versio
         path,
         fake_client,
         prompt_version=prompt_version,
-        data_dir=data_dir,
+        ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
         document=DOCUMENT,
         snapshot_store=LocalFileStore(data_dir),
         snapshot_readers=SNAPSHOT_READERS,
@@ -256,7 +261,7 @@ def test_new_extraction_keeps_the_run_id_it_was_paid_under(tmp_path):
     ingest_document(
         write_prd(tmp_path),
         make_fake_client(),
-        data_dir=data_dir,
+        ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
         document=DOCUMENT,
         snapshot_store=RecordingStore(data_dir),
         snapshot_readers=SNAPSHOT_READERS,
@@ -285,7 +290,7 @@ def test_result_carries_the_ids_the_store_gave(tmp_path):
     result = ingest_document(
         write_prd(tmp_path),
         make_fake_client(),
-        data_dir=data_dir,
+        ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
         document=DOCUMENT,
         snapshot_store=RenumberingStore(data_dir),
         snapshot_readers=SNAPSHOT_READERS,

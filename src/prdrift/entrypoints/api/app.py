@@ -23,6 +23,7 @@ from fastapi import FastAPI
 
 from prdrift import config
 from prdrift.adapters.llm.factory import make_llm_client
+from prdrift.adapters.storage.factory import make_delivery_log
 from prdrift.entrypoints.api import checks, health, webhooks
 from prdrift.entrypoints.api.dependencies import get_settings, get_snapshot_store
 from prdrift.entrypoints.api.health import PRDRIFT_VERSION
@@ -41,6 +42,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # server here. The store is kept (lru_cache), so the first delivery reuses it; its engine
     # connects only on the first query.
     get_snapshot_store(settings.storage, settings.data_dir)
+    # Deliveries older than 30 days no longer matter: GitHub repeats one within days. Once per
+    # start is enough while the server is restarted often (M2); the file storage keeps a fixed
+    # number of ids instead and deletes nothing here. With Postgres this is the first query, so a
+    # database that is down stops the server now, not at the first delivery.
+    make_delivery_log(settings.storage, settings.data_dir).delete_old_deliveries()
     yield
 
 

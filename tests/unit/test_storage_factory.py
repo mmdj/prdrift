@@ -1,9 +1,20 @@
 import pytest
 
 from prdrift import config
-from prdrift.adapters.storage.factory import make_snapshot_store
-from prdrift.adapters.storage.local_files import LocalFileStore
+from prdrift.adapters.storage.factory import (
+    make_check_cache,
+    make_delivery_log,
+    make_ledger,
+    make_snapshot_store,
+)
+from prdrift.adapters.storage.local_files import FileCheckCache, FileDeliveryLog, LocalFileStore
 from prdrift.adapters.storage.postgres import PostgresSnapshotStore
+from prdrift.adapters.storage.postgres_records import (
+    PostgresCheckCache,
+    PostgresDeliveryLog,
+    PostgresLedger,
+)
+from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger
 
 # Never connected to: an engine opens no connection until its first query.
 UNUSED_DATABASE_URL = "postgresql+psycopg://prdrift:secret@127.0.0.1:1/prdrift"
@@ -35,3 +46,34 @@ def test_postgres_without_a_database_url_fails_before_any_work(tmp_path, monkeyp
 def test_unknown_storage_is_refused(tmp_path):
     with pytest.raises(ValueError, match="unknown storage 'sqlite'; allowed: files, postgres"):
         make_snapshot_store("sqlite", tmp_path)
+
+
+def test_files_gives_the_file_ledger_cache_and_delivery_log(tmp_path):
+    ledger = make_ledger("files", tmp_path)
+
+    assert isinstance(ledger, JsonLinesLedger)
+    assert ledger.path == tmp_path / LEDGER_FILE_NAME
+    assert isinstance(make_check_cache("files", tmp_path), FileCheckCache)
+    assert isinstance(make_delivery_log("files", tmp_path), FileDeliveryLog)
+
+
+def test_postgres_stores_share_one_engine(tmp_path, monkeypatch):
+    # One connection pool for the process, not one per store.
+    monkeypatch.setattr(config, "DATABASE_URL", UNUSED_DATABASE_URL)
+
+    ledger = make_ledger("postgres", tmp_path)
+    check_cache = make_check_cache("postgres", tmp_path)
+    delivery_log = make_delivery_log("postgres", tmp_path)
+
+    assert isinstance(ledger, PostgresLedger)
+    assert isinstance(check_cache, PostgresCheckCache)
+    assert isinstance(delivery_log, PostgresDeliveryLog)
+    assert ledger.bind is check_cache.bind is delivery_log.bind
+    assert ledger.bind is make_snapshot_store("postgres", tmp_path).bind
+
+
+def test_postgres_ledger_without_a_database_url_fails_before_any_work(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", None)
+
+    with pytest.raises(ValueError, match="PRDRIFT_DATABASE_URL is not set"):
+        make_ledger("postgres", tmp_path)

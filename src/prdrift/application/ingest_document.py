@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, new_run_id
+from prdrift.application.accounting import Ledger, LedgerEntry, new_run_id
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.snapshot_store import (
@@ -50,10 +50,10 @@ def fill_anchor_ids(requirements: list[Requirement], snapshot: Snapshot) -> None
 def ingest_document(
     path: Path,
     llm_client: LLMClient,
-    data_dir: Path,
     prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
     *,
+    ledger: Ledger,
     document: DocumentKey,
     snapshot_store: SnapshotStore,
     snapshot_readers: Mapping[str, SnapshotReader],
@@ -65,9 +65,9 @@ def ingest_document(
     Stored results are reused: the same bytes are not converted again, the same text is not
     extracted again, even when they were stored under another document of the tenant.
 
-    data_dir has no default: a default would be fixed when this module is imported, so a test that
-    forgot it would write into the real data/ folder (tests/conftest.py cannot replace it). It
-    holds the LLM ledger; snapshots and requirements go to snapshot_store.
+    ledger has no default: the caller picks the file or the table (PRDRIFT_STORAGE), as in
+    ask_with_accounting(). It gets the entry of a new extraction; snapshots and requirements go
+    to snapshot_store.
     run_id and run_entries group a new extraction with the rest of a run, so the run's cost
     includes it; reused requirements add nothing to run_entries.
     """
@@ -105,14 +105,13 @@ def ingest_document(
         # the cost of the extraction can be found in the ledger later.
         if run_id is None:
             run_id = new_run_id()
-        # The ledger lives in the same data folder, so a test's tmp_path gets its ledger too.
         requirements = extract_requirements(
             snapshot.markdown,
             llm_client,
             prompt_version,
             run_id=run_id,
             run_entries=run_entries,
-            ledger_path=data_dir / LEDGER_FILE_NAME,
+            ledger=ledger,
         )
         logger.info("requirements extracted: 1 LLM call")
     else:
