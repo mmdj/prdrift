@@ -5,7 +5,7 @@
 still on paper. 2026-11-22: §2.10–§2.12 built (revision `0003`, read and written in
 `adapters/storage/postgres_records.py`); `webhook_deliveries.repository_id` stays NULL for now, because
 the repository row is written later in the run; the 90-day delete of `check_cache` is not built yet
-(its index is). The M2 database work turns the rest into Alembic migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
+(its index is). 2026-11-22: §2.14 built with its result fingerprint (revision `0004`, ADR-0020). The M2 database work turns the rest into Alembic migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
 (registered documents).
@@ -316,27 +316,37 @@ Fix, in the database so it holds for any number of processes:
   checked `head_sha`, the run records `outcome = 'skipped'` and publishes nothing.
 - Test: two threads, one fake slow LLM client → exactly one LLM call and one comment.
 
-### 2.14 `pull_request_comments` — mutable, to build with the tables (M2)
+### 2.14 `pull_request_comments` — mutable: upsert (revision `0004`, ADR-0020)
 
-Found in review 2026-11-12. Today `GitHubClient.find_own_comment()` searches the PR conversation
-for our marker and stops after `MAX_COMMENTS_READ` (3000). If PRDrift first comments on a PR that
-already has more than 3000 comments, our comment is never found again, and every later run creates
-a new one (a comment on every push). Every run of a large PR also reads up to 30 pages.
+Found in review 2026-11-12. `GitHubClient.find_own_comment()` searched the PR conversation for our
+marker and stopped after `MAX_COMMENTS_READ` (3000). If PRDrift first commented on a PR that
+already had more than 3000 comments, our comment was never found again, and every later run created
+a new one (a comment on every push). Every run of a large PR also read up to 30 pages. Owner
+addition 2026-11-22: a changed result moves to a new comment at the bottom, the old one is
+minimized as outdated, so the table also keeps the GraphQL id and the result fingerprint.
 
 | Column | Type | Notes |
 |---|---|---|
 | `tenant_id` | `text NOT NULL` | |
-| `repository_id` | `bigint NOT NULL`, FK `(tenant_id, repository_id)` | |
+| `repository_id` | `bigint NOT NULL`, FK `(tenant_id, repository_id)` | The row is created by the save if the PR was checked only against registered documents |
 | `pull_request_number` | `integer NOT NULL` | |
-| `comment_id` | `bigint NOT NULL` | GitHub id of our comment |
+| `comment_id` | `bigint NOT NULL` | GitHub REST id of our visible comment: `PATCH /issues/comments/{id}` |
+| `node_id` | `text NOT NULL` | GitHub GraphQL id of the same comment: `minimizeComment` needs it |
+| `result_fingerprint` | `text NOT NULL` (sha256) | sha256 of the body without run id and cost: the same value = the same result |
 | `updated_at` | `timestamptz NOT NULL` | |
 
 - PK `(tenant_id, repository_id, pull_request_number)` — query: *our comment on this PR* → one
-  `PATCH` by id, no search. Written after the first `POST`, under the per-PR lock of §2.13.
-- Fallback: no row yet (a PR commented before this table existed) or GitHub answers 404 (the comment was
-  deleted) → search as today, then store the id. If the search hits the limit without finding the
-  marker, publish nothing and log an error instead of creating another comment.
-- Test: a fake GitHub with 3001 comments and ours last → one `PATCH`, no `POST`.
+  `PATCH` by id (same fingerprint) or minimize + `POST` (changed), no search. Read before and
+  written after publishing, under the per-PR lock of §2.13.
+- Fallback: no row yet (a PR commented before this table existed) or GitHub answers 404 (the
+  comment was deleted) → search for the **newest** own comment with the marker, then store its
+  id. If the search hits the limit without finding the marker, publish nothing and log an error
+  instead of creating another comment.
+- A failed minimize (no permission, GraphQL `errors`) → `PATCH` in place and a WARNING: never two
+  visible PRDrift comments.
+- Tests: a fake GitHub with 3001 comments and ours last, plus a stored id → one `PATCH`, no `POST`,
+  no listing; a stored id that answers 404 → search, then `PATCH`; the limit hit without the
+  marker → no `POST`; a changed fingerprint → minimize + one `POST`.
 
 ### 2.15 `requirement_decisions` — INSERT only (revision `0002`, ADR-0018)
 
@@ -480,6 +490,8 @@ erDiagram
         bigint repository_id PK
         int pull_request_number PK
         bigint comment_id
+        text node_id
+        text result_fingerprint
     }
 ```
 

@@ -17,8 +17,11 @@ from prdrift.application.diff_source import (
     DiffTooLargeError,
     UnusableFileError,
 )
-from prdrift.application.publisher import Publisher
-from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
+from prdrift.application.publisher import Publisher, PullRequestComment
+from prdrift.domain.pull_request_comment import (
+    PULL_REQUEST_COMMENT_MARKER,
+    make_result_fingerprint,
+)
 
 FIXTURES_DIR = Path(__file__).parents[1] / "fixtures" / "github"
 REPOSITORY = "octo-sandbox/shop"
@@ -28,6 +31,7 @@ COMMENTS_PATH = f"/repos/{REPOSITORY}/issues/1/comments"
 TOKEN = "github_pat_TEST0000000000000000000000_secret"
 BOT_LOGIN = "prdrift-bot"
 COMMENT_BODY = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\nNew text."
+OLD_COMMENT_BODY = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\nOld text."
 
 
 def read_fixture_json(name: str):
@@ -49,6 +53,7 @@ def make_comment(comment_id: int, login: str, body: str) -> dict:
     """Return one item of an issue's comment list, as GitHub sends it."""
     return {
         "id": comment_id,
+        "node_id": f"IC_{comment_id}",
         "html_url": f"https://github.com/{REPOSITORY}/pull/1#issuecomment-{comment_id}",
         "user": {"login": login, "type": "User"},
         "body": body,
@@ -97,29 +102,54 @@ def serve_file_pages(total_files: int, requested_pages: list[int]):
     return files_handler
 
 
-def serve_comments(comment_pages: list[list[dict]]):
-    """Return a handler for /user and the comment list; it records POST and PATCH bodies."""
+def serve_comments(
+    comment_pages: list[list[dict]],
+    missing_comment_ids: set[int] | None = None,
+    graphql_response: httpx.Response | None = None,
+):
+    """Return a handler for /user, the comment list, comment writes and GraphQL minimize.
+
+    It records POST and PATCH bodies in sent, the node ids it minimized in minimized, and every
+    GET of the comment list in read_paths. A PATCH of an id in missing_comment_ids answers 404,
+    as for a comment someone deleted; graphql_response replaces the successful minimize answer.
+    """
     sent: list[tuple[str, str, dict]] = []
+    minimized: list[str] = []
+    read_paths: list[str] = []
+    missing_comment_ids = missing_comment_ids or set()
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/user":
             return httpx.Response(200, json={"login": BOT_LOGIN, "id": 42})
         if request.method == "GET" and request.url.path == COMMENTS_PATH:
+            read_paths.append(request.url.path)
             assert request.url.params["per_page"] == "100"
             page = int(request.url.params["page"])
             if page > len(comment_pages):
                 return httpx.Response(200, json=[])
             return httpx.Response(200, json=comment_pages[page - 1])
+        if request.url.path == "/graphql":
+            if graphql_response is not None:
+                return graphql_response
+            minimized.append(json.loads(request.content)["variables"]["id"])
+            answer = {"minimizeComment": {"minimizedComment": {"isMinimized": True}}}
+            return httpx.Response(200, json={"data": answer})
         if request.method in ("POST", "PATCH"):
+            comment_id = request.url.path.rpartition("/")[2]
+            if request.method == "PATCH" and int(comment_id) in missing_comment_ids:
+                return httpx.Response(404, json={"message": "Not Found"})
             body = json.loads(request.content)
             sent.append((request.method, request.url.path, body))
+            answer_id = 999 if request.method == "POST" else int(comment_id)
             return httpx.Response(
                 201 if request.method == "POST" else 200,
-                json=make_comment(999, BOT_LOGIN, body["body"]),
+                json=make_comment(answer_id, BOT_LOGIN, body["body"]),
             )
         return httpx.Response(404, json={"message": "Not Found"})
 
     handler.sent = sent
+    handler.minimized = minimized
+    handler.read_paths = read_paths
     return handler
 
 
@@ -338,34 +368,223 @@ def test_an_empty_token_is_refused():
         GitHubClient("")
 
 
+def publish(client: GitHubClient, stored_comment=None, body=COMMENT_BODY, fingerprint=None):
+    """Publish body on PR 1 with its own fingerprint unless another one is given."""
+    if fingerprint is None:
+        fingerprint = make_result_fingerprint(body)
+    return client.publish_pull_request_comment(
+        REPOSITORY, 1, body, result_fingerprint=fingerprint, stored_comment=stored_comment
+    )
+
+
+def make_stored_comment(comment_id=555, body=OLD_COMMENT_BODY) -> PullRequestComment:
+    """Return a stored comment of ours that shows the result of body."""
+    return PullRequestComment(
+        comment_id=comment_id,
+        node_id=f"IC_{comment_id}",
+        result_fingerprint=make_result_fingerprint(body),
+    )
+
+
+def make_many_comments(count: int, last_comment=None) -> list[list[dict]]:
+    """Return count comments by people in pages of 100, with last_comment as the very last one."""
+    comments = [make_comment(number, "octo-author", "chat") for number in range(count)]
+    if last_comment is not None:
+        comments[-1] = last_comment
+    return [comments[start : start + 100] for start in range(0, count, 100)]
+
+
 def test_a_comment_is_created_when_no_marker_is_found():
     handler = serve_comments([[make_comment(1, "octo-author", "Looks good")]])
     with make_client(handler) as client:
-        url = client.publish_pull_request_comment(REPOSITORY, 1, COMMENT_BODY)
+        published_comment = publish(client)
 
     assert handler.sent == [("POST", COMMENTS_PATH, {"body": COMMENT_BODY})]
-    assert url.endswith("#issuecomment-999")
+    assert published_comment == PullRequestComment(
+        comment_id=999,
+        node_id="IC_999",
+        result_fingerprint=make_result_fingerprint(COMMENT_BODY),
+    )
 
 
-def test_our_comment_is_updated_when_the_marker_is_found_on_a_later_page():
-    first_page = [make_comment(number, "octo-author", "chat") for number in range(100)]
-    our_comment = make_comment(555, BOT_LOGIN, f"{PULL_REQUEST_COMMENT_MARKER}\nOld text.")
-    handler = serve_comments([first_page, [our_comment]])
+def test_a_stored_comment_with_the_same_result_is_updated_without_reading_the_list():
+    # 3001 comments with ours last: the search would stop before ours, the stored id does not.
+    our_comment = make_comment(555, BOT_LOGIN, OLD_COMMENT_BODY)
+    handler = serve_comments(make_many_comments(3001, last_comment=our_comment))
     with make_client(handler) as client:
-        url = client.publish_pull_request_comment(REPOSITORY, 1, COMMENT_BODY)
+        stored_comment = make_stored_comment(555, body=COMMENT_BODY)
+        published_comment = publish(client, stored_comment)
 
     assert handler.sent == [
         ("PATCH", f"/repos/{REPOSITORY}/issues/comments/555", {"body": COMMENT_BODY})
     ]
-    # The URL comes from GitHub's answer to the PATCH.
-    assert url.endswith("#issuecomment-999")
+    assert handler.read_paths == []
+    assert handler.minimized == []
+    assert published_comment.comment_id == 555
+
+
+def test_the_same_result_from_another_run_counts_as_the_same():
+    first_run = f"{COMMENT_BODY}\n\n<sub>PRDrift · run `{'1' * 32}` · ollama/m · cost $0.0084</sub>"
+    second_run = (
+        f"{COMMENT_BODY}\n\n<sub>PRDrift · run `{'2' * 32}` · ollama/m · cost $0.0000</sub>"
+    )
+    handler = serve_comments([[]])
+    with make_client(handler) as client:
+        publish(client, make_stored_comment(555, body=first_run), body=second_run)
+
+    assert [method for method, _, _ in handler.sent] == ["PATCH"]
+
+
+def test_a_changed_result_minimizes_the_stored_comment_and_adds_a_new_one():
+    handler = serve_comments([[]])
+    with make_client(handler) as client:
+        published_comment = publish(client, make_stored_comment(555))
+
+    assert handler.minimized == ["IC_555"]
+    assert handler.sent == [("POST", COMMENTS_PATH, {"body": COMMENT_BODY})]
+    assert handler.read_paths == []
+    # The new comment and the new fingerprint go back to the caller, who stores them.
+    assert published_comment == PullRequestComment(
+        comment_id=999,
+        node_id="IC_999",
+        result_fingerprint=make_result_fingerprint(COMMENT_BODY),
+    )
+
+
+def test_the_minimize_request_folds_the_comment_as_outdated():
+    graphql_requests: list[dict] = []
+    comments_handler = serve_comments([[]])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            graphql_requests.append(json.loads(request.content))
+        return comments_handler(request)
+
+    with make_client(handler) as client:
+        publish(client, make_stored_comment(555))
+
+    assert graphql_requests[0]["variables"] == {"id": "IC_555"}
+    assert "minimizeComment" in graphql_requests[0]["query"]
+    assert "classifier: OUTDATED" in graphql_requests[0]["query"]
+
+
+@pytest.mark.parametrize(
+    "graphql_response",
+    [
+        # GraphQL reports a refusal with HTTP 200 and an "errors" list.
+        httpx.Response(
+            200,
+            json={
+                "data": {"minimizeComment": None},
+                "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible"}],
+            },
+        ),
+        httpx.Response(403, json={"message": "Resource not accessible by personal access token"}),
+    ],
+)
+def test_a_failed_minimize_updates_the_comment_in_place(graphql_response, caplog):
+    handler = serve_comments([[]], graphql_response=graphql_response)
+    with make_client(handler) as client, caplog.at_level(logging.WARNING):
+        published_comment = publish(client, make_stored_comment(555))
+
+    # Never two visible comments: no POST, the old comment shows the new result.
+    assert handler.sent == [
+        ("PATCH", f"/repos/{REPOSITORY}/issues/comments/555", {"body": COMMENT_BODY})
+    ]
+    assert "could not minimize comment 555" in caplog.text
+    assert published_comment.comment_id == 555
+    assert published_comment.result_fingerprint == make_result_fingerprint(COMMENT_BODY)
+
+
+def test_a_deleted_stored_comment_falls_back_to_the_search():
+    found_comment = make_comment(777, BOT_LOGIN, COMMENT_BODY)
+    handler = serve_comments([[found_comment]], missing_comment_ids={555})
+    with make_client(handler) as client:
+        published_comment = publish(client, make_stored_comment(555, body=COMMENT_BODY))
+
+    # The PATCH of 555 got a 404 (not recorded), then the search found 777 with the same result.
+    assert handler.read_paths == [COMMENTS_PATH]
+    assert handler.sent == [
+        ("PATCH", f"/repos/{REPOSITORY}/issues/comments/777", {"body": COMMENT_BODY})
+    ]
+    assert published_comment.comment_id == 777
+
+
+def test_a_deleted_stored_comment_with_a_changed_result_gives_no_minimize_warning(caplog):
+    # GitHub cannot minimize a deleted comment either (NOT_FOUND, as checked on GitHub): that is
+    # not a token problem, so no warning; the search finds nothing and one new comment is added.
+    not_found = httpx.Response(
+        200,
+        json={
+            "data": {"minimizeComment": None},
+            "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a node"}],
+        },
+    )
+    handler = serve_comments([[]], missing_comment_ids={555}, graphql_response=not_found)
+    with make_client(handler) as client, caplog.at_level(logging.INFO):
+        published_comment = publish(client, make_stored_comment(555))
+
+    assert "could not minimize" not in caplog.text
+    assert "stored comment 555 is gone" in caplog.text
+    assert handler.read_paths == [COMMENTS_PATH]
+    assert handler.sent == [("POST", COMMENTS_PATH, {"body": COMMENT_BODY})]
+    assert published_comment.comment_id == 999
+
+
+def test_the_search_takes_the_newest_own_comment():
+    first_page = [make_comment(number, "octo-author", "chat") for number in range(100)]
+    first_page[10] = make_comment(100, BOT_LOGIN, OLD_COMMENT_BODY)
+    second_page = [make_comment(200, BOT_LOGIN, COMMENT_BODY)]
+    handler = serve_comments([first_page, second_page])
+    with make_client(handler) as client:
+        published_comment = publish(client)
+
+    # The newest one shows the same result: one PATCH of it, the older one is left as it is.
+    assert handler.sent == [
+        ("PATCH", f"/repos/{REPOSITORY}/issues/comments/200", {"body": COMMENT_BODY})
+    ]
+    assert published_comment.comment_id == 200
+
+
+def test_a_found_comment_with_an_older_result_is_minimized():
+    handler = serve_comments([[make_comment(555, BOT_LOGIN, OLD_COMMENT_BODY)]])
+    with make_client(handler) as client:
+        publish(client)
+
+    assert handler.minimized == ["IC_555"]
+    assert handler.sent == [("POST", COMMENTS_PATH, {"body": COMMENT_BODY})]
+
+
+@pytest.mark.parametrize("comment_count", [3000, 3001])
+def test_a_search_that_hits_the_limit_without_the_marker_publishes_nothing(comment_count):
+    # With 3001 comments ours is the 3001st, past the limit: without a stored id it is not found,
+    # and a new comment would be a second one on every run.
+    our_comment = make_comment(555, BOT_LOGIN, OLD_COMMENT_BODY)
+    pages = make_many_comments(comment_count, last_comment=our_comment)
+    if comment_count == 3000:
+        pages = make_many_comments(comment_count)
+    handler = serve_comments(pages)
+    with make_client(handler) as client, pytest.raises(CodeHostError, match="nothing is published"):
+        publish(client)
+
+    assert handler.sent == []
+
+
+def test_a_list_that_ends_before_the_limit_without_the_marker_gets_a_new_comment():
+    # 2999 comments: the last page is short, so the whole list was read and ours is not there.
+    handler = serve_comments(make_many_comments(2999))
+    with make_client(handler) as client:
+        published_comment = publish(client)
+
+    assert handler.sent == [("POST", COMMENTS_PATH, {"body": COMMENT_BODY})]
+    assert published_comment.comment_id == 999
 
 
 def test_a_comment_by_another_user_with_the_marker_is_not_touched():
     copied_marker = make_comment(7, "octo-author", f"{PULL_REQUEST_COMMENT_MARKER}\nMy own text.")
     handler = serve_comments([[copied_marker]])
     with make_client(handler) as client:
-        client.publish_pull_request_comment(REPOSITORY, 1, COMMENT_BODY)
+        publish(client)
 
     # A new comment of ours; comment 7 is never sent a PATCH.
     assert handler.sent == [("POST", COMMENTS_PATH, {"body": COMMENT_BODY})]
@@ -374,7 +593,7 @@ def test_a_comment_by_another_user_with_the_marker_is_not_touched():
 def test_a_body_without_the_marker_is_refused():
     handler = serve_comments([[]])
     with make_client(handler) as client, pytest.raises(ValueError, match="prdrift"):
-        client.publish_pull_request_comment(REPOSITORY, 1, "No marker here.")
+        publish(client, body="No marker here.")
 
     assert handler.sent == []
 
@@ -389,8 +608,8 @@ def test_the_own_login_is_asked_once_for_two_comments():
         return comments_handler(request)
 
     with make_client(handler) as client:
-        client.publish_pull_request_comment(REPOSITORY, 1, COMMENT_BODY)
-        client.publish_pull_request_comment(REPOSITORY, 1, COMMENT_BODY)
+        publish(client)
+        publish(client)
 
     assert len(user_requests) == 1
 

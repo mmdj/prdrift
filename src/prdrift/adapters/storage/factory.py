@@ -1,8 +1,8 @@
 """Builds the stores that PRDRIFT_STORAGE names, for the entry points.
 
 "files" (the default) keeps everything under data/; "postgres" keeps snapshots, requirements,
-decisions, the ledger, the check cache and the webhook deliveries in the database at
-PRDRIFT_DATABASE_URL. The copies of repository PRDs stay files in both (draft decision D-10).
+decisions, the ledger, the check cache, the webhook deliveries and our PR comments in the database
+at PRDRIFT_DATABASE_URL. The copies of repository PRDs stay files in both (draft decision D-10).
 """
 
 from abc import abstractmethod
@@ -14,12 +14,18 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.pool import NullPool
 
 from prdrift import config
-from prdrift.adapters.storage.local_files import FileCheckCache, FileDeliveryLog, LocalFileStore
+from prdrift.adapters.storage.local_files import (
+    FileCheckCache,
+    FileDeliveryLog,
+    FilePullRequestCommentStore,
+    LocalFileStore,
+)
 from prdrift.adapters.storage.postgres import PostgresSnapshotStore
 from prdrift.adapters.storage.postgres_records import (
     PostgresCheckCache,
     PostgresDeliveryLog,
     PostgresLedger,
+    PostgresPullRequestCommentStore,
 )
 from prdrift.adapters.storage.pull_request_locks import (
     InProcessPullRequestLock,
@@ -27,6 +33,7 @@ from prdrift.adapters.storage.pull_request_locks import (
 )
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
 from prdrift.application.check_cache import CheckCache
+from prdrift.application.publisher import PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLock
 from prdrift.application.snapshot_store import SnapshotStore
 
@@ -54,7 +61,7 @@ class DeliveryLog(Protocol):
 
 
 # One engine per database URL for the whole process: an engine holds a pool of connections, and
-# the four stores below share it instead of opening four pools.
+# the stores below share it instead of opening one pool each.
 @lru_cache
 def get_database_engine(database_url: str) -> Engine:
     """Return the engine for this URL, built on the first call; it opens no connection yet."""
@@ -121,6 +128,14 @@ def make_delivery_log(storage: str, data_dir: Path) -> DeliveryLog:
         return PostgresDeliveryLog(connect_to_database())
     else:
         return FileDeliveryLog(data_dir)
+
+
+def make_pull_request_comment_store(storage: str, data_dir: Path) -> PullRequestCommentStore:
+    """Return where our PR comments are kept: data_dir/pull_request_comments, or their table."""
+    if is_postgres_storage(storage):
+        return PostgresPullRequestCommentStore(connect_to_database())
+    else:
+        return FilePullRequestCommentStore(data_dir)
 
 
 def make_pull_request_lock(storage: str) -> PullRequestLock:

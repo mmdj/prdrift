@@ -12,6 +12,7 @@ from prdrift.domain.pull_request_comment import (
     MISSING_SECTION_NOTE,
     PULL_REQUEST_COMMENT_MARKER,
     ZERO_WIDTH_SPACE,
+    make_result_fingerprint,
     make_table_cell,
     remove_comment_marker,
     render_decision_comment,
@@ -175,7 +176,7 @@ def test_a_long_body_is_cut_with_a_note_and_keeps_the_footer():
     statuses = [make_status(req_id=f"REQ-{number:03d}", reason="x" * 1000) for number in range(100)]
     body = render(statuses)
 
-    assert len(body) == MAX_COMMENT_CHARACTERS
+    assert len(body) <= MAX_COMMENT_CHARACTERS
     assert body.startswith(PULL_REQUEST_COMMENT_MARKER)
     assert "_Comment cut to 60000 characters; run `run-abc` has the rest._" in body
     # PRD F-14: model and cost are shown even when the comment is cut.
@@ -563,3 +564,96 @@ def test_a_problem_after_a_decision_still_says_that_the_decision_counts():
 
     assert "check not run" in body
     assert body.index("Accepted REQ-001") < body.index("the diff is too long")
+
+
+def render_for_fingerprint(head_sha=HEAD_SHA, run_id="r" * 32, cost_usd=0.0012, **options) -> str:
+    """Render one checked PRD with the given head, run and cost."""
+    document_check = DocumentCheckResult(
+        document_name="docs/prd.md",
+        check_result=CheckResult(statuses=[make_status()], undocumented_behaviour=[]),
+    )
+    return render_pull_request_comment(
+        [document_check],
+        head_sha=head_sha,
+        run_id=run_id,
+        provider="anthropic",
+        model="claude-x",
+        cost_usd=cost_usd,
+        **options,
+    )
+
+
+def test_another_run_and_cost_give_the_same_fingerprint():
+    # A cache hit on the same head: a new run id and $0 instead of the paid cost.
+    first_body = render_for_fingerprint(run_id="1" * 32, cost_usd=0.0012)
+    second_body = render_for_fingerprint(run_id="2" * 32, cost_usd=0.0)
+
+    assert first_body != second_body
+    assert make_result_fingerprint(first_body) == make_result_fingerprint(second_body)
+
+
+def test_an_unknown_cost_gives_the_same_fingerprint_as_a_known_one():
+    known_cost = render_for_fingerprint(cost_usd=0.0012)
+    unknown_cost = render_for_fingerprint(cost_usd=None)
+
+    assert make_result_fingerprint(known_cost) == make_result_fingerprint(unknown_cost)
+
+
+@pytest.mark.parametrize(
+    "changed_options",
+    [{"head_sha": "f" * 40}, {"decision_message": "Accepted 2 requirements of docs/prd.md."}],
+)
+def test_a_new_head_or_decision_message_gives_a_new_fingerprint(changed_options):
+    body = render_for_fingerprint()
+    changed_body = render_for_fingerprint(**changed_options)
+
+    assert make_result_fingerprint(body) != make_result_fingerprint(changed_body)
+
+
+def test_a_problem_comment_of_another_run_gives_the_same_fingerprint():
+    first_body = render_problem_comment("the config is broken", run_id="1" * 32)
+    second_body = render_problem_comment("the config is broken", run_id="2" * 32)
+
+    assert make_result_fingerprint(first_body) == make_result_fingerprint(second_body)
+
+
+def test_model_text_that_looks_like_a_run_id_still_counts():
+    # The model's backticks are escaped, so its "run `x`" is not taken for our run id.
+    first_body = render_for_fingerprint()
+    second_body = render(statuses=[make_status(reason="see run `abc`")])
+    third_body = render(statuses=[make_status(reason="see run `xyz`")])
+
+    assert make_result_fingerprint(second_body) != make_result_fingerprint(third_body)
+    assert make_result_fingerprint(first_body) != make_result_fingerprint(second_body)
+
+
+def render_long_comment(run_id: str, cost_usd: float | None) -> str:
+    """Render a comment far over the limit on a free provider, so it is cut."""
+    statuses = [make_status(req_id=f"REQ-{number:03d}", reason="x" * 1000) for number in range(100)]
+    return render_pull_request_comment(
+        [make_document_check("docs/prd.md", statuses)],
+        head_sha=HEAD_SHA,
+        run_id=run_id,
+        provider="ollama",
+        model="llama3",
+        cost_usd=cost_usd,
+    )
+
+
+def test_a_cut_comment_keeps_its_fingerprint_on_a_cache_hit():
+    # The first run on a free provider says "cost n/a (free provider)", a cache hit "cost $0.0000":
+    # shorter cost words must not move the cut point and so change the fingerprint.
+    first_body = render_long_comment(run_id="1" * 32, cost_usd=None)
+    cache_hit_body = render_long_comment(run_id="2" * 32, cost_usd=0.0)
+
+    assert "Comment cut" in first_body
+    assert "cost n/a (free provider)" in first_body
+    assert "cost $0.0000" in cache_hit_body
+    assert make_result_fingerprint(first_body) == make_result_fingerprint(cache_hit_body)
+
+
+def test_a_cut_comment_with_the_longest_run_details_stays_under_the_limit():
+    body = render_long_comment(run_id="f" * 32, cost_usd=None)
+
+    assert len(body) <= MAX_COMMENT_CHARACTERS
+    assert body.splitlines()[-1].endswith("cost n/a (free provider)</sub>")

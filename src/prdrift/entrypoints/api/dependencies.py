@@ -20,6 +20,7 @@ from prdrift.adapters.storage.factory import (
     make_check_cache,
     make_delivery_log,
     make_ledger,
+    make_pull_request_comment_store,
     make_pull_request_lock,
     make_snapshot_store,
 )
@@ -126,5 +127,6 @@ def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)])
         save_source_document=local_store.save_source_document,
         check_cache=make_check_cache(settings.storage, settings.data_dir),
         ledger=make_ledger(settings.storage, settings.data_dir),
+        pull_request_comments=make_pull_request_comment_store(settings.storage, settings.data_dir),
         pull_request_lock=get_pull_request_lock(settings.storage),
     )

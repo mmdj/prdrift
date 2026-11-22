@@ -110,7 +110,9 @@ the server log).
 once and runs the check in the background. A new or reopened PR, a push, "ready for review" and a
 `/drift check` comment from the owner, a member or a collaborator start a check; drafts are skipped.
 The same people can comment `/drift approve` and `/drift reject` (see "Approve the requirements").
-The result is one PR comment, updated in place by the next run. A repeated delivery answers
+The result is one visible PR comment. The same result updates it in place; a changed result folds
+the old comment as outdated and adds a new one at the bottom of the conversation, so the newest
+check is always the last one. A repeated delivery answers
 `duplicate`, and the same diff against the same PRD comes from the cache with no LLM call.
 
 **Setup.** Two values in `.env`:

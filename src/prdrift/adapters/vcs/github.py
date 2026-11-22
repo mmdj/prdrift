@@ -1,4 +1,4 @@
-"""GitHub adapter: read a PR's diff and files, and keep one PRDrift comment on the PR (PRD F-14).
+"""GitHub adapter: read a PR's diff and files, and keep one visible PRDrift comment (PRD F-14).
 
 GitHubClient implements two ports: DiffSource (application/diff_source.py) and Publisher
 (application/publisher.py). It talks to the GitHub REST API with httpx and a fine-grained personal
@@ -31,10 +31,13 @@ from prdrift.application.diff_source import (
     DiffTooLargeError,
     UnusableFileError,
 )
-from prdrift.application.publisher import Publisher
+from prdrift.application.publisher import Publisher, PullRequestComment
 from prdrift.config import check_repository_path
 from prdrift.domain.models import CodeChange
-from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
+from prdrift.domain.pull_request_comment import (
+    PULL_REQUEST_COMMENT_MARKER,
+    make_result_fingerprint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +52,16 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 ITEMS_PER_PAGE = 100
 # GitHub lists at most 3000 files of a PR, whatever page is asked for.
 MAX_PULL_REQUEST_FILES = 3000
-# A PR with more comments than this is not a case for a prototype; the limit stops an endless loop.
+# The fallback search reads at most this many comments of a PR; the limit stops an endless loop.
+# Normally no search runs: the stored comment id is enough (ADR-0020).
 MAX_COMMENTS_READ = 3000
+# GitHub's GraphQL API: the REST API cannot minimize a comment. Same token, same timeout.
+GRAPHQL_PATH = "/graphql"
+# OUTDATED is the reason GitHub shows: "This comment was marked as outdated".
+MINIMIZE_COMMENT_MUTATION = (
+    "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) "
+    "{ minimizedComment { isMinimized } } }"
+)
 # The Contents API sends the text of a file only up to 1 MB; above that "content" comes back empty.
 MAX_FILE_BYTES = 1_000_000
 # The repository goes into the URL path, so only the characters GitHub allows in names pass;
@@ -236,7 +247,7 @@ class GitHubClient(DiffSource, Publisher):
         path: str,
         what: str,
         params: dict[str, int | str] | None = None,
-        json_body: dict[str, str] | None = None,
+        json_body: dict[str, Any] | None = None,
         accept: str = JSON_MEDIA_TYPE,
         allow_not_found: bool = False,
     ) -> httpx.Response:
@@ -370,51 +381,186 @@ class GitHubClient(DiffSource, Publisher):
             self.own_login = user["login"]
         return self.own_login
 
-    def find_own_comment(self, repository: str, number: int) -> dict[str, Any] | None:
-        """Return our earlier comment on the PR, or None.
+    def find_own_comment(self, repository: str, number: int) -> PullRequestComment | None:
+        """Return our newest comment on the PR, or None; raise CodeHostError if it may be unread.
 
         Ours means: written by the token's own user and holding the marker. Anyone can paste the
         marker into a comment; checking the author keeps us from overwriting someone else's text.
+        The newest one, because the earlier ones are minimized as outdated (ADR-0020). Used only
+        when no comment is stored for the PR, or the stored one is gone.
         """
         own_login = self.read_own_login()
-        # A PR is an issue too: its conversation comments live under /issues/.
+        what = f"{repository}#{number} comments"
+        # A PR is an issue too: its conversation comments live under /issues/. GitHub lists them
+        # oldest first and this endpoint cannot sort, so the newest match is the last one.
         comments = self.read_all_pages(
-            f"/repos/{repository}/issues/{number}/comments",
-            f"{repository}#{number} comments",
-            MAX_COMMENTS_READ,
+            f"/repos/{repository}/issues/{number}/comments", what, MAX_COMMENTS_READ
         )
-        for comment in comments:
-            author = comment.get("user") or {}
-            if author.get("login") == own_login and PULL_REQUEST_COMMENT_MARKER in comment.get(
-                "body", ""
-            ):
-                return comment
+        own_comments = [comment for comment in comments if is_own_comment(comment, own_login)]
+        if own_comments:
+            return convert_comment(own_comments[-1])
+        if len(comments) >= MAX_COMMENTS_READ:
+            # Our comment may be further down the list, and a new one would then be a second
+            # comment on every run. Publishing nothing is better; the error goes to the server log.
+            raise CodeHostError(
+                f"{what}: no PRDrift comment in the first {MAX_COMMENTS_READ}; ours may be "
+                "further down, so nothing is published"
+            )
         return None
 
-    def publish_pull_request_comment(self, repository: str, number: int, body: str) -> str:
-        """Update our PR comment if it exists, else create it; return its URL (Publisher)."""
+    def create_comment(
+        self, repository: str, number: int, body: str, result_fingerprint: str
+    ) -> PullRequestComment:
+        """Add a new comment at the bottom of the PR conversation and return it."""
+        response = self.send(
+            "POST",
+            f"/repos/{repository}/issues/{number}/comments",
+            f"{repository}#{number}",
+            json_body={"body": body},
+        )
+        created_comment = response.json()
+        logger.info(
+            "%s#%d: PR comment created: %s", repository, number, created_comment["html_url"]
+        )
+        return convert_comment(created_comment, result_fingerprint)
+
+    def update_comment(
+        self, repository: str, comment: PullRequestComment, body: str, result_fingerprint: str
+    ) -> PullRequestComment | None:
+        """Replace the text of our comment and return it; None when GitHub answers 404 (deleted)."""
+        response = self.send(
+            "PATCH",
+            f"/repos/{repository}/issues/comments/{comment.comment_id}",
+            f"{repository} comment {comment.comment_id}",
+            json_body={"body": body},
+            allow_not_found=True,
+        )
+        if response.status_code == 404:
+            return None
+        logger.info("%s: PR comment %d updated", repository, comment.comment_id)
+        return convert_comment(response.json(), result_fingerprint)
+
+    def minimize_comment(self, node_id: str) -> None:
+        """Fold a comment as outdated (GraphQL minimizeComment); raise CodeHostError if refused.
+
+        The comment stays in the conversation as "marked as outdated" and opens on a click.
+        Minimizing a comment that is minimized already succeeds (checked on GitHub 2026-11-22).
+        """
+        what = f"minimize comment {node_id}"
+        response = self.send(
+            "POST",
+            GRAPHQL_PATH,
+            what,
+            json_body={"query": MINIMIZE_COMMENT_MUTATION, "variables": {"id": node_id}},
+        )
+        try:
+            answer = response.json()
+        except ValueError as error:
+            raise CodeHostError(f"GitHub sent no JSON for {what}") from error
+        # GraphQL answers HTTP 200 also when it fails: the failure is in the "errors" list.
+        if not isinstance(answer, dict) or answer.get("errors"):
+            raise CodeHostError(f"GitHub refused to {what}: {describe_graphql_errors(answer)}")
+
+    def publish_on_comment(
+        self,
+        repository: str,
+        number: int,
+        comment: PullRequestComment,
+        body: str,
+        result_fingerprint: str,
+    ) -> PullRequestComment | None:
+        """Show the body through an existing comment of ours; None when that comment is gone.
+
+        The same result updates the comment in place: an edit notifies nobody. A changed result
+        folds the old comment and adds a new one, so the newest result is at the bottom.
+        """
+        if comment.result_fingerprint == result_fingerprint:
+            return self.update_comment(repository, comment, body, result_fingerprint)
+        try:
+            self.minimize_comment(comment.node_id)
+        except CodeHostError as error:
+            # Never two visible PRDrift comments: without the fold the result stays where it is.
+            updated_comment = self.update_comment(repository, comment, body, result_fingerprint)
+            # A deleted comment cannot be minimized either; that is no problem with the token, so
+            # the warning is only for a comment that still exists. The caller then searches.
+            if updated_comment is not None:
+                logger.warning(
+                    "%s#%d: could not minimize comment %d (%s); updated it in place",
+                    repository,
+                    number,
+                    comment.comment_id,
+                    error,
+                )
+            return updated_comment
+        return self.create_comment(repository, number, body, result_fingerprint)
+
+    def publish_pull_request_comment(
+        self,
+        repository: str,
+        number: int,
+        body: str,
+        *,
+        result_fingerprint: str,
+        stored_comment: PullRequestComment | None,
+    ) -> PullRequestComment:
+        """Publish the body as our one visible PR comment and return that comment (Publisher)."""
         check_repository(repository)
         check_pull_request_number(number)
         if PULL_REQUEST_COMMENT_MARKER not in body:
-            # Without the marker the next run cannot find this comment and would add another one.
+            # Without the marker the fallback search could not find this comment again.
             raise ValueError(f"the comment body must contain {PULL_REQUEST_COMMENT_MARKER!r}")
-        what = f"{repository}#{number}"
 
-        existing_comment = self.find_own_comment(repository, number)
-        if existing_comment is None:
-            response = self.send(
-                "POST",
-                f"/repos/{repository}/issues/{number}/comments",
-                what,
-                json_body={"body": body},
+        if stored_comment is not None:
+            # Requests by id only: no list of the PR's comments is read.
+            published_comment = self.publish_on_comment(
+                repository, number, stored_comment, body, result_fingerprint
             )
-            logger.info("%s: PR comment created", what)
-        else:
-            response = self.send(
-                "PATCH",
-                f"/repos/{repository}/issues/comments/{existing_comment['id']}",
-                what,
-                json_body={"body": body},
+            if published_comment is not None:
+                return published_comment
+            logger.info(
+                "%s#%d: stored comment %d is gone (404); searching for ours",
+                repository,
+                number,
+                stored_comment.comment_id,
             )
-            logger.info("%s: PR comment %s updated", what, existing_comment["id"])
-        return response.json()["html_url"]
+        found_comment = self.find_own_comment(repository, number)
+        if found_comment is not None:
+            published_comment = self.publish_on_comment(
+                repository, number, found_comment, body, result_fingerprint
+            )
+            if published_comment is not None:
+                return published_comment
+        return self.create_comment(repository, number, body, result_fingerprint)
+
+
+def is_own_comment(comment: dict[str, Any], own_login: str) -> bool:
+    """Say whether the token's own user wrote this comment and it holds the comment marker."""
+    author = comment.get("user") or {}
+    return author.get("login") == own_login and PULL_REQUEST_COMMENT_MARKER in comment.get(
+        "body", ""
+    )
+
+
+def convert_comment(
+    comment: dict[str, Any], result_fingerprint: str | None = None
+) -> PullRequestComment:
+    """Turn GitHub's comment JSON into a PullRequestComment.
+
+    Without a given fingerprint it is computed from the comment's own body, so a comment found by
+    search tells which result it shows.
+    """
+    if result_fingerprint is None:
+        result_fingerprint = make_result_fingerprint(comment.get("body", ""))
+    return PullRequestComment(
+        comment_id=comment["id"],
+        node_id=comment["node_id"],
+        result_fingerprint=result_fingerprint,
+    )
+
+
+def describe_graphql_errors(answer: Any) -> str:
+    """Return the messages of a GraphQL "errors" list, or a short note for a strange answer."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("errors"), list):
+        return "unexpected answer"
+    messages = [str(error.get("message", error)) for error in answer["errors"]]
+    return "; ".join(messages)

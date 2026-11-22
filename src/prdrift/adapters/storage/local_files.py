@@ -8,10 +8,12 @@ Layout:
     data/sources/<sha256 of the text>/<file name>    a PRD read from a repository
     data/check_cache/<cache_key>.json                one CheckResult (exact cache, AP-7)
     data/webhook_deliveries.jsonl                    the delivery ids seen last (AP-7)
+    data/pull_request_comments/<host>_<id>_<n>.json  our comment of one PR (ADR-0020)
 
 LocalFileStore implements the SnapshotStore port (application/snapshot_store.py), FileCheckCache
-the CheckCache port (application/check_cache.py), and FileDeliveryLog keeps the webhook delivery
-ids for the entry point; all three sit on top of the plain functions below. The Postgres versions
+the CheckCache port (application/check_cache.py), FilePullRequestCommentStore the
+PullRequestCommentStore port (application/publisher.py), and FileDeliveryLog keeps the webhook
+delivery ids for the entry point; they sit on top of the plain functions below. The Postgres versions
 are in postgres.py and postgres_records.py. The copies of repository PRDs stay a plain function:
 they have no table (draft decision D-10). data_dir has no default: the caller always says where
 the data lives, so a test can never write into the real data/ folder by forgetting it.
@@ -25,15 +27,18 @@ approval of requirement lists (PRD F-04) need Postgres.
 import json
 import logging
 import uuid
+from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.check_cache import CheckCacheKey
+from prdrift.application.publisher import PullRequestComment
 from prdrift.application.snapshot_store import (
     DecisionSource,
     DocumentKey,
     DocumentReviewState,
     ExtractionKey,
+    RepositoryKey,
     RequirementSet,
 )
 from prdrift.application.storage_errors import StorageWriteError
@@ -383,3 +388,46 @@ class FileDeliveryLog:
     def delete_old_deliveries(self) -> int:
         """Delete nothing and return 0: the file keeps the last MAX_SEEN_DELIVERIES ids instead."""
         return 0
+
+
+def get_pull_request_comment_path(repository: RepositoryKey, number: int, data_dir: Path) -> Path:
+    """Return the file of one PR's comment: <data_dir>/pull_request_comments/<host>_<id>_<n>.json."""
+    # The host id, not the name: it stays the same when the repository is renamed.
+    file_name = f"{repository.host}_{repository.external_id}_{number}.json"
+    return data_dir / "pull_request_comments" / file_name
+
+
+class FilePullRequestCommentStore:
+    """Our comment of each PR as one JSON file per PR (the PullRequestCommentStore port)."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+
+    def load_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int
+    ) -> PullRequestComment | None:
+        """Return the stored comment of this PR, or None when there is none or it is damaged."""
+        refuse_other_tenant(tenant_id)
+        comment_path = get_pull_request_comment_path(repository, number, self.data_dir)
+        if not comment_path.is_file():
+            return None
+        try:
+            stored_fields = json.loads(comment_path.read_text(encoding="utf-8"))
+            return PullRequestComment(**stored_fields)
+        # A damaged file is not an error for the run: the publisher then searches for our comment.
+        # JSONDecodeError and UnicodeDecodeError are a ValueError; wrong fields give a TypeError.
+        except ValueError, TypeError:
+            logger.warning("ignored a damaged PR comment file: %s", comment_path)
+            return None
+
+    def save_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int, comment: PullRequestComment
+    ) -> None:
+        """Write the PR's file, replacing the comment stored before; StorageWriteError if not."""
+        refuse_other_tenant(tenant_id)
+        comment_path = get_pull_request_comment_path(repository, number, self.data_dir)
+        try:
+            comment_path.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomically(comment_path, json.dumps(asdict(comment), indent=2))
+        except OSError as error:
+            raise StorageWriteError(f"cannot write {comment_path}") from error

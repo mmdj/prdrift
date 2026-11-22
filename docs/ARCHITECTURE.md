@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.11.0 · **Date:** 2026-11-11 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.13.1 (what and why) ·
+**Version:** 2.12.0 · **Date:** 2026-11-22 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.15.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, April 2027)**
@@ -123,7 +123,8 @@ prdrift/
 │   │   ├── decisions.py            #   decision → action mapping
 │   │   ├── skip.py · triage.py · grounding.py · cost.py  # grounding: verbatim quote check used by the gate (B8)
 │   │   ├── report.py               #   fix / finish / defer / discuss grouping
-│   │   ├── pull_request_comment.py #   PR comment Markdown: marker, status table, escaped model text (F-14)
+│   │   ├── pull_request_comment.py #   PR comment Markdown: marker, status table, escaped model text,
+│   │   │                           #   result fingerprint without run id and cost (F-14, ADR-0020)
 │   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
 │   ├── application/
 │   │   ├── llm_client.py           #   port: LLMClient + LLMAnswer and its errors (ADR-0013)
@@ -131,8 +132,10 @@ prdrift/
 │   │   ├── check_cache.py          #   port: CheckCache + CheckCacheKey, make_check_cache_key() (M2)
 │   │   ├── storage_errors.py       #   StorageWriteError: a write a paid run can live without
 │   │   ├── pull_request_lock.py    #   port: PullRequestLock, one run per PR at a time (ADR-0019)
+│   │   ├── publisher.py            #   ports: Publisher + PullRequestCommentStore, PullRequestComment
+│   │   │                           #   (one visible PR comment, stored by id; ADR-0020)
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
-│   │   │                           #   DiffSource, CodeIndex, Repository, Publisher, JobQueue, FileStore
+│   │   │                           #   DiffSource, CodeIndex, Repository, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
 │   │   ├── extract_requirements.py #   PRD text → requirements (LLM, via accounting), used by flow A
 │   │   ├── prompt_loader.py        #   reads prompts/<name>/vN.md
@@ -154,12 +157,14 @@ prdrift/
 │   │   │                           #   diagrams.py (Mermaid / PlantUML / draw.io → figure transcript; vision via LLMClient, ADR-0011)
 │   │   ├── trackers/               #   asana.py, jira.py, github_issues.py (+ MCP variants)
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, changed files with per-file
-│   │   │                           #   patches, comments, check runs; ADR-0015)
+│   │   │                           #   patches, comments by stored id + GraphQL minimize,
+│   │   │                           #   check runs; ADR-0015, ADR-0020)
 │   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
 │   │   ├── storage/                #   postgres.py (SQLAlchemy table classes *Row + PostgresSnapshotStore;
 │   │   │                           #   migrations in alembic/ at the root), postgres_records.py (ledger,
-│   │   │                           #   check cache, webhook deliveries), local_files.py (+ LocalFileStore,
-│   │   │                           #   FileCheckCache, FileDeliveryLog), pull_request_locks.py (per-PR lock,
+│   │   │                           #   check cache, webhook deliveries, PR comments), local_files.py
+│   │   │                           #   (+ LocalFileStore, FileCheckCache, FileDeliveryLog,
+│   │   │                           #   FilePullRequestCommentStore), pull_request_locks.py (per-PR lock,
 │   │   │                           #   ADR-0019), factory.py (PRDRIFT_STORAGE → stores,
 │   │   │                           #   one engine per URL), s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
@@ -197,7 +202,7 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SnapshotStore` —
 local files, Postgres (M2; snapshots and requirement sets); `CheckCache` and `Ledger` — local
 files, Postgres (M2; the exact cache and the LLM ledger); `PullRequestLock` — a lock per PR
-in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `SourceDocumentStore` —
+in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `PullRequestCommentStore` — local files, Postgres (M2, ADR-0020: our comment of each PR by id); `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
 and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
@@ -309,6 +314,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `analysis_runs` | audit: PR, head sha, snapshot, versions, cost, latency | INSERT only |
 | `requirement_statuses`, `findings` | per run; statuses keep evidence (file, symbol, quote, head sha; ADR-0016) | INSERT only |
 | `pull_request_merges` | repository, PR number, merge time, merge sha; written by the `closed` + `merged` delivery (ADR-0016) | INSERT only |
+| `pull_request_comments` | our one visible comment per PR: REST id, GraphQL node id, result fingerprint (ADR-0020) | mutable (upsert) |
 | `conflicts`, `clarification_requests` | open questions and their evidence | status mutable |
 | `decisions` | PM decisions | INSERT only |
 | `actions` | executed actions (subtask id, document revision, phase change) | INSERT only |

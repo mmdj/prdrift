@@ -14,6 +14,9 @@ approved it.
 The whole run of one PR happens under the PullRequestLock (ADR-0019): a second delivery of the
 same PR waits, then takes the check from the cache or checks the newer head. Before publishing,
 the run reads the PR head again and publishes nothing if a push came during the check.
+
+The PR's comment is stored by id (ADR-0020): the same result updates it in place, a changed one
+minimizes it as outdated and adds a new comment at the bottom of the conversation.
 """
 
 import hashlib
@@ -37,7 +40,7 @@ from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTIO
 from prdrift.application.ingest_document import SnapshotReader, ingest_document
 from prdrift.application.link_pull_request import find_linked_documents
 from prdrift.application.llm_client import LLMClient
-from prdrift.application.publisher import Publisher
+from prdrift.application.publisher import Publisher, PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLock, PullRequestLockKey
 from prdrift.application.requirement_decisions import (
     DecisionError,
@@ -69,6 +72,7 @@ from prdrift.domain.models import (
 )
 from prdrift.domain.pull_request_comment import (
     SHORT_COMMIT_SHA_CHARACTERS,
+    make_result_fingerprint,
     render_decision_comment,
     render_problem_comment,
     render_pull_request_comment,
@@ -100,6 +104,8 @@ class WebhookStorage:
     # Ports with a file and a Postgres implementation each; PRDRIFT_STORAGE picks them.
     check_cache: CheckCache
     ledger: Ledger
+    # Our comment of each PR, so the next run finds it by id (ADR-0020).
+    pull_request_comments: PullRequestCommentStore
     # One object for the whole server process: every delivery of a PR must meet the same lock.
     pull_request_lock: PullRequestLock
 
@@ -610,6 +616,50 @@ def has_head_moved(
     return current_head_sha != planned_comment.head_sha
 
 
+def publish_planned_comment(
+    planned_comment: PlannedComment,
+    publisher: Publisher,
+    comment_store: PullRequestCommentStore,
+    event: PullRequestEvent | IssueCommentEvent,
+    run_id: str,
+) -> None:
+    """Publish the comment through the stored comment of the PR, then store the one it is now in.
+
+    The publisher updates the stored comment by its id, or minimizes it and adds a new one at the
+    bottom when the result changed (ADR-0020). Called under the PR's lock: two runs never read
+    the same stored comment and each add a new one.
+    """
+    repository_key = RepositoryKey(
+        host=GITHUB_HOST, external_id=event.repository.id, full_name=event.repository.full_name
+    )
+    # One tenant for every repository until GitHub App installations are mapped to tenants.
+    tenant_id = LOCAL_TENANT_ID
+    number = read_pull_request_number(event)
+    stored_comment = comment_store.load_comment(tenant_id, repository_key, number)
+    published_comment = publisher.publish_pull_request_comment(
+        repository_key.full_name,
+        number,
+        planned_comment.body,
+        result_fingerprint=make_result_fingerprint(planned_comment.body),
+        stored_comment=stored_comment,
+    )
+    try:
+        comment_store.save_comment(tenant_id, repository_key, number, published_comment)
+    except StorageWriteError:
+        # The comment is already on GitHub, so the run does not fail. With no row at all, the
+        # next run searches for our newest comment and finds this one. With an older row, the
+        # next changed result minimizes that older comment and leaves this one visible: a rare
+        # second comment, only after a lost database write (ADR-0020).
+        logger.warning(
+            "run %s: %s#%d: could not store comment %d",
+            run_id,
+            repository_key.full_name,
+            number,
+            published_comment.comment_id,
+            exc_info=True,
+        )
+
+
 def process_pull_request_event(
     event: PullRequestEvent | IssueCommentEvent,
     diff_source: DiffSource,
@@ -638,7 +688,7 @@ def process_pull_request_event(
     try:
         # Around the whole run, the publishing too: the cache lookup, the paid call and the
         # comment of one PR happen one run at a time, so a PR is billed once per head (AP-7) and
-        # gets one comment (F-14).
+        # has one visible comment (F-14).
         with storage.pull_request_lock.hold(lock_key):
             planned_comment = build_comment_for_event(
                 event,
@@ -662,7 +712,9 @@ def process_pull_request_event(
                     planned_comment.head_sha,
                 )
                 return
-            publisher.publish_pull_request_comment(repository, number, planned_comment.body)
+            publish_planned_comment(
+                planned_comment, publisher, storage.pull_request_comments, event, run_id
+            )
         logger.info("run %s: %s#%d: comment published", run_id, repository, number)
     # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
     except Exception:

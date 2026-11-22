@@ -3,6 +3,7 @@
 from typing import Any, Self
 
 from prdrift.application.llm_client import LLMAnswer
+from prdrift.application.publisher import PullRequestComment
 from prdrift.domain.models import CodeChange, Requirement
 from prdrift.domain.requirements import make_quote_key
 
@@ -75,8 +76,10 @@ class FakeGitHubClient:
     Pass change_error to make get_pull_request_change() raise, and publish_error for the comment.
     current_head_sha is what the PR's head is when the run is about to publish (a push during
     the check); by default it is the head of code_change.
-    Like GitHub, the first comment is created and later ones update it: created_comment_count
-    tells whether two runs made two comments.
+    Like GitHubClient, it creates a comment when no stored comment is given or the result
+    fingerprint changed (the old one counts as minimized), and updates the stored one otherwise:
+    created_comment_count tells whether two runs made two comments, stored_comments what each
+    publish was given.
     """
 
     def __init__(
@@ -97,6 +100,7 @@ class FakeGitHubClient:
         self.change_requests: list[tuple[str, int]] = []
         self.file_requests: list[tuple[str, str, str]] = []
         self.published: list[tuple[str, int, str]] = []
+        self.stored_comments: list[PullRequestComment | None] = []
         self.created_comment_count = 0
         self.is_closed = False
 
@@ -129,15 +133,24 @@ class FakeGitHubClient:
             raise file_error
         return self.files.get((path, ref))
 
-    def publish_pull_request_comment(self, repository: str, number: int, body: str) -> str:
-        """Record the comment, or raise the given error."""
+    def publish_pull_request_comment(
+        self,
+        repository: str,
+        number: int,
+        body: str,
+        *,
+        result_fingerprint: str,
+        stored_comment: PullRequestComment | None,
+    ) -> PullRequestComment:
+        """Record the comment and return the one it is in now, or raise the given error."""
         if self.publish_error is not None:
             raise self.publish_error
-        is_first_comment = not any(
-            (published_repository, published_number) == (repository, number)
-            for published_repository, published_number, _ in self.published
-        )
-        if is_first_comment:
-            self.created_comment_count += 1
         self.published.append((repository, number, body))
-        return "https://github.example/comment/1"
+        self.stored_comments.append(stored_comment)
+        if stored_comment is not None and stored_comment.result_fingerprint == result_fingerprint:
+            return stored_comment
+        self.created_comment_count += 1
+        comment_id = self.created_comment_count
+        return PullRequestComment(
+            comment_id=comment_id, node_id=f"IC_{comment_id}", result_fingerprint=result_fingerprint
+        )

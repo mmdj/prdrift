@@ -1,9 +1,11 @@
-"""The ledger, the exact check cache and the webhook delivery log in PostgreSQL.
+"""The ledger, the exact check cache, the webhook delivery log and our PR comments in PostgreSQL.
 
-Records that a run writes beside the documents (docs/db_schema_draft.md §2.10-§2.12); the tables
-are in postgres.py. PostgresLedger implements the Ledger port (application/accounting.py),
-PostgresCheckCache the CheckCache port (application/check_cache.py), and PostgresDeliveryLog is
-used by the webhook entry point only. The file versions are in local_files.py and accounting.py.
+Records that a run writes beside the documents (docs/db_schema_draft.md §2.10-§2.12, §2.14); the
+tables are in postgres.py. PostgresLedger implements the Ledger port (application/accounting.py),
+PostgresCheckCache the CheckCache port (application/check_cache.py),
+PostgresPullRequestCommentStore the PullRequestCommentStore port (application/publisher.py), and
+PostgresDeliveryLog is used by the webhook entry point only. The file versions are in
+local_files.py and accounting.py.
 
 Each method opens its own short Session from the engine and closes it, also in the background
 check of a webhook: a Session is never shared between requests or threads, and never comes from a
@@ -26,9 +28,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from prdrift.adapters.storage.postgres import CheckCacheRow, LlmCallRow, WebhookDeliveryRow
+from prdrift.adapters.storage.postgres import (
+    CheckCacheRow,
+    LlmCallRow,
+    PullRequestCommentRow,
+    RepositoryRow,
+    WebhookDeliveryRow,
+    save_repository_row,
+)
 from prdrift.application.accounting import LedgerEntry, LedgerTotals, TotalsByModel
 from prdrift.application.check_cache import CheckCacheKey
+from prdrift.application.publisher import PullRequestComment
+from prdrift.application.snapshot_store import RepositoryKey
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.models import CheckResult
 
@@ -321,3 +332,76 @@ class PostgresDeliveryLog:
             "deleted %d webhook deliveries older than %s", deleted_count, DELIVERY_RETENTION
         )
         return deleted_count
+
+
+class PostgresPullRequestCommentStore:
+    """Our comment of each pull request in the table pull_request_comments (ADR-0020)."""
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        self.bind = bind
+
+    def load_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int
+    ) -> PullRequestComment | None:
+        """Return the stored comment of this PR, found by the repository's host id."""
+        query = (
+            select(
+                PullRequestCommentRow.comment_id,
+                PullRequestCommentRow.node_id,
+                PullRequestCommentRow.result_fingerprint,
+            )
+            .join(
+                RepositoryRow,
+                (RepositoryRow.tenant_id == PullRequestCommentRow.tenant_id)
+                & (RepositoryRow.id == PullRequestCommentRow.repository_id),
+            )
+            .where(
+                PullRequestCommentRow.tenant_id == tenant_id,
+                RepositoryRow.host == repository.host,
+                RepositoryRow.external_id == repository.external_id,
+                PullRequestCommentRow.pull_request_number == number,
+            )
+        )
+        with open_session(self.bind) as session:
+            row = session.execute(query).one_or_none()
+        if row is None:
+            return None
+        return PullRequestComment(
+            comment_id=row.comment_id,
+            node_id=row.node_id,
+            result_fingerprint=row.result_fingerprint,
+        )
+
+    def save_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int, comment: PullRequestComment
+    ) -> None:
+        """Insert the PR's row, or overwrite it with the newer comment, in one transaction."""
+        try:
+            with open_session(self.bind) as session, session.begin():
+                # A PR checked only against registered documents has no repository row yet.
+                repository_id = save_repository_row(session, tenant_id, repository)
+                statement = insert(PullRequestCommentRow).values(
+                    tenant_id=tenant_id,
+                    repository_id=repository_id,
+                    pull_request_number=number,
+                    comment_id=comment.comment_id,
+                    node_id=comment.node_id,
+                    result_fingerprint=comment.result_fingerprint,
+                    updated_at=datetime.now(UTC),
+                )
+                # An upsert: a changed result moves to a new comment, and the row follows it.
+                statement = statement.on_conflict_do_update(
+                    index_elements=["tenant_id", "repository_id", "pull_request_number"],
+                    set_={
+                        "comment_id": statement.excluded.comment_id,
+                        "node_id": statement.excluded.node_id,
+                        "result_fingerprint": statement.excluded.result_fingerprint,
+                        "updated_at": statement.excluded.updated_at,
+                    },
+                )
+                session.execute(statement)
+        # ValueError: the repository belongs to another tenant.
+        except (ValueError, SQLAlchemyError) as error:
+            raise StorageWriteError(
+                f"cannot save the comment of {repository.full_name}#{number}"
+            ) from error

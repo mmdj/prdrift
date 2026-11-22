@@ -11,6 +11,9 @@ text is untrusted (rule 4). Before it goes into the comment it is made harmless:
 - our comment marker is removed, so the text cannot pose as the marker;
 - inside a table cell "|" is escaped and a new line becomes "<br>", so one cell stays one cell;
 - a list item is one line and cannot start a heading or a nested list.
+
+The result fingerprint tells whether a new comment says something new (F-14, ADR-0020): a changed
+result moves to the bottom of the PR conversation, the same result only updates the comment.
 """
 
 import re
@@ -23,6 +26,7 @@ from prdrift.domain.models import (
     RequirementReview,
     RequirementStatus,
 )
+from prdrift.domain.snapshot import compute_sha256
 
 # Hidden in the rendered comment; the publisher finds our comment by it on the next run.
 PULL_REQUEST_COMMENT_MARKER = "<!-- prdrift -->"
@@ -50,6 +54,15 @@ MARKDOWN_MARKS = ("[", "]", "!", "`", "*", "_", "~")
 # A line that starts with one of these, or with "1." / "1)", would start a heading or a list.
 BLOCK_START_MARKS = ("#", "+", "-")
 NUMBERED_LIST_START = re.compile(r"^(\d+)([.)])")
+# The parts of our comment that change on every run even when the result does not: the run id
+# (footer and cut note) and the cost at the end of the footer. Model text cannot match them: its
+# backticks get a backslash and its "<" becomes "&lt;".
+RUN_ID_PATTERN = re.compile(r"run `[^`\n]*`")
+COST_PATTERN = re.compile(r" · cost [^\n]*</sub>")
+# Room kept free for the run ids and the cost words when a long comment is cut. The cut point is
+# found without them, so the same result is cut at the same place on every run and keeps its
+# fingerprint. Two run ids of 32 characters and the longest cost words take about 90.
+RUN_DETAILS_RESERVE = 200
 
 
 def remove_comment_marker(text: str) -> str:
@@ -59,6 +72,21 @@ def remove_comment_marker(text: str) -> str:
     while PULL_REQUEST_COMMENT_MARKER in text:
         text = text.replace(PULL_REQUEST_COMMENT_MARKER, "")
     return text
+
+
+def remove_run_details(text: str) -> str:
+    """Return our comment text without the run ids and the cost, which change on every run."""
+    stable_text = RUN_ID_PATTERN.sub("run", text)
+    return COST_PATTERN.sub("</sub>", stable_text)
+
+
+def make_result_fingerprint(body: str) -> str:
+    """Return the sha256 of a comment body without its run id and cost (ADR-0020).
+
+    A new head, status, decision message or waiting list gives a new fingerprint; a cache hit on
+    the same head gives the same one, because only the run id and the cost differ.
+    """
+    return compute_sha256(remove_run_details(body).encode("utf-8"))
 
 
 def make_safe_text(text: str) -> str:
@@ -92,12 +120,22 @@ def make_list_item(text: str) -> str:
 
 
 def cut_to_comment_limit(main_part: str, footer: str, run_id: str) -> str:
-    """Join main part and footer; if too long, cut the main part, never the footer (PRD F-14)."""
-    body = f"{main_part}\n\n{footer}"
-    if len(body) <= MAX_COMMENT_CHARACTERS:
-        return body
+    """Join main part and footer; if too long, cut the main part, never the footer (PRD F-14).
+
+    The lengths are counted without the run id and the cost: otherwise a cache hit, whose cost
+    words are shorter, would cut the same result at another place and give it a new fingerprint.
+    """
+    room_without_run_details = MAX_COMMENT_CHARACTERS - RUN_DETAILS_RESERVE
+    stable_footer_length = len(remove_run_details(footer))
+    if len(main_part) + len("\n\n") + stable_footer_length <= room_without_run_details:
+        return f"{main_part}\n\n{footer}"
     note = f"\n\n_Comment cut to {MAX_COMMENT_CHARACTERS} characters; run `{run_id}` has the rest._"
-    room_for_main_part = MAX_COMMENT_CHARACTERS - len(note) - len(footer) - len("\n\n")
+    room_for_main_part = (
+        room_without_run_details
+        - len(remove_run_details(note))
+        - stable_footer_length
+        - len("\n\n")
+    )
     return f"{main_part[:room_for_main_part]}{note}\n\n{footer}"
 
 

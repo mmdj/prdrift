@@ -1,4 +1,4 @@
-"""The ledger, the check cache and the webhook delivery log in a real PostgreSQL.
+"""The ledger, the check cache, the webhook delivery log and our PR comments in a real PostgreSQL.
 
 These tests prove the three promises of the move from data/ files to tables: a repeated delivery
 is a duplicate also after a restart, a cache hit makes no LLM call, and "prdrift ledger" gives the
@@ -13,11 +13,18 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import Connection, Engine, create_engine, delete, func, insert, select, update
 
-from prdrift.adapters.storage.postgres import CheckCacheRow, LlmCallRow, WebhookDeliveryRow
+from prdrift.adapters.storage.postgres import (
+    CheckCacheRow,
+    LlmCallRow,
+    PullRequestCommentRow,
+    RepositoryRow,
+    WebhookDeliveryRow,
+)
 from prdrift.adapters.storage.postgres_records import (
     PostgresCheckCache,
     PostgresDeliveryLog,
     PostgresLedger,
+    PostgresPullRequestCommentStore,
 )
 from prdrift.application.accounting import (
     LOCAL_TENANT_ID,
@@ -29,6 +36,8 @@ from prdrift.application.accounting import (
     new_run_id,
 )
 from prdrift.application.check_cache import make_check_cache_key
+from prdrift.application.publisher import PullRequestComment
+from prdrift.application.snapshot_store import RepositoryKey
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.models import CheckResult
 from prdrift.domain.snapshot import compute_sha256
@@ -438,3 +447,67 @@ def test_totals_of_another_tenant_are_not_counted(connection):
     totals = PostgresLedger(connection).sum_by_model(LOCAL_TENANT_ID)
 
     assert totals[("anthropic", "claude-opus")].call_count == 1
+
+
+# --- Our PR comments ----------------------------------------------------------------------------
+
+SHOP_REPOSITORY = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/shop")
+
+
+def make_pull_request_comment(comment_id=555, fingerprint="f" * 64):
+    return PullRequestComment(
+        comment_id=comment_id, node_id=f"IC_{comment_id}", result_fingerprint=fingerprint
+    )
+
+
+def test_a_stored_comment_is_loaded_back_and_its_repository_row_created(connection):
+    store = PostgresPullRequestCommentStore(connection)
+
+    store.save_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7, make_pull_request_comment())
+
+    assert store.load_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7) == make_pull_request_comment()
+    assert store.load_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 8) is None
+    # A PR checked only against registered documents had no repository row before.
+    repository_names = connection.scalars(select(RepositoryRow.full_name)).all()
+    assert repository_names == ["octo-org/shop"]
+
+
+def test_a_newer_comment_overwrites_the_row_of_the_pull_request(connection):
+    store = PostgresPullRequestCommentStore(connection)
+    newer_comment = make_pull_request_comment(999, fingerprint="e" * 64)
+
+    store.save_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7, make_pull_request_comment())
+    store.save_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7, newer_comment)
+
+    assert store.load_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7) == newer_comment
+    row_count = connection.scalar(select(func.count()).select_from(PullRequestCommentRow))
+    assert row_count == 1
+
+
+def test_a_renamed_repository_finds_its_comment(connection):
+    store = PostgresPullRequestCommentStore(connection)
+    renamed = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/store")
+
+    store.save_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7, make_pull_request_comment())
+
+    assert store.load_comment(LOCAL_TENANT_ID, renamed, 7) == make_pull_request_comment()
+
+
+def test_another_tenant_never_sees_or_overwrites_the_comment(connection):
+    store = PostgresPullRequestCommentStore(connection)
+    store.save_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7, make_pull_request_comment())
+
+    assert store.load_comment(OTHER_TENANT_ID, SHOP_REPOSITORY, 7) is None
+    # The repository belongs to the local tenant, so another tenant cannot store a row for it.
+    with pytest.raises(StorageWriteError):
+        store.save_comment(OTHER_TENANT_ID, SHOP_REPOSITORY, 7, make_pull_request_comment(1))
+    assert store.load_comment(LOCAL_TENANT_ID, SHOP_REPOSITORY, 7) == make_pull_request_comment()
+
+
+def test_a_fingerprint_that_is_not_a_sha256_is_refused(connection):
+    store = PostgresPullRequestCommentStore(connection)
+
+    with pytest.raises(StorageWriteError):
+        store.save_comment(
+            LOCAL_TENANT_ID, SHOP_REPOSITORY, 7, make_pull_request_comment(fingerprint="x")
+        )

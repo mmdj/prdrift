@@ -7,9 +7,11 @@ from prdrift.adapters.storage import local_files
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FileDeliveryLog,
+    FilePullRequestCommentStore,
     LocalFileStore,
     find_snapshot_by_source_hash,
     get_check_cache_path,
+    get_pull_request_comment_path,
     get_requirements_path,
     get_snapshot_dir,
     load_cached_check_result,
@@ -23,8 +25,15 @@ from prdrift.adapters.storage.local_files import (
     write_text_atomically,
     write_text_once,
 )
+from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.check_cache import make_check_cache_key
-from prdrift.application.snapshot_store import DocumentKey, ExtractionKey, RequirementSet
+from prdrift.application.publisher import PullRequestComment
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    ExtractionKey,
+    RepositoryKey,
+    RequirementSet,
+)
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.models import CheckResult, RequirementStatus, Snapshot
 from tests.fakes import make_requirement
@@ -347,3 +356,67 @@ def test_a_failed_replace_leaves_no_temporary_file(tmp_path, monkeypatch):
         write_text_atomically(tmp_path / "file.json", "one")
 
     assert list(tmp_path.iterdir()) == []
+
+
+SANDBOX_REPOSITORY = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/shop")
+STORED_COMMENT = PullRequestComment(comment_id=555, node_id="IC_555", result_fingerprint="f" * 64)
+
+
+def test_a_stored_pull_request_comment_is_loaded_back(tmp_path):
+    store = FilePullRequestCommentStore(tmp_path)
+
+    store.save_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7, STORED_COMMENT)
+
+    assert store.load_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7) == STORED_COMMENT
+    # Another PR of the same repository has no comment yet.
+    assert store.load_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 8) is None
+
+
+def test_a_newer_comment_replaces_the_stored_one(tmp_path):
+    store = FilePullRequestCommentStore(tmp_path)
+    newer_comment = PullRequestComment(
+        comment_id=999, node_id="IC_999", result_fingerprint="e" * 64
+    )
+
+    store.save_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7, STORED_COMMENT)
+    store.save_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7, newer_comment)
+
+    assert store.load_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7) == newer_comment
+
+
+def test_a_renamed_repository_keeps_its_comment(tmp_path):
+    store = FilePullRequestCommentStore(tmp_path)
+    renamed = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/store")
+
+    store.save_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7, STORED_COMMENT)
+
+    assert store.load_comment(LOCAL_TENANT_ID, renamed, 7) == STORED_COMMENT
+
+
+@pytest.mark.parametrize("damaged_text", ["{not json", '{"comment_id": 1}'])
+def test_a_damaged_comment_file_is_a_logged_miss(tmp_path, caplog, damaged_text):
+    store = FilePullRequestCommentStore(tmp_path)
+    comment_path = get_pull_request_comment_path(SANDBOX_REPOSITORY, 7, tmp_path)
+    comment_path.parent.mkdir(parents=True)
+    comment_path.write_text(damaged_text, encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        assert store.load_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7) is None
+
+    assert "damaged PR comment file" in caplog.text
+
+
+def test_the_comment_store_refuses_another_tenant(tmp_path):
+    store = FilePullRequestCommentStore(tmp_path)
+
+    with pytest.raises(ValueError, match="tenant"):
+        store.save_comment("other-company", SANDBOX_REPOSITORY, 7, STORED_COMMENT)
+
+
+def test_a_comment_that_cannot_be_written_raises_the_storage_error(tmp_path):
+    # A file where the folder should be: mkdir() fails as on a read-only disk.
+    (tmp_path / "pull_request_comments").write_text("", encoding="utf-8")
+    store = FilePullRequestCommentStore(tmp_path)
+
+    with pytest.raises(StorageWriteError):
+        store.save_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7, STORED_COMMENT)

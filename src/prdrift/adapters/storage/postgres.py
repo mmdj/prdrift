@@ -1,9 +1,10 @@
 """PostgreSQL storage of PRDrift: the tables as SQLAlchemy 2.0 classes and the SnapshotStore.
 
-The tables follow docs/db_schema_draft.md §1, §2.1-§2.6, §2.10-§2.12 and the decisions of
-ADR-0018. PostgresSnapshotStore at the end of the file implements the SnapshotStore port
-(application/snapshot_store.py) and is the only code that reads and writes the document rows; the
-ledger, the webhook deliveries and the check cache are read and written in postgres_records.py.
+The tables follow docs/db_schema_draft.md §1, §2.1-§2.6, §2.10-§2.12, §2.14 and the decisions
+of ADR-0018 and ADR-0020. PostgresSnapshotStore at the end of the file implements the
+SnapshotStore port (application/snapshot_store.py) and is the only code that reads and writes the
+document rows; the ledger, the webhook deliveries, the check cache and our PR comments are read
+and written in postgres_records.py.
 The pydantic models in domain/ stay separate from these classes (AP-2), and every class name ends
 with "Row" so the two are never mixed up. There are no relationship() attributes: the store loads
 related rows with its own queries, so nothing can load them unnoticed.
@@ -506,6 +507,33 @@ class CheckCacheRow(Base):
     last_used_at: Mapped[datetime]
 
 
+class PullRequestCommentRow(Base):
+    """Our visible comment on one pull request (§2.14, mutable: upsert, ADR-0020).
+
+    The next run updates or minimizes the comment by its id, without reading the PR conversation.
+    """
+
+    __tablename__ = "pull_request_comments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "repository_id"], ["repositories.tenant_id", "repositories.id"]
+        ),
+        CheckConstraint(make_sha256_check("result_fingerprint"), name="result_fingerprint_sha256"),
+    )
+
+    # Primary key (tenant_id, repository_id, pull_request_number) — query: our comment on this PR.
+    tenant_id: Mapped[str] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    pull_request_number: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    # GitHub's REST id of the comment: PATCH /issues/comments/{comment_id}.
+    comment_id: Mapped[int] = mapped_column(BigInteger)
+    # GitHub's GraphQL id of the comment: minimizeComment needs it.
+    node_id: Mapped[str]
+    # sha256 of the body without run id and cost: the same value means the same result.
+    result_fingerprint: Mapped[str]
+    updated_at: Mapped[datetime]
+
+
 def convert_snapshot_row(snapshot_row: SnapshotRow) -> Snapshot:
     """Turn a snapshots row back into the domain Snapshot."""
     return Snapshot.model_validate(
@@ -551,6 +579,37 @@ def parse_run_id(run_id: str | None) -> uuid.UUID | None:
         # link to the ledger is lost, and the log says so.
         logger.warning("run id %r is not a UUID: the requirement set is saved without it", run_id)
         return None
+
+
+def save_repository_row(session: Session, tenant_id: str, repository: RepositoryKey) -> int:
+    """Return the id of the tenant's row of this repository, created if new, name kept current."""
+    # ON CONFLICT DO UPDATE: the repository is known by its host id, and a renamed repository
+    # gets its new name. The WHERE keeps the update inside this tenant: the row of another
+    # tenant stays as it is, and the query below then finds nothing.
+    statement = insert(RepositoryRow).values(
+        tenant_id=tenant_id,
+        host=repository.host,
+        external_id=repository.external_id,
+        full_name=repository.full_name,
+        created_at=datetime.now(UTC),
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["host", "external_id"],
+        set_={"full_name": statement.excluded.full_name},
+        where=RepositoryRow.tenant_id == tenant_id,
+    )
+    session.execute(statement)
+    repository_query = select(RepositoryRow.id).where(
+        RepositoryRow.tenant_id == tenant_id,
+        RepositoryRow.host == repository.host,
+        RepositoryRow.external_id == repository.external_id,
+    )
+    repository_id = session.scalar(repository_query)
+    if repository_id is None:
+        # One repository belongs to one tenant (draft section 2.2). Its documents and comments
+        # must never be stored under a second tenant.
+        raise ValueError(f"repository {repository.full_name} belongs to another tenant")
+    return repository_id
 
 
 class PostgresSnapshotStore:
@@ -795,38 +854,6 @@ class PostgresSnapshotStore:
         else:
             return None
 
-    def save_repository_row(
-        self, session: Session, tenant_id: str, repository: RepositoryKey
-    ) -> int:
-        """Return the id of the tenant's row of this repository, created if new, name kept current."""
-        # ON CONFLICT DO UPDATE: the repository is known by its host id, and a renamed repository
-        # gets its new name. The WHERE keeps the update inside this tenant: the row of another
-        # tenant stays as it is, and the query below then finds nothing.
-        statement = insert(RepositoryRow).values(
-            tenant_id=tenant_id,
-            host=repository.host,
-            external_id=repository.external_id,
-            full_name=repository.full_name,
-            created_at=datetime.now(UTC),
-        )
-        statement = statement.on_conflict_do_update(
-            index_elements=["host", "external_id"],
-            set_={"full_name": statement.excluded.full_name},
-            where=RepositoryRow.tenant_id == tenant_id,
-        )
-        session.execute(statement)
-        repository_query = select(RepositoryRow.id).where(
-            RepositoryRow.tenant_id == tenant_id,
-            RepositoryRow.host == repository.host,
-            RepositoryRow.external_id == repository.external_id,
-        )
-        repository_id = session.scalar(repository_query)
-        if repository_id is None:
-            # One repository belongs to one tenant (draft section 2.2). Its documents must never
-            # be stored under a second tenant.
-            raise ValueError(f"repository {repository.full_name} belongs to another tenant")
-        return repository_id
-
     def lock_document_row(
         self, session: Session, tenant_id: str, document: DocumentKey, snapshot: Snapshot
     ) -> SourceDocumentRow:
@@ -839,7 +866,7 @@ class PostgresSnapshotStore:
             conflict_columns = ["tenant_id", "name"]
             index_condition = SourceDocumentRow.repository_id.is_(None)
         else:
-            repository_id = self.save_repository_row(session, tenant_id, document.repository)
+            repository_id = save_repository_row(session, tenant_id, document.repository)
             same_repository = SourceDocumentRow.repository_id == repository_id
             conflict_columns = ["tenant_id", "repository_id", "name"]
             index_condition = SourceDocumentRow.repository_id.is_not(None)

@@ -11,12 +11,18 @@ import pytest
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
+    FilePullRequestCommentStore,
     LocalFileStore,
     get_check_cache_path,
 )
 from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.application import accounting
-from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, read_ledger
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LOCAL_TENANT_ID,
+    JsonLinesLedger,
+    read_ledger,
+)
 from prdrift.application.check_cache import make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
 from prdrift.application.diff_source import (
@@ -49,6 +55,7 @@ NUMBER = 7
 BASE_SHA = "b" * 40
 HEAD_SHA = "a" * 40
 RUN_ID = "run-123"
+REPOSITORY_KEY = RepositoryKey(host="github", external_id=REPOSITORY_ID, full_name=REPOSITORY)
 CONFIG_PATH = ".prdrift.yml"
 PRD_PATH = "docs/pricing.md"
 SECOND_PRD_PATH = "docs/checkout.md"
@@ -151,6 +158,7 @@ def make_file_storage(data_dir):
         save_source_document=local_store.save_source_document,
         check_cache=FileCheckCache(data_dir),
         ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
+        pull_request_comments=FilePullRequestCommentStore(data_dir),
         pull_request_lock=InProcessPullRequestLock(),
     )
 
@@ -613,6 +621,76 @@ def test_code_host_error_publishes_nothing_and_does_not_raise(tmp_path, llm_clie
 
     assert github.published == []
     assert "failed, nothing published" in caplog.text
+
+
+def load_stored_comment(data_dir):
+    return FilePullRequestCommentStore(data_dir).load_comment(
+        LOCAL_TENANT_ID, REPOSITORY_KEY, NUMBER
+    )
+
+
+def test_the_published_comment_is_stored_and_given_to_the_next_run(tmp_path, llm_client):
+    github = make_github()
+    storage = make_file_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage, run_id="run-1")
+    first_comment = load_stored_comment(tmp_path)
+    run_event(github, llm_client, tmp_path, storage=storage, run_id="run-2")
+
+    # The first run had nothing stored and searched; the second gets the stored id, and the same
+    # result (only the run id and the cost differ) updates that comment.
+    assert github.stored_comments == [None, first_comment]
+    assert github.created_comment_count == 1
+    assert load_stored_comment(tmp_path) == first_comment
+
+
+def test_a_new_head_stores_the_new_comment(tmp_path, llm_client):
+    github = make_github()
+    storage = make_file_storage(tmp_path)
+
+    run_event(github, llm_client, tmp_path, storage=storage, run_id="run-1")
+    first_comment = load_stored_comment(tmp_path)
+    github.code_change = make_code_change().model_copy(update={"head_sha": "c" * 40})
+    run_event(github, llm_client, tmp_path, storage=storage, run_id="run-2")
+
+    # The commit in the footer changed, so the result counts as new: the fake made a new comment
+    # (GitHubClient minimizes the old one), and the store follows it.
+    assert github.created_comment_count == 2
+    second_comment = load_stored_comment(tmp_path)
+    assert second_comment is not None
+    assert second_comment.comment_id != first_comment.comment_id
+
+
+class BrokenCommentStore:
+    """A comment store whose writes fail, like a database that went away after the check."""
+
+    def load_comment(self, tenant_id, repository, number):
+        return None
+
+    def save_comment(self, tenant_id, repository, number, comment):
+        raise StorageWriteError("database is gone")
+
+
+def test_a_comment_that_cannot_be_stored_is_logged_and_stays_published(
+    tmp_path, llm_client, caplog
+):
+    github = make_github()
+    storage = replace(make_file_storage(tmp_path), pull_request_comments=BrokenCommentStore())
+
+    with caplog.at_level(logging.INFO):
+        run_event(github, llm_client, tmp_path, storage=storage)
+
+    assert len(github.published) == 1
+    assert "could not store comment 1" in caplog.text
+    assert "comment published" in caplog.text
+
+
+def test_a_failed_publish_stores_no_comment(tmp_path, llm_client):
+    github = make_github(publish_error=CodeHostTemporaryError("GitHub failed; try again later"))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert load_stored_comment(tmp_path) is None
 
 
 def test_publish_error_is_logged_and_does_not_raise(tmp_path, llm_client, caplog):
