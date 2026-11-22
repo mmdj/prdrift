@@ -330,6 +330,16 @@ class GitHubClient(DiffSource, Publisher):
             diff=diff_response.text,
         )
 
+    def get_pull_request_head_sha(self, repository: str, number: int) -> str:
+        """Return the SHA of the PR's last commit as it is now (DiffSource)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        # Only the PR JSON: no diff and no file list, so the check before publishing stays cheap.
+        pull_request = self.read_json(
+            f"/repos/{repository}/pulls/{number}", f"{repository}#{number}"
+        )
+        return pull_request["head"]["sha"]
+
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
         """Return the text of a file at a commit or branch, or None if GitHub answers 404.
 

@@ -21,6 +21,7 @@ from prdrift.adapters.storage.local_files import (
     save_snapshot,
     save_source_document,
     write_text_atomically,
+    write_text_once,
 )
 from prdrift.application.check_cache import make_check_cache_key
 from prdrift.application.snapshot_store import DocumentKey, ExtractionKey, RequirementSet
@@ -303,3 +304,46 @@ def test_file_delivery_log_says_false_for_a_repeated_delivery(tmp_path):
 
     assert (first, second) == (True, False)
     assert delivery_log.delete_old_deliveries() == 0
+
+
+def test_a_stored_source_document_is_not_written_again(tmp_path, monkeypatch):
+    first_path = save_source_document("# PRD\n", "docs/pricing.md", tmp_path)
+
+    def refuse_to_write(path, text):
+        raise AssertionError("the same PRD copy must not be written twice")
+
+    monkeypatch.setattr(local_files, "write_text_atomically", refuse_to_write)
+    # Another PR links the same file: the folder name is the hash, so the bytes are the same.
+    second_path = save_source_document("# PRD\n", "docs/pricing.md", tmp_path)
+
+    assert second_path == first_path
+    assert second_path.read_text(encoding="utf-8") == "# PRD\n"
+
+
+def test_a_source_document_written_by_a_parallel_run_is_kept(tmp_path, monkeypatch, caplog):
+    source_path = save_source_document("# PRD\n", "docs/pricing.md", tmp_path)
+
+    def lose_the_race(self, target):
+        # What Windows says when the other run created the file between the check and rename().
+        raise FileExistsError(183, "Cannot create a file when that file already exists")
+
+    monkeypatch.setattr(Path, "rename", lose_the_race)
+    with caplog.at_level(logging.INFO):
+        write_text_once(source_path, "# PRD\n")
+
+    assert source_path.read_text(encoding="utf-8") == "# PRD\n"
+    # Only the copy itself: the temporary file of the run that lost is removed.
+    assert list(source_path.parent.iterdir()) == [source_path]
+    assert "pricing.md: stored by a parallel run at the same moment" in caplog.text
+
+
+def test_a_failed_replace_leaves_no_temporary_file(tmp_path, monkeypatch):
+    def fail_to_replace(self, target):
+        raise PermissionError(13, "Permission denied", str(target))
+
+    monkeypatch.setattr(Path, "replace", fail_to_replace)
+
+    with pytest.raises(PermissionError):
+        write_text_atomically(tmp_path / "file.json", "one")
+
+    assert list(tmp_path.iterdir()) == []

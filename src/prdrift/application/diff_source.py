@@ -50,3 +50,8 @@ class DiffSource(Protocol):
     def get_pull_request_change(self, repository: str, number: int) -> CodeChange:
         """Return the PR's diff from its base and its changed files; raise a CodeHostError."""
         ...
+
+    @abstractmethod
+    def get_pull_request_head_sha(self, repository: str, number: int) -> str:
+        """Return the SHA of the PR's last commit as it is now; raise a CodeHostError."""
+        ...

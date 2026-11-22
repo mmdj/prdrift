@@ -286,9 +286,9 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
   `INSERT ... ON CONFLICT DO UPDATE` (a damaged entry is overwritten, as today).
 - `INDEX (last_used_at)` — query: *delete entries unused for 90 days*.
 
-### 2.13 Parallel runs of one PR — to build with the tables (M2)
+### 2.13 Parallel runs of one PR — built (ADR-0019)
 
-Found in review 2026-11-12, still open in the file storage. Background checks run in worker
+Found in review 2026-11-12. Background checks run in worker
 threads with no lock, so two deliveries of one PR (a push and `/drift check`, a few seconds apart):
 
 1. both miss the exact cache and both pay the model (same in `ingest_document()` for a new PRD
@@ -300,10 +300,18 @@ Fix, in the database so it holds for any number of processes:
 
 - **One run per PR at a time:** a Postgres advisory lock keyed by a hash of
   `(tenant_id, repository_id, pull_request_number)` around the whole run. The second run waits,
-  then finds the cache entry (0 LLM calls) and updates the existing comment. Open choice: a
-  session-level lock on a dedicated connection (`pg_advisory_lock` / `pg_advisory_unlock`), so no
-  transaction stays open during the LLM call, or a claim row in a small `pull_request_locks` table
-  with an expiry, which also survives a crashed worker. Decide when the session handling is built.
+  then finds the cache entry (0 LLM calls) and updates the existing comment. **Chosen
+  (2026-11-22, ADR-0019): a session-level lock on a connection of its own** (`pg_advisory_lock` /
+  `pg_advisory_unlock` in `finally`), so no transaction stays open during the LLM call and a
+  crashed process frees the lock with its connection; a hung call is bounded by the GitHub and
+  LLM timeouts, and the wait by `lock_timeout` (30 minutes). No table. The claim row in a small
+  `pull_request_locks` table with an expiry comes with the job queue and several workers: it also
+  frees a PR whose worker hangs, and it works behind PgBouncer in transaction mode, where a
+  session-level lock does not. The lock connection comes from an engine without a pool, so runs
+  that hold locks never take the stores' connections.
+- **Still open across PRs:** two PRs that link one new PRD version may both extract it (paid twice).
+  With file storage on Windows one of them can also fail on a snapshot file; the PRD copy is
+  created once and never replaced, so Postgres storage is safe there.
 - **No stale comment:** before publishing, the run re-reads the PR head; if it is no longer the
   checked `head_sha`, the run records `outcome = 'skipped'` and publishes nothing.
 - Test: two threads, one fake slow LLM client → exactly one LLM call and one comment.

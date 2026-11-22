@@ -560,3 +560,16 @@ def test_a_missing_file_is_logged_with_its_path_and_ref(caplog):
 
     assert f".prdrift.yml in {REPOSITORY}: GitHub answered 404 at {BASE_SHA}" in caplog.text
     assert TOKEN not in caplog.text
+
+
+def test_head_sha_is_read_from_the_pull_request_json_only():
+    handler = serve_pull_request()
+    expected_head_sha = read_fixture_json("pull_request.json")["head"]["sha"]
+
+    with make_client(handler) as client:
+        head_sha = client.get_pull_request_head_sha(REPOSITORY, 1)
+
+    assert head_sha == expected_head_sha
+    # One cheap request before publishing: no diff and no file list.
+    assert len(handler.requests) == 1
+    assert handler.requests[0].headers["accept"] == github.JSON_MEDIA_TYPE

@@ -130,6 +130,7 @@ prdrift/
 │   │   ├── snapshot_store.py       #   port: SnapshotStore + ExtractionKey, RequirementSet (M2)
 │   │   ├── check_cache.py          #   port: CheckCache + CheckCacheKey, make_check_cache_key() (M2)
 │   │   ├── storage_errors.py       #   StorageWriteError: a write a paid run can live without
+│   │   ├── pull_request_lock.py    #   port: PullRequestLock, one run per PR at a time (ADR-0019)
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
 │   │   │                           #   DiffSource, CodeIndex, Repository, Publisher, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
@@ -158,7 +159,8 @@ prdrift/
 │   │   ├── storage/                #   postgres.py (SQLAlchemy table classes *Row + PostgresSnapshotStore;
 │   │   │                           #   migrations in alembic/ at the root), postgres_records.py (ledger,
 │   │   │                           #   check cache, webhook deliveries), local_files.py (+ LocalFileStore,
-│   │   │                           #   FileCheckCache, FileDeliveryLog), factory.py (PRDRIFT_STORAGE → stores,
+│   │   │                           #   FileCheckCache, FileDeliveryLog), pull_request_locks.py (per-PR lock,
+│   │   │                           #   ADR-0019), factory.py (PRDRIFT_STORAGE → stores,
 │   │   │                           #   one engine per URL), s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
 │   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py, checklist_markdown.py
@@ -194,7 +196,8 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SnapshotStore` —
 local files, Postgres (M2; snapshots and requirement sets); `CheckCache` and `Ledger` — local
-files, Postgres (M2; the exact cache and the LLM ledger); `SourceDocumentStore` —
+files, Postgres (M2; the exact cache and the LLM ledger); `PullRequestLock` — a lock per PR
+in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
 and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory

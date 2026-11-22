@@ -1,10 +1,12 @@
 import pytest
+from sqlalchemy.pool import NullPool
 
 from prdrift import config
 from prdrift.adapters.storage.factory import (
     make_check_cache,
     make_delivery_log,
     make_ledger,
+    make_pull_request_lock,
     make_snapshot_store,
 )
 from prdrift.adapters.storage.local_files import FileCheckCache, FileDeliveryLog, LocalFileStore
@@ -13,6 +15,10 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresCheckCache,
     PostgresDeliveryLog,
     PostgresLedger,
+)
+from prdrift.adapters.storage.pull_request_locks import (
+    InProcessPullRequestLock,
+    PostgresPullRequestLock,
 )
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger
 
@@ -77,3 +83,18 @@ def test_postgres_ledger_without_a_database_url_fails_before_any_work(tmp_path, 
 
     with pytest.raises(ValueError, match="PRDRIFT_DATABASE_URL is not set"):
         make_ledger("postgres", tmp_path)
+
+
+def test_postgres_lock_gets_an_engine_without_a_pool(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", UNUSED_DATABASE_URL)
+
+    pull_request_lock = make_pull_request_lock("postgres")
+
+    # A pool shared with the stores would run out of connections while runs hold their locks.
+    assert isinstance(pull_request_lock, PostgresPullRequestLock)
+    assert isinstance(pull_request_lock.engine.pool, NullPool)
+    assert pull_request_lock.engine is not make_check_cache("postgres", tmp_path).bind
+
+
+def test_files_gives_the_in_process_lock():
+    assert isinstance(make_pull_request_lock("files"), InProcessPullRequestLock)

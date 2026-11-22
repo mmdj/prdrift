@@ -147,9 +147,16 @@ def render_requirement_to_judge(label: str, requirement: Requirement) -> list[st
     lines = [f"- {label} {render_requirement_text(requirement)} ({describe_flags(requirement)})"]
     # Indented: the quote stays inside the list item. The PRD text is untrusted too.
     lines.append(f'  PRD: "{make_list_item(requirement.quote)}"')
-    if requirement.ambiguous and requirement.ambiguity_reason:
-        lines.append(f"  Why ambiguous: {make_list_item(requirement.ambiguity_reason)}")
+    lines.extend(render_ambiguity_reason(requirement))
     return lines
+
+
+def render_ambiguity_reason(requirement: Requirement) -> list[str]:
+    """Return the indented "Why ambiguous" line, or no line when there is nothing to say."""
+    if requirement.ambiguous and requirement.ambiguity_reason:
+        # The reason comes from the model: escaped like every other model text.
+        return [f"  Why ambiguous: {make_list_item(requirement.ambiguity_reason)}"]
+    return []
 
 
 def describe_changes(before: Requirement, after: Requirement) -> str:
@@ -219,6 +226,9 @@ def render_waiting_requirements(
             f"reading is still checked; to use the new one, comment "
             f"**/drift approve {safe_name} {after.req_id}**."
         )
+        # "ambiguous: no → yes" alone does not let the PM decide: they need to know what is
+        # unclear (found on a live PR after a change of model).
+        lines.extend(render_ambiguity_reason(after))
     for requirement in review.lost:
         lines.append(
             f"- Lost {render_requirement_text(requirement)} (still checked as accepted: the PRD "

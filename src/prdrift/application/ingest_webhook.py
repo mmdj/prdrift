@@ -10,6 +10,10 @@ A PR is checked only against requirements a person accepted (PRD F-04, ADR-0018)
 the newest version wait for "/drift approve" or "/drift reject" and are listed in the comment. File
 storage keeps no decisions, so there the newest list is used and the comment says that nobody
 approved it.
+
+The whole run of one PR happens under the PullRequestLock (ADR-0019): a second delivery of the
+same PR waits, then takes the check from the cache or checks the newer head. Before publishing,
+the run reads the PR head again and publishes nothing if a push came during the check.
 """
 
 import hashlib
@@ -34,6 +38,7 @@ from prdrift.application.ingest_document import SnapshotReader, ingest_document
 from prdrift.application.link_pull_request import find_linked_documents
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher
+from prdrift.application.pull_request_lock import PullRequestLock, PullRequestLockKey
 from prdrift.application.requirement_decisions import (
     DecisionError,
     decide_from_comment,
@@ -95,6 +100,8 @@ class WebhookStorage:
     # Ports with a file and a Postgres implementation each; PRDRIFT_STORAGE picks them.
     check_cache: CheckCache
     ledger: Ledger
+    # One object for the whole server process: every delivery of a PR must meet the same lock.
+    pull_request_lock: PullRequestLock
 
 
 @dataclass(frozen=True)
@@ -115,6 +122,16 @@ class DocumentRequirements:
     def has_accepted_requirements(self) -> bool:
         """Say whether there is anything to check: file storage checks every requirement."""
         return self.review is None or bool(self.review.checked)
+
+
+@dataclass(frozen=True)
+class PlannedComment:
+    """The PR comment a run is about to publish and the head commit it speaks about."""
+
+    body: str
+    # None when the comment checks no diff (only the answer to a decision command): such a
+    # comment cannot be stale.
+    head_sha: str | None
 
 
 class LinkedDocumentError(Exception):
@@ -143,6 +160,18 @@ def read_pull_request_number(event: PullRequestEvent | IssueCommentEvent) -> int
     if isinstance(event, PullRequestEvent):
         return event.pull_request.number
     return event.issue.number
+
+
+def choose_checked_head_sha(
+    event: PullRequestEvent | IssueCommentEvent, code_change: CodeChange | None
+) -> str | None:
+    """Return the head commit a run's comment speaks about, or None when it read no commit."""
+    if code_change is not None:
+        return code_change.head_sha
+    # A problem found before the diff was read (a broken config): the event names the head.
+    if isinstance(event, PullRequestEvent):
+        return event.pull_request.head.sha
+    return None
 
 
 def read_repository_config(
@@ -462,8 +491,8 @@ def build_comment_for_event(
     storage: WebhookStorage,
     check_prompt_version: str,
     run_id: str,
-) -> str | None:
-    """Return the body of the PR comment for this event, or None when it must publish nothing."""
+) -> PlannedComment | None:
+    """Return the PR comment for this event, or None when it must publish nothing."""
     # The default settings have every switch on, so this asks only what needs no file from GitHub:
     # a draft, or a comment from a stranger, stops here even if the repository's config is broken.
     if decide_trigger(event, RepositoryConfig()) is None:
@@ -476,10 +505,11 @@ def build_comment_for_event(
     # One tenant for every repository until GitHub App installations are mapped to tenants.
     tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
-    # Set before the try: a problem found after a stored decision must still say that it counts.
+    # Set before the try: a problem found after a stored decision must still say that it counts,
+    # and a problem comment must still name the head it was found on.
     decision_message = None
+    code_change = None
     try:
-        code_change = None
         if isinstance(event, PullRequestEvent):
             base_sha = event.pull_request.base.sha
         else:
@@ -510,7 +540,10 @@ def build_comment_for_event(
         if not repository_config.documents:
             logger.info("run %s: %s#%d: no documents in the config", run_id, repository, number)
             if decision_message is not None:
-                return render_decision_comment(decision_message, run_id)
+                # The answer to a command checks no diff, so a new head cannot make it stale.
+                return PlannedComment(
+                    body=render_decision_comment(decision_message, run_id), head_sha=None
+                )
             return None
 
         if code_change is None:
@@ -521,7 +554,10 @@ def build_comment_for_event(
             # The person who decided still gets an answer, though this PR is checked against
             # no PRD.
             if decision_message is not None:
-                return render_decision_comment(decision_message, run_id)
+                # The answer to a command checks no diff, so a new head cannot make it stale.
+                return PlannedComment(
+                    body=render_decision_comment(decision_message, run_id), head_sha=None
+                )
             return None
 
         # After the linking, so a large PR that no PRD covers stays silent. Before any LLM call:
@@ -533,7 +569,7 @@ def build_comment_for_event(
                 f"{MAX_DIFF_CHARACTERS} for one check; the PR is not checked"
             )
 
-        return build_checks_comment(
+        checks_comment = build_checks_comment(
             code_change=code_change,
             linked_documents=linked_documents,
             repository=repository_key,
@@ -546,6 +582,7 @@ def build_comment_for_event(
             run_id=run_id,
             decision_message=decision_message,
         )
+        return PlannedComment(body=checks_comment, head_sha=code_change.head_sha)
     # Problems that people in the repository can fix or need to know: said in the PR, no check.
     # Only these code host errors: a wrong token or GitHub being down is not the PR's fault, so
     # it stays in the log (process_pull_request_event()).
@@ -557,7 +594,20 @@ def build_comment_for_event(
         DiffOverLimitError,
     ) as error:
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
-        return render_problem_comment(str(error), run_id, decision_message)
+        return PlannedComment(
+            body=render_problem_comment(str(error), run_id, decision_message),
+            head_sha=choose_checked_head_sha(event, code_change),
+        )
+
+
+def has_head_moved(
+    planned_comment: PlannedComment, diff_source: DiffSource, repository: str, number: int
+) -> bool:
+    """Say whether the PR got a new head while the run worked, so its comment would be stale."""
+    if planned_comment.head_sha is None:
+        return False
+    current_head_sha = diff_source.get_pull_request_head_sha(repository, number)
+    return current_head_sha != planned_comment.head_sha
 
 
 def process_pull_request_event(
@@ -573,21 +623,46 @@ def process_pull_request_event(
     """Run the whole check for one event and publish one PR comment; never raises (PRD F-12, F-14).
 
     Every dependency is a parameter, so the function does not know whether a FastAPI background
-    task, a queue worker or a test called it.
+    task, a queue worker or a test called it. The whole run holds the PR's lock (ADR-0019).
     """
     if run_id is None:
         run_id = new_run_id()
     repository = event.repository.full_name
     number = read_pull_request_number(event)
+    # One tenant for every repository until GitHub App installations are mapped to tenants.
+    lock_key = PullRequestLockKey(
+        tenant_id=LOCAL_TENANT_ID, repository_id=event.repository.id, pull_request_number=number
+    )
     # Everything is built first and published in one step at the end, so a failed run leaves the
     # old comment as it was: half a result would look like a full one (ARCHITECTURE §8).
     try:
-        comment_body = build_comment_for_event(
-            event, diff_source, read_file_text, llm_client, storage, check_prompt_version, run_id
-        )
-        if comment_body is None:
-            return
-        publisher.publish_pull_request_comment(repository, number, comment_body)
+        # Around the whole run, the publishing too: the cache lookup, the paid call and the
+        # comment of one PR happen one run at a time, so a PR is billed once per head (AP-7) and
+        # gets one comment (F-14).
+        with storage.pull_request_lock.hold(lock_key):
+            planned_comment = build_comment_for_event(
+                event,
+                diff_source,
+                read_file_text,
+                llm_client,
+                storage,
+                check_prompt_version,
+                run_id,
+            )
+            if planned_comment is None:
+                return
+            # A push during the check: its own delivery waits for this lock and checks the new
+            # head. This older result must not overwrite that comment.
+            if has_head_moved(planned_comment, diff_source, repository, number):
+                logger.info(
+                    "run %s: %s#%d: the head moved from %s during the check: nothing published",
+                    run_id,
+                    repository,
+                    number,
+                    planned_comment.head_sha,
+                )
+                return
+            publisher.publish_pull_request_comment(repository, number, planned_comment.body)
         logger.info("run %s: %s#%d: comment published", run_id, repository, number)
     # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
     except Exception:

@@ -73,6 +73,10 @@ class FakeGitHubClient:
     files maps (path, commit) to the text, so a file read from the wrong commit is not found.
     file_errors maps (path, commit) to the error reading that file raises.
     Pass change_error to make get_pull_request_change() raise, and publish_error for the comment.
+    current_head_sha is what the PR's head is when the run is about to publish (a push during
+    the check); by default it is the head of code_change.
+    Like GitHub, the first comment is created and later ones update it: created_comment_count
+    tells whether two runs made two comments.
     """
 
     def __init__(
@@ -82,15 +86,18 @@ class FakeGitHubClient:
         file_errors: dict[tuple[str, str], Exception] | None = None,
         change_error: Exception | None = None,
         publish_error: Exception | None = None,
+        current_head_sha: str | None = None,
     ) -> None:
         self.code_change = code_change
         self.files = files or {}
         self.file_errors = file_errors or {}
         self.change_error = change_error
         self.publish_error = publish_error
+        self.current_head_sha = current_head_sha
         self.change_requests: list[tuple[str, int]] = []
         self.file_requests: list[tuple[str, str, str]] = []
         self.published: list[tuple[str, int, str]] = []
+        self.created_comment_count = 0
         self.is_closed = False
 
     def __enter__(self) -> Self:
@@ -107,6 +114,13 @@ class FakeGitHubClient:
         assert self.code_change is not None, "this test did not expect a change to be read"
         return self.code_change
 
+    def get_pull_request_head_sha(self, repository: str, number: int) -> str:
+        """Return the head the PR has now: current_head_sha, or the head of code_change."""
+        if self.current_head_sha is not None:
+            return self.current_head_sha
+        assert self.code_change is not None, "this test did not expect the head to be read"
+        return self.code_change.head_sha
+
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
         """Record the request and return the file's text at that commit, None, or the given error."""
         self.file_requests.append((repository, path, ref))
@@ -119,5 +133,11 @@ class FakeGitHubClient:
         """Record the comment, or raise the given error."""
         if self.publish_error is not None:
             raise self.publish_error
+        is_first_comment = not any(
+            (published_repository, published_number) == (repository, number)
+            for published_repository, published_number, _ in self.published
+        )
+        if is_first_comment:
+            self.created_comment_count += 1
         self.published.append((repository, number, body))
         return "https://github.example/comment/1"

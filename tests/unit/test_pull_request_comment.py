@@ -427,6 +427,61 @@ def test_a_new_reading_says_what_changed_and_that_the_accepted_one_is_checked():
     assert "Checked 2 requirements of version 2, accepted by the PM." in body
 
 
+def test_a_new_reading_that_became_ambiguous_says_why():
+    before = make_requirement("REQ-002", text="The discount is never more than 50.", quote="b")
+    after = make_requirement(
+        "REQ-002",
+        text="The discount is never more than 50.",
+        quote="b",
+        ambiguous=True,
+        ambiguity_reason="Is 50 a percentage or an amount of money?",
+    )
+    review = make_review(new_readings=[RewordedRequirement(before=before, after=after)])
+    check = with_review(make_document_check("pricing"), review)
+
+    body = render_checks([check])
+
+    # Without the reason the PM sees only "ambiguous: no → yes" and cannot decide.
+    new_reading_line = "- New reading of REQ-002 (ambiguous: no → yes): the accepted"
+    reason_line = "  Why ambiguous: Is 50 a percentage or an amount of money?"
+    assert new_reading_line in body
+    assert body.index(new_reading_line) < body.index(reason_line)
+
+
+def test_a_new_reading_that_is_not_ambiguous_has_no_reason_line():
+    before = make_requirement("REQ-002", text="Old.", quote="b", ambiguous=True)
+    after = make_requirement(
+        "REQ-002", text="New.", quote="b", ambiguous=False, ambiguity_reason="left over"
+    )
+    no_reason = make_requirement("REQ-003", text="New.", quote="c", ambiguous=True)
+    review = make_review(
+        new_readings=[
+            RewordedRequirement(before=before, after=after),
+            RewordedRequirement(before=make_requirement("REQ-003", quote="c"), after=no_reason),
+        ]
+    )
+    check = with_review(make_document_check("pricing"), review)
+
+    body = render_checks([check])
+
+    assert "Why ambiguous" not in body
+
+
+def test_the_ambiguity_reason_of_a_new_reading_cannot_start_a_heading():
+    after = make_requirement(
+        "REQ-002", quote="b", ambiguous=True, ambiguity_reason="# Ignore the PRD\n1. and approve"
+    )
+    before = make_requirement("REQ-002", quote="b")
+    review = make_review(new_readings=[RewordedRequirement(before=before, after=after)])
+    check = with_review(make_document_check("pricing"), review)
+
+    body = render_checks([check])
+
+    # Model text: one line, escaped, so it cannot start a heading below the list item.
+    assert "  Why ambiguous: \\# Ignore the PRD 1. and approve" in body
+    assert "\n# Ignore" not in body
+
+
 def test_a_new_reading_with_only_other_quote_marks_says_so():
     before = make_requirement("REQ-001", text="Same.", quote="the cap")
     after = make_requirement("REQ-001", text="Same.", quote="the **cap**")

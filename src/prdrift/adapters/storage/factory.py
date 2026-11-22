@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.pool import NullPool
 
 from prdrift import config
 from prdrift.adapters.storage.local_files import FileCheckCache, FileDeliveryLog, LocalFileStore
@@ -20,8 +21,13 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresDeliveryLog,
     PostgresLedger,
 )
+from prdrift.adapters.storage.pull_request_locks import (
+    InProcessPullRequestLock,
+    PostgresPullRequestLock,
+)
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
 from prdrift.application.check_cache import CheckCache
+from prdrift.application.pull_request_lock import PullRequestLock
 from prdrift.application.snapshot_store import SnapshotStore
 
 # Without a timeout psycopg on Windows waits forever for a stopped database container.
@@ -54,6 +60,20 @@ def get_database_engine(database_url: str) -> Engine:
     """Return the engine for this URL, built on the first call; it opens no connection yet."""
     return create_engine(
         database_url, connect_args={"connect_timeout": DATABASE_CONNECT_TIMEOUT_SECONDS}
+    )
+
+
+# A second engine for the per-PR locks, without a pool (ADR-0019). A run holds its lock
+# connection for minutes; from the shared pool, 15 such runs would take every connection, and the
+# stores of the runs holding a lock could not get one. NullPool opens a new connection per run and
+# really closes it at the end, so a lock can never go back into a pool with the connection.
+@lru_cache
+def get_lock_engine(database_url: str) -> Engine:
+    """Return the engine for the per-PR locks: one new connection per run, closed after it."""
+    return create_engine(
+        database_url,
+        poolclass=NullPool,
+        connect_args={"connect_timeout": DATABASE_CONNECT_TIMEOUT_SECONDS},
     )
 
 
@@ -101,3 +121,15 @@ def make_delivery_log(storage: str, data_dir: Path) -> DeliveryLog:
         return PostgresDeliveryLog(connect_to_database())
     else:
         return FileDeliveryLog(data_dir)
+
+
+def make_pull_request_lock(storage: str) -> PullRequestLock:
+    """Return the per-PR lock: a threading.Lock per PR in this process, or a Postgres advisory lock.
+
+    Build it once per process (the API caches it): a new in-process lock per delivery would let
+    every run in.
+    """
+    if is_postgres_storage(storage):
+        return PostgresPullRequestLock(get_lock_engine(config.read_database_url()))
+    else:
+        return InProcessPullRequestLock()

@@ -80,7 +80,12 @@ def write_text_atomically(path: Path, text: str) -> None:
     # newline="": the text is stored as given. On Windows the default would turn "\n" into "\r\n",
     # and a PRD that already has "\r\n" would get "\r\r\n", an extra empty line after every line.
     temporary_path.write_text(text, encoding="utf-8", newline="")
-    temporary_path.replace(path)
+    try:
+        temporary_path.replace(path)
+    except OSError:
+        # The text did not get in, so its temporary copy is of no use: do not leave it behind.
+        temporary_path.unlink(missing_ok=True)
+        raise
 
 
 def save_snapshot(snapshot: Snapshot, data_dir: Path) -> None:
@@ -158,8 +163,27 @@ def save_source_document(text: str, repository_path: str, data_dir: Path) -> Pat
     source_dir = data_dir / "sources" / compute_sha256(text.encode("utf-8"))
     source_dir.mkdir(parents=True, exist_ok=True)
     source_path = source_dir / make_safe_file_name(PurePosixPath(repository_path).name)
-    write_text_atomically(source_path, text)
+    # The folder name is the hash of the text, so a file already here holds these very bytes.
+    # It is never replaced: two PRs that link one PRD save it at the same time, and on Windows
+    # a file being replaced cannot be opened, so the other run's read would fail.
+    if not source_path.is_file():
+        write_text_once(source_path, text)
     return source_path
+
+
+def write_text_once(path: Path, text: str) -> None:
+    """Create the file with the whole text, or keep the file a parallel run created first."""
+    temporary_path = path.with_name(f"{uuid.uuid4().hex}.tmp")
+    # newline="": the text is stored as given, as in write_text_atomically().
+    temporary_path.write_text(text, encoding="utf-8", newline="")
+    try:
+        # rename() and not replace(): on Windows rename() refuses a path that exists, so a file
+        # another run may be reading is left alone. On Linux it swaps the file in one step, and
+        # a reader keeps the old copy it opened, so there is no conflict either.
+        temporary_path.rename(path)
+    except FileExistsError:
+        temporary_path.unlink(missing_ok=True)
+        logger.info("%s: stored by a parallel run at the same moment", path.name)
 
 
 def read_seen_delivery_ids(deliveries_path: Path) -> list[str]:

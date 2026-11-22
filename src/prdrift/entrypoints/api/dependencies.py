@@ -20,6 +20,7 @@ from prdrift.adapters.storage.factory import (
     make_check_cache,
     make_delivery_log,
     make_ledger,
+    make_pull_request_lock,
     make_snapshot_store,
 )
 from prdrift.adapters.storage.local_files import LocalFileStore
@@ -27,6 +28,7 @@ from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.application.accounting import Ledger
 from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.llm_client import LLMClient
+from prdrift.application.pull_request_lock import PullRequestLock
 from prdrift.application.snapshot_store import SnapshotStore
 
 # The shape of make_llm_client(): a provider name and an optional model give a ready client.
@@ -104,8 +106,16 @@ def get_snapshot_store(storage: str, data_dir: Path) -> SnapshotStore:
     return make_snapshot_store(storage, data_dir)
 
 
+# One lock object per storage kind for the whole server run: every delivery of a PR must meet the
+# same lock, and get_webhook_storage() below runs once per delivery.
+@lru_cache
+def get_pull_request_lock(storage: str) -> PullRequestLock:
+    """Return the per-PR lock for this storage kind, built on the first call and reused after it."""
+    return make_pull_request_lock(storage)
+
+
 def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)]) -> WebhookStorage:
-    """Return where webhook runs keep snapshots, requirements, PRD copies, cache and ledger."""
+    """Return where webhook runs keep their data, and the lock that runs one check per PR."""
     # The PRD copies stay files in both storages (draft decision D-10); the rest follows
     # PRDRIFT_STORAGE. No database Session is made here: each store opens its own short one from
     # the shared engine, so the background check never uses a Session closed after the response.
@@ -116,4 +126,5 @@ def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)])
         save_source_document=local_store.save_source_document,
         check_cache=make_check_cache(settings.storage, settings.data_dir),
         ledger=make_ledger(settings.storage, settings.data_dir),
+        pull_request_lock=get_pull_request_lock(settings.storage),
     )

@@ -2,6 +2,8 @@
 
 import json
 import logging
+import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -12,6 +14,7 @@ from prdrift.adapters.storage.local_files import (
     LocalFileStore,
     get_check_cache_path,
 )
+from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.application import accounting
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, read_ledger
 from prdrift.application.check_cache import make_check_cache_key
@@ -26,6 +29,7 @@ from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
 )
+from prdrift.application.pull_request_lock import PullRequestLockKey
 from prdrift.application.snapshot_store import (
     DocumentKey,
     DocumentReviewState,
@@ -147,6 +151,7 @@ def make_file_storage(data_dir):
         save_source_document=local_store.save_source_document,
         check_cache=FileCheckCache(data_dir),
         ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
+        pull_request_lock=InProcessPullRequestLock(),
     )
 
 
@@ -1339,3 +1344,120 @@ def test_accepting_a_lost_requirement_says_it_is_accepted_already(tmp_path, llm_
 
     assert store.saved_decisions == []
     assert "REQ-002 accepted already." in github.published[0][2]
+
+
+class SlowFakeLLMClient(FakeLLMClient):
+    """A FakeLLMClient that takes a while to answer, so two parallel runs overlap in the call."""
+
+    def __init__(self, answer_text, delay_seconds):
+        super().__init__(answer_text)
+        self.delay_seconds = delay_seconds
+        self.count_guard = threading.Lock()
+
+    def ask_for_json(self, prompt, json_schema):
+        with self.count_guard:
+            answer = super().ask_for_json(prompt, json_schema)
+        time.sleep(self.delay_seconds)
+        return answer
+
+
+def test_two_parallel_deliveries_of_one_head_pay_once_and_make_one_comment(tmp_path):
+    # A push and "/drift check" a few seconds apart: two deliveries, two worker threads.
+    github = make_github()
+    llm_client = SlowFakeLLMClient(FULL_ANSWER, delay_seconds=0.2)
+    storage = make_file_storage(tmp_path)
+    events = [make_pull_request_event(), make_comment_event()]
+    threads = [
+        threading.Thread(
+            target=run_event,
+            args=(github, llm_client, tmp_path),
+            kwargs={"event": event, "run_id": f"run-{index}", "storage": storage},
+        )
+        for index, event in enumerate(events)
+    ]
+
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    # One extraction and one check: the second run waited, then took both from the stores.
+    # Without the lock the second run pays again, or fails on the PRD copy the first run is
+    # writing (Windows does not let two threads replace one file at once).
+    assert llm_client.call_count == 2
+    assert github.created_comment_count == 1
+    # The second run updates the same comment and shows the cost of its own run: no call, $0.
+    assert len(github.published) == 2
+    bodies = [body for _, _, body in github.published]
+    assert sum("cost $0.0000" in body for body in bodies) == 1
+
+
+def test_a_push_during_the_check_publishes_nothing(tmp_path, llm_client, caplog):
+    new_head_sha = "c" * 40
+    github = make_github(current_head_sha=new_head_sha)
+
+    with caplog.at_level(logging.INFO):
+        run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+    assert f"the head moved from {HEAD_SHA} during the check: nothing published" in caplog.text
+
+
+def test_a_problem_comment_of_an_old_head_publishes_nothing(tmp_path, llm_client):
+    # The config is broken, so the run stops before it reads the diff: the event names the head.
+    github = make_github(config_text="documents: [", current_head_sha="c" * 40)
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.published == []
+
+
+def test_a_failed_run_releases_the_lock_for_the_next_one(tmp_path):
+    github = make_github()
+    storage = make_file_storage(tmp_path)
+    storage = replace(storage, pull_request_lock=InProcessPullRequestLock(wait_seconds=0.5))
+    failing_client = FakeLLMClient(FULL_ANSWER, error=RuntimeError("provider is down"))
+
+    run_event(github, failing_client, tmp_path, storage=storage)
+    # Would wait 0.5 s and publish nothing if the failed run had kept the lock.
+    run_event(github, FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
+
+    assert len(github.published) == 1
+
+
+def test_a_wait_over_the_lock_limit_publishes_nothing_and_logs_an_error(
+    tmp_path, llm_client, caplog
+):
+    github = make_github()
+    pull_request_lock = InProcessPullRequestLock(wait_seconds=0.05)
+    storage = replace(make_file_storage(tmp_path), pull_request_lock=pull_request_lock)
+    lock_key = PullRequestLockKey(
+        tenant_id=accounting.LOCAL_TENANT_ID,
+        repository_id=REPOSITORY_ID,
+        pull_request_number=NUMBER,
+    )
+
+    # Another run of the same PR holds the lock for longer than this run may wait.
+    with pull_request_lock.hold(lock_key):
+        run_event(github, llm_client, tmp_path, storage=storage)
+
+    assert github.published == []
+    assert llm_client.call_count == 0
+    assert "check of octo-org/shop#7 failed, nothing published" in caplog.text
+
+
+def test_a_decision_answer_without_a_check_is_published_after_a_push(tmp_path, llm_client):
+    # No linked PRD: the comment only answers the command, so a new head cannot make it stale.
+    github = make_github(
+        config_text=REGISTERED_CONFIG_TEXT,
+        code_change=make_code_change(changed_files=("README.md",)),
+        current_head_sha="c" * 40,
+    )
+    _, storage = make_registered_storage(tmp_path, newest_requirements=FIRST_REQUIREMENTS)
+    event = make_comment_event(body="/drift approve pricing REQ-001")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert len(github.published) == 1
+    assert "REQ-001" in github.published[0][2]
+    assert llm_client.call_count == 0
