@@ -1,10 +1,10 @@
 """PostgreSQL storage of PRDrift: the tables as SQLAlchemy 2.0 classes and the SnapshotStore.
 
-The tables follow docs/db_schema_draft.md §1, §2.1-§2.6, §2.10-§2.12, §2.14 and the decisions
+The tables follow docs/db_schema_draft.md §1, §2.1-§2.12, §2.14, §2.16 and the decisions
 of ADR-0018 and ADR-0020. PostgresSnapshotStore at the end of the file implements the
 SnapshotStore port (application/snapshot_store.py) and is the only code that reads and writes the
-document rows; the ledger, the webhook deliveries, the check cache and our PR comments are read
-and written in postgres_records.py.
+document rows; the ledger, the webhook deliveries, the check cache, our PR comments, the runs and
+the merges are read and written in postgres_records.py.
 The pydantic models in domain/ stay separate from these classes (AP-2), and every class name ends
 with "Row" so the two are never mixed up. There are no relationship() attributes: the store loads
 related rows with its own queries, so nothing can load them unnoticed.
@@ -49,6 +49,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from prdrift.application.run_history import RunOutcome, RunTrigger
 from prdrift.application.snapshot_store import (
     DecisionSource,
     DocumentKey,
@@ -65,6 +66,7 @@ from prdrift.domain.models import (
     RequirementDecision,
     Snapshot,
     SourceKind,
+    Status,
 )
 from prdrift.domain.requirement_review import find_latest_decisions
 from prdrift.domain.requirements import (
@@ -95,6 +97,9 @@ DECISION_SOURCES: tuple[str, ...] = get_args(DecisionSource)
 # below always match the domain models. The migration keeps its own copy (it must never change).
 SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 CATEGORIES: tuple[str, ...] = get_args(Category)
+STATUSES: tuple[str, ...] = get_args(Status)
+RUN_TRIGGERS: tuple[str, ...] = get_args(RunTrigger)
+RUN_OUTCOMES: tuple[str, ...] = get_args(RunOutcome)
 # Display ids carry three or more digits: the counter never reuses a number, so a long-lived
 # document goes past REQ-999 (ADR-0014). [0-9], not \d: \d may match more than ASCII digits.
 REQ_ID_SQL_PATTERN = "^REQ-[0-9]{3,}$"
@@ -112,6 +117,11 @@ def make_allowed_values_check(column_name: str, allowed_values: tuple[str, ...])
 def make_sha256_check(column_name: str) -> str:
     """Return the SQL of a CHECK that the column holds a sha256 hex digest (64 of 0-9, a-f)."""
     return f"{column_name} ~ '^[0-9a-f]{{64}}$'"
+
+
+def make_git_sha_check(column_name: str) -> str:
+    """Return the SQL of a CHECK that the column holds a git commit id: SHA-1 or SHA-256."""
+    return f"{column_name} ~ '^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'"
 
 
 class Base(DeclarativeBase):
@@ -532,6 +542,170 @@ class PullRequestCommentRow(Base):
     # sha256 of the body without run id and cost: the same value means the same result.
     result_fingerprint: Mapped[str]
     updated_at: Mapped[datetime]
+
+
+class AnalysisRunRow(Base):
+    """One finished run of a PR check (§2.7, INSERT only).
+
+    Written once, when the run ends, so the row never needs an UPDATE. The start is in the log.
+    """
+
+    __tablename__ = "analysis_runs"
+    __table_args__ = (
+        # MATCH SIMPLE: a run with no repository (a CLI check, later) is not checked by this key.
+        ForeignKeyConstraint(
+            ["tenant_id", "repository_id"], ["repositories.tenant_id", "repositories.id"]
+        ),
+        # Target of the composite key from run_document_checks.
+        UniqueConstraint("tenant_id", "run_id"),
+        # Query: the runs of one PR, newest first (support, and "changed since the last check",
+        # PRD OQ-16). Postgres reads an index backwards just as fast, so no DESC is needed.
+        Index(
+            "ix_analysis_runs_pull_request",
+            "tenant_id",
+            "repository_id",
+            "pull_request_number",
+            "finished_at",
+        ),
+        CheckConstraint(make_allowed_values_check("trigger", RUN_TRIGGERS), name="trigger_known"),
+        CheckConstraint(make_allowed_values_check("outcome", RUN_OUTCOMES), name="outcome_known"),
+        # A failed run always says why, and only a failed run has an error.
+        CheckConstraint(
+            "(outcome = 'failed') = (error_type IS NOT NULL)", name="error_type_when_failed"
+        ),
+        CheckConstraint(make_git_sha_check("base_sha"), name="base_sha_git_sha"),
+        CheckConstraint(make_git_sha_check("head_sha"), name="head_sha_git_sha"),
+        CheckConstraint(make_sha256_check("diff_hash"), name="diff_hash_sha256"),
+        CheckConstraint("diff_characters >= 0", name="diff_characters_not_negative"),
+    )
+
+    # The same id as in the logs and the ledger (new_run_id()).
+    run_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    # Its own key to tenants: the key through repositories is not checked when repository_id is
+    # NULL.
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.tenant_id"))
+    repository_id: Mapped[int | None] = mapped_column(BigInteger)
+    pull_request_number: Mapped[int | None]
+    trigger: Mapped[str]
+    # The webhook delivery that started the run.
+    delivery_id: Mapped[str | None]
+    base_sha: Mapped[str | None]
+    head_sha: Mapped[str | None]
+    # Hash and size of the diff; the diff itself is never stored (NFR-7).
+    diff_hash: Mapped[str | None]
+    diff_characters: Mapped[int | None]
+    check_prompt_version: Mapped[str]
+    provider: Mapped[str]
+    model: Mapped[str]
+    outcome: Mapped[str]
+    # The exception class name of a failed run.
+    error_type: Mapped[str | None]
+    made_llm_call: Mapped[bool]
+    # The sum of the run's ledger entries kept in memory, so a lost llm_calls row does not lower
+    # it. NULL: a free provider, or a paid call without token counts.
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime]
+
+
+class RunDocumentCheckRow(Base):
+    """One linked document checked by a run: the stored set it used (§2.8, INSERT only)."""
+
+    __tablename__ = "run_document_checks"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "run_id"], ["analysis_runs.tenant_id", "analysis_runs.run_id"]
+        ),
+        # Named by hand: the generated name is longer than the 63 characters Postgres keeps.
+        ForeignKeyConstraint(
+            ["tenant_id", "requirement_set_id"],
+            ["requirement_sets.tenant_id", "requirement_sets.id"],
+            name="fk_run_document_checks_set",
+        ),
+        # One check per document set in a run.
+        UniqueConstraint("tenant_id", "run_id", "requirement_set_id"),
+        # Target of the pinned key from requirement_statuses (§1).
+        UniqueConstraint("tenant_id", "requirement_set_id", "id"),
+        CheckConstraint(make_sha256_check("cache_key"), name="cache_key_sha256"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    tenant_id: Mapped[str]
+    run_id: Mapped[uuid.UUID]
+    requirement_set_id: Mapped[int] = mapped_column(BigInteger)
+    # The exact-cache key the check used.
+    cache_key: Mapped[str]
+    # True when the check came from the exact cache: no LLM call for this document.
+    from_cache: Mapped[bool]
+    # A list of strings; it becomes rows of a findings table when findings get evidence (M3).
+    undocumented_behaviour: Mapped[list[str]] = mapped_column(JSONB(none_as_null=True))
+
+
+class RequirementStatusRow(Base):
+    """The status of one requirement in one document check, with its evidence (§2.9, INSERT only)."""
+
+    __tablename__ = "requirement_statuses"
+    __table_args__ = (
+        # Both keys share requirement_set_id, so a status can only name a requirement of the very
+        # set its run checked against (§1): a report never mixes two sets.
+        ForeignKeyConstraint(
+            ["tenant_id", "requirement_set_id", "run_document_check_id"],
+            [
+                "run_document_checks.tenant_id",
+                "run_document_checks.requirement_set_id",
+                "run_document_checks.id",
+            ],
+            name="fk_requirement_statuses_check",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "requirement_set_id", "requirement_id"],
+            ["requirements.tenant_id", "requirements.requirement_set_id", "requirements.id"],
+            name="fk_requirement_statuses_requirement",
+        ),
+        # One status per requirement per check. It also serves the query: the statuses of one
+        # check, to render or audit it.
+        UniqueConstraint(
+            "tenant_id",
+            "run_document_check_id",
+            "requirement_id",
+            name="uq_requirement_statuses_check_requirement",
+        ),
+        # Query: the history of one requirement across PRs (ADR-0016 feature state).
+        Index("ix_requirement_statuses_tenant_id_requirement_id", "tenant_id", "requirement_id"),
+        CheckConstraint(make_allowed_values_check("status", STATUSES), name="status_known"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    tenant_id: Mapped[str]
+    run_document_check_id: Mapped[int] = mapped_column(BigInteger)
+    # A copy of the check's set; the two keys above make it equal to the requirement's set.
+    requirement_set_id: Mapped[int] = mapped_column(BigInteger)
+    requirement_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str]
+    # The model's words: untrusted text, shown to people only.
+    reason: Mapped[str]
+    # The verbatim diff lines the model quoted as evidence (ADR-0016); never the whole diff.
+    diff_quote: Mapped[str | None]
+
+
+class PullRequestMergeRow(Base):
+    """A PR merged into its base branch (ARCHITECTURE §10, ADR-0016; INSERT only)."""
+
+    __tablename__ = "pull_request_merges"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "repository_id"], ["repositories.tenant_id", "repositories.id"]
+        ),
+        CheckConstraint(make_git_sha_check("merge_commit_sha"), name="merge_commit_sha_git_sha"),
+    )
+
+    # Primary key (tenant_id, repository_id, pull_request_number): a PR is merged at most once,
+    # so a repeated delivery adds nothing (AP-7).
+    tenant_id: Mapped[str] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    pull_request_number: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    merged_at: Mapped[datetime]
+    merge_commit_sha: Mapped[str]
 
 
 def convert_snapshot_row(snapshot_row: SnapshotRow) -> Snapshot:

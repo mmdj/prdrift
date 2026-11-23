@@ -5,6 +5,8 @@ these models, and ingest_webhook.py calls triggers.py: in either of the two they
 import cycle. The payload is untrusted input (CLAUDE.md rule 4).
 """
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -43,6 +45,12 @@ class PullRequest(GitHubPayloadModel):
     head: HeadCommit
     base: BaseBranch
     draft: bool = False
+    # Set by GitHub on a closed PR: merged or closed without a merge (ADR-0016 feature state).
+    merged: bool = False
+    merged_at: datetime | None = None
+    # The merge commit; GitHub sends it for open PRs too (a test merge), so it counts only with
+    # merged = true.
+    merge_commit_sha: str | None = None
 
 
 class PullRequestEvent(GitHubPayloadModel):

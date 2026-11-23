@@ -1,4 +1,7 @@
-"""POST /v1/webhooks/github: signed GitHub deliveries (PRD F-12, NFR-1)."""
+"""POST /v1/webhooks/github: signed GitHub deliveries (PRD F-12, NFR-1).
+
+A pull_request delivery of a merged PR is only recorded, for the feature state (ADR-0016).
+"""
 
 import json
 import logging
@@ -14,8 +17,10 @@ from prdrift.application.accounting import LOCAL_TENANT_ID, new_run_id
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
+    read_pull_request_merge,
     verify_github_signature,
 )
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.triggers import PULL_REQUEST_ACTIONS, read_comment_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.entrypoints.api.dependencies import (
@@ -65,6 +70,33 @@ def make_ignored_response(reason: str) -> JSONResponse:
     return JSONResponse(status_code=202, content={"status": "ignored", "reason": reason})
 
 
+def record_merge(event: PullRequestEvent, storage: WebhookStorage) -> JSONResponse:
+    """Store a merged PR for the feature state (ADR-0016); a closed delivery starts no check."""
+    try:
+        merge = read_pull_request_merge(event)
+    except ValueError as error:
+        logger.warning("webhook: %s", error)
+        return JSONResponse(status_code=400, content={"detail": str(error)})
+    if merge is None:
+        return make_ignored_response("pull request closed without a merge")
+    if storage.run_history is None:
+        return make_ignored_response("file storage keeps no merges")
+    # Called directly, like the delivery log below: one short INSERT. No delivery record is needed:
+    # the table keeps one row per PR, so a delivery sent again adds nothing (AP-7).
+    try:
+        is_new_merge = storage.run_history.save_merge(LOCAL_TENANT_ID, merge)
+    except StorageWriteError:
+        # Not recorded, so GitHub's "Redeliver" can send it again once the database is back.
+        logger.warning("webhook: the merge could not be stored", exc_info=True)
+        return JSONResponse(status_code=503, content={"detail": "storage is not available"})
+    repository = merge.repository.full_name
+    if not is_new_merge:
+        logger.info("webhook: merge of %s#%d stored before", repository, merge.pull_request_number)
+        return JSONResponse(status_code=202, content={"status": "duplicate"})
+    logger.info("webhook: merge of %s#%d stored", repository, merge.pull_request_number)
+    return JSONResponse(status_code=202, content={"status": "merge recorded"})
+
+
 def run_check_in_background(
     event: PullRequestEvent | IssueCommentEvent,
     delivery_id: str,
@@ -90,6 +122,7 @@ def run_check_in_background(
                 llm_client,
                 storage,
                 run_id=run_id,
+                delivery_id=delivery_id,
             )
     # process_pull_request_event() logs its own errors; this catches a client that cannot be built.
     except Exception:
@@ -101,10 +134,13 @@ def run_check_in_background(
     "/v1/webhooks/github",
     status_code=202,
     responses={
-        202: {"description": "Accepted, duplicate, ignored with a reason, or pong for a ping"},
+        202: {
+            "description": "Accepted, duplicate, ignored with a reason, merge recorded, "
+            "or pong for a ping"
+        },
         400: {
             "description": "Signed body that is not a JSON object or lacks the fields we use, "
-            "or a missing or too long X-GitHub-Delivery"
+            "a merged PR without its merge commit, or a missing or too long X-GitHub-Delivery"
         },
         401: {"description": "Missing or wrong X-Hub-Signature-256"},
         413: {"description": "Body over 2 MB"},
@@ -164,6 +200,9 @@ async def receive_github_webhook(
     try:
         if event == "pull_request":
             pull_request_event = PullRequestEvent.model_validate(payload)
+            # A merged PR changes no code under review: it is only recorded.
+            if pull_request_event.action == "closed":
+                return record_merge(pull_request_event, storage)
             if pull_request_event.action not in PULL_REQUEST_ACTIONS:
                 return make_ignored_response(
                     f"pull_request action {pull_request_event.action!r} is not checked"

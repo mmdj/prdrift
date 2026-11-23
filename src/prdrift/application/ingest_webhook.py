@@ -17,6 +17,10 @@ the run reads the PR head again and publishes nothing if a push came during the 
 
 The PR's comment is stored by id (ADR-0020): the same result updates it in place, a changed one
 minimizes it as outdated and adds a new comment at the bottom of the conversation.
+
+Every run that reaches a check writes one record when it ends (application/run_history.py): its
+outcome, commits, cost, and for a published check the status of every requirement. A merged PR
+is recorded too, and starts no check (ADR-0016).
 """
 
 import hashlib
@@ -24,7 +28,9 @@ import hmac
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from prdrift.application.accounting import (
     LOCAL_TENANT_ID,
@@ -47,6 +53,15 @@ from prdrift.application.requirement_decisions import (
     decide_from_comment,
     review_newest_version,
 )
+from prdrift.application.run_history import (
+    DocumentCheckRecord,
+    PullRequestMerge,
+    RunHistory,
+    RunOutcome,
+    RunProgress,
+    RunRecord,
+    RunTrigger,
+)
 from prdrift.application.snapshot_store import (
     DocumentKey,
     DocumentReviewState,
@@ -54,7 +69,7 @@ from prdrift.application.snapshot_store import (
     SnapshotStore,
 )
 from prdrift.application.storage_errors import StorageWriteError
-from prdrift.application.triggers import Trigger, decide_trigger
+from prdrift.application.triggers import Trigger, decide_trigger, read_comment_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import (
     REPOSITORY_CONFIG_FILE_NAME,
@@ -108,6 +123,8 @@ class WebhookStorage:
     pull_request_comments: PullRequestCommentStore
     # One object for the whole server process: every delivery of a PR must meet the same lock.
     pull_request_lock: PullRequestLock
+    # Finished runs and merged PRs; None with file storage, which keeps no history.
+    run_history: RunHistory | None
 
 
 @dataclass(frozen=True)
@@ -118,6 +135,8 @@ class DocumentRequirements:
     # Hash of the snapshot's Markdown, a part of the exact-cache key.
     content_hash: str
     requirements: list[Requirement]
+    # The stored set the requirements come from; None when the store keeps no sets by id (files).
+    requirement_set_id: int | None = None
     # The newest version and the decisions on it; None when the store keeps no decisions.
     version_number: int | None = None
     review: RequirementReview | None = None
@@ -138,6 +157,8 @@ class PlannedComment:
     # None when the comment checks no diff (only the answer to a decision command): such a
     # comment cannot be stale.
     head_sha: str | None
+    # True when the comment says why nothing was checked (a broken config, a missing PRD).
+    is_problem: bool = False
 
 
 class LinkedDocumentError(Exception):
@@ -285,6 +306,7 @@ def choose_requirements_for_check(
         document_name=document_name,
         content_hash=newest.snapshot.content_hash,
         requirements=review.checked,
+        requirement_set_id=newest.set_id,
         version_number=newest.version_number,
         review=review,
     )
@@ -299,12 +321,13 @@ def ingest_repository_document(
     storage: WebhookStorage,
     tenant_id: str,
     run_id: str,
-    run_entries: list[LedgerEntry],
+    progress: RunProgress,
 ) -> DocumentRequirements:
     """Ingest the stored copy of a prd: file as a document of this repository.
 
     The ingest runs even when requirements are accepted: a changed file must become a new
-    version that someone can decide on, and an unchanged one costs no LLM call.
+    version that someone can decide on, and an unchanged one costs no LLM call. Its LLM call, if
+    any, adds a ledger entry to progress.llm_entries.
     """
     document = DocumentKey(name=repository_path, repository=repository)
     ingest_result = ingest_document(
@@ -319,7 +342,8 @@ def ingest_repository_document(
         snapshot_store=storage.snapshot_store,
         snapshot_readers=storage.snapshot_readers,
         tenant_id=tenant_id,
-        run_entries=run_entries,
+        # The ledger entries of this run, in memory, for the cost in the footer.
+        run_entries=progress.llm_entries,
     )
     if not storage.snapshot_store.keeps_approvals:
         return DocumentRequirements(
@@ -344,11 +368,12 @@ def check_document(
     tenant_id: str,
     check_prompt_version: str,
     run_id: str,
-    run_entries: list[LedgerEntry],
+    progress: RunProgress,
 ) -> DocumentCheckResult:
     """Check the diff against one PRD's requirements, or take the same check from the exact cache.
 
-    Every LLM call made here adds its ledger entry to run_entries; a cached step adds none.
+    Every LLM call made here adds its ledger entry to progress.llm_entries; a cached step adds
+    none. A check against a stored set adds a record to progress.document_checks for the history.
     """
     document_name = document_requirements.document_name
     requirements = document_requirements.requirements
@@ -372,6 +397,7 @@ def check_document(
         model=llm_client.model,
     )
     check_result = storage.check_cache.load_check_result(tenant_id, cache_key)
+    is_from_cache = check_result is not None
     if check_result is None:
         check_result = check_pr(
             requirements,
@@ -379,7 +405,7 @@ def check_document(
             llm_client,
             prompt_version=check_prompt_version,
             run_id=run_id,
-            run_entries=run_entries,
+            run_entries=progress.llm_entries,
             ledger=storage.ledger,
         )
         try:
@@ -391,6 +417,16 @@ def check_document(
     else:
         logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
 
+    # File storage has no set ids, and it keeps no history either.
+    if document_requirements.requirement_set_id is not None:
+        progress.add_document_check(
+            DocumentCheckRecord(
+                requirement_set_id=document_requirements.requirement_set_id,
+                cache_key=cache_key.cache_key,
+                from_cache=is_from_cache,
+                check_result=check_result,
+            )
+        )
     return make_document_check_result(document_requirements, check_result=check_result)
 
 
@@ -429,11 +465,10 @@ def build_checks_comment(
     tenant_id: str,
     check_prompt_version: str,
     run_id: str,
+    progress: RunProgress,
     decision_message: str | None = None,
 ) -> str:
     """Check the diff against every linked PRD and return one comment with a section per PRD."""
-    # The ledger entries of this run, in memory, for the cost in the footer.
-    run_entries: list[LedgerEntry] = []
     # All registered names and all prd: files first: a bad one must stop the run before any
     # paid call.
     registered_documents = load_registered_documents(
@@ -464,7 +499,7 @@ def build_checks_comment(
                 storage=storage,
                 tenant_id=tenant_id,
                 run_id=run_id,
-                run_entries=run_entries,
+                progress=progress,
             )
         document_checks.append(
             check_document(
@@ -475,7 +510,7 @@ def build_checks_comment(
                 tenant_id=tenant_id,
                 check_prompt_version=check_prompt_version,
                 run_id=run_id,
-                run_entries=run_entries,
+                progress=progress,
             )
         )
     return render_pull_request_comment(
@@ -484,7 +519,7 @@ def build_checks_comment(
         run_id=run_id,
         provider=llm_client.provider,
         model=llm_client.model,
-        cost_usd=compute_run_cost(run_entries),
+        cost_usd=compute_run_cost(progress.llm_entries),
         decision_message=decision_message,
     )
 
@@ -497,8 +532,12 @@ def build_comment_for_event(
     storage: WebhookStorage,
     check_prompt_version: str,
     run_id: str,
+    progress: RunProgress,
 ) -> PlannedComment | None:
-    """Return the PR comment for this event, or None when it must publish nothing."""
+    """Return the PR comment for this event, or None when it must publish nothing.
+
+    What the run learns on the way (commits, diff size, LLM calls, checks) goes into progress.
+    """
     # The default settings have every switch on, so this asks only what needs no file from GitHub:
     # a draft, or a comment from a stranger, stops here even if the repository's config is broken.
     if decide_trigger(event, RepositoryConfig()) is None:
@@ -518,9 +557,12 @@ def build_comment_for_event(
     try:
         if isinstance(event, PullRequestEvent):
             base_sha = event.pull_request.base.sha
+            progress.base_sha = base_sha
+            progress.head_sha = event.pull_request.head.sha
         else:
             # An issue_comment payload names no commits: only the PR itself can tell them.
             code_change = diff_source.get_pull_request_change(repository, number)
+            progress.note_code_change(code_change)
             base_sha = code_change.merge_base_sha
 
         repository_config = read_repository_config(repository, base_sha, read_file_text)
@@ -554,6 +596,7 @@ def build_comment_for_event(
 
         if code_change is None:
             code_change = diff_source.get_pull_request_change(repository, number)
+            progress.note_code_change(code_change)
         linked_documents = find_linked_documents(repository_config, code_change.changed_files)
         if not linked_documents:
             logger.info("run %s: %s#%d: no linked document", run_id, repository, number)
@@ -586,6 +629,7 @@ def build_comment_for_event(
             tenant_id=tenant_id,
             check_prompt_version=check_prompt_version,
             run_id=run_id,
+            progress=progress,
             decision_message=decision_message,
         )
         return PlannedComment(body=checks_comment, head_sha=code_change.head_sha)
@@ -603,6 +647,7 @@ def build_comment_for_event(
         return PlannedComment(
             body=render_problem_comment(str(error), run_id, decision_message),
             head_sha=choose_checked_head_sha(event, code_change),
+            is_problem=True,
         )
 
 
@@ -660,6 +705,129 @@ def publish_planned_comment(
         )
 
 
+def name_run_trigger(event: PullRequestEvent | IssueCommentEvent) -> RunTrigger:
+    """Return what started the run, as the history stores it."""
+    if isinstance(event, PullRequestEvent):
+        # cast() only tells the type checker: the route lets only the actions of
+        # PULL_REQUEST_ACTIONS through, and each of them is a RunTrigger.
+        return cast(RunTrigger, event.action)
+    if read_comment_trigger(event.comment.body) is Trigger.DECISION_COMMAND:
+        return "decision_command"
+    return "comment_command"
+
+
+def make_run_record(
+    *,
+    event: PullRequestEvent | IssueCommentEvent,
+    run_id: str,
+    delivery_id: str | None,
+    llm_client: LLMClient,
+    check_prompt_version: str,
+    progress: RunProgress,
+    outcome: RunOutcome,
+    error_type: str | None,
+) -> RunRecord:
+    """Return the record of a finished run; only a published run keeps its statuses."""
+    if outcome == "published":
+        document_checks = progress.document_checks
+    else:
+        # A failed or skipped run published nothing, so its statuses were never shown and must
+        # not count as the PR's last check.
+        document_checks = []
+    return RunRecord(
+        run_id=run_id,
+        repository=RepositoryKey(
+            host=GITHUB_HOST, external_id=event.repository.id, full_name=event.repository.full_name
+        ),
+        pull_request_number=read_pull_request_number(event),
+        trigger=name_run_trigger(event),
+        delivery_id=delivery_id,
+        base_sha=progress.base_sha,
+        head_sha=progress.head_sha,
+        diff_hash=progress.diff_hash,
+        diff_characters=progress.diff_characters,
+        check_prompt_version=check_prompt_version,
+        provider=llm_client.provider,
+        model=llm_client.model,
+        outcome=outcome,
+        error_type=error_type,
+        made_llm_call=bool(progress.llm_entries),
+        cost_usd=compute_run_cost(progress.llm_entries),
+        started_at=progress.started_at,
+        finished_at=datetime.now(UTC),
+        document_checks=document_checks,
+    )
+
+
+def save_run_record(run_history: RunHistory | None, run: RunRecord) -> None:
+    """Store the finished run; a lost record is logged, never raised: the PR has its comment."""
+    if run_history is None:
+        # File storage keeps no history.
+        return
+    try:
+        run_history.save_run(LOCAL_TENANT_ID, run)
+    except StorageWriteError:
+        logger.warning("run %s: could not store the run record", run.run_id, exc_info=True)
+
+
+def check_and_publish(
+    event: PullRequestEvent | IssueCommentEvent,
+    diff_source: DiffSource,
+    publisher: Publisher,
+    read_file_text: FileTextReader,
+    llm_client: LLMClient,
+    storage: WebhookStorage,
+    check_prompt_version: str,
+    run_id: str,
+    progress: RunProgress,
+) -> RunOutcome | None:
+    """Build the comment under the PR's lock and publish it; return how the run ended.
+
+    None means the event asked for no check (no linked document, a trigger switched off), so
+    there is no run to record.
+    """
+    repository = event.repository.full_name
+    number = read_pull_request_number(event)
+    # One tenant for every repository until GitHub App installations are mapped to tenants.
+    lock_key = PullRequestLockKey(
+        tenant_id=LOCAL_TENANT_ID, repository_id=event.repository.id, pull_request_number=number
+    )
+    # Around the whole run, the publishing too: the cache lookup, the paid call and the comment of
+    # one PR happen one run at a time, so a PR is billed once per head (AP-7) and has one visible
+    # comment (F-14).
+    with storage.pull_request_lock.hold(lock_key):
+        planned_comment = build_comment_for_event(
+            event,
+            diff_source,
+            read_file_text,
+            llm_client,
+            storage,
+            check_prompt_version,
+            run_id,
+            progress,
+        )
+        if planned_comment is None:
+            return None
+        # A push during the check: its own delivery waits for this lock and checks the new head.
+        # This older result must not overwrite that comment.
+        if has_head_moved(planned_comment, diff_source, repository, number):
+            logger.info(
+                "run %s: %s#%d: the head moved from %s during the check: nothing published",
+                run_id,
+                repository,
+                number,
+                planned_comment.head_sha,
+            )
+            return "skipped"
+        publish_planned_comment(
+            planned_comment, publisher, storage.pull_request_comments, event, run_id
+        )
+    logger.info("run %s: %s#%d: comment published", run_id, repository, number)
+    if planned_comment.is_problem:
+        return "problem_comment"
+    return "published"
+
+
 def process_pull_request_event(
     event: PullRequestEvent | IssueCommentEvent,
     diff_source: DiffSource,
@@ -669,55 +837,71 @@ def process_pull_request_event(
     storage: WebhookStorage,
     check_prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
+    delivery_id: str | None = None,
 ) -> None:
     """Run the whole check for one event and publish one PR comment; never raises (PRD F-12, F-14).
 
     Every dependency is a parameter, so the function does not know whether a FastAPI background
-    task, a queue worker or a test called it. The whole run holds the PR's lock (ADR-0019).
+    task, a queue worker or a test called it. The whole run holds the PR's lock (ADR-0019). When
+    the run ends, one record of it goes to the run history.
     """
     if run_id is None:
         run_id = new_run_id()
-    repository = event.repository.full_name
-    number = read_pull_request_number(event)
-    # One tenant for every repository until GitHub App installations are mapped to tenants.
-    lock_key = PullRequestLockKey(
-        tenant_id=LOCAL_TENANT_ID, repository_id=event.repository.id, pull_request_number=number
-    )
+    progress = RunProgress(started_at=datetime.now(UTC))
+    error_type = None
     # Everything is built first and published in one step at the end, so a failed run leaves the
     # old comment as it was: half a result would look like a full one (ARCHITECTURE §8).
     try:
-        # Around the whole run, the publishing too: the cache lookup, the paid call and the
-        # comment of one PR happen one run at a time, so a PR is billed once per head (AP-7) and
-        # has one visible comment (F-14).
-        with storage.pull_request_lock.hold(lock_key):
-            planned_comment = build_comment_for_event(
-                event,
-                diff_source,
-                read_file_text,
-                llm_client,
-                storage,
-                check_prompt_version,
-                run_id,
-            )
-            if planned_comment is None:
-                return
-            # A push during the check: its own delivery waits for this lock and checks the new
-            # head. This older result must not overwrite that comment.
-            if has_head_moved(planned_comment, diff_source, repository, number):
-                logger.info(
-                    "run %s: %s#%d: the head moved from %s during the check: nothing published",
-                    run_id,
-                    repository,
-                    number,
-                    planned_comment.head_sha,
-                )
-                return
-            publish_planned_comment(
-                planned_comment, publisher, storage.pull_request_comments, event, run_id
-            )
-        logger.info("run %s: %s#%d: comment published", run_id, repository, number)
-    # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
-    except Exception:
-        logger.exception(
-            "run %s: check of %s#%d failed, nothing published", run_id, repository, number
+        outcome = check_and_publish(
+            event,
+            diff_source,
+            publisher,
+            read_file_text,
+            llm_client,
+            storage,
+            check_prompt_version,
+            run_id,
+            progress,
         )
+    # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
+    except Exception as error:
+        logger.exception(
+            "run %s: check of %s#%d failed, nothing published",
+            run_id,
+            event.repository.full_name,
+            read_pull_request_number(event),
+        )
+        outcome = "failed"
+        # The class name only: the message may quote PR content, and the history keeps none.
+        error_type = type(error).__name__
+    if outcome is None:
+        return
+    run = make_run_record(
+        event=event,
+        run_id=run_id,
+        delivery_id=delivery_id,
+        llm_client=llm_client,
+        check_prompt_version=check_prompt_version,
+        progress=progress,
+        outcome=outcome,
+        error_type=error_type,
+    )
+    save_run_record(storage.run_history, run)
+
+
+def read_pull_request_merge(event: PullRequestEvent) -> PullRequestMerge | None:
+    """Return the merge a closed pull_request event reports, or None for a PR closed unmerged."""
+    pull_request = event.pull_request
+    if not pull_request.merged:
+        return None
+    if pull_request.merged_at is None or pull_request.merge_commit_sha is None:
+        # GitHub sends both with every merged PR; without them the merge cannot be recorded.
+        raise ValueError(f"merged PR #{pull_request.number} has no merge time or merge commit")
+    return PullRequestMerge(
+        repository=RepositoryKey(
+            host=GITHUB_HOST, external_id=event.repository.id, full_name=event.repository.full_name
+        ),
+        pull_request_number=pull_request.number,
+        merged_at=pull_request.merged_at,
+        merge_commit_sha=pull_request.merge_commit_sha,
+    )

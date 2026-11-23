@@ -1,10 +1,11 @@
-"""The ledger, the exact check cache, the webhook delivery log and our PR comments in PostgreSQL.
+"""The ledger, the check cache, the delivery log, our PR comments and the run history in PostgreSQL.
 
-Records that a run writes beside the documents (docs/db_schema_draft.md §2.10-§2.12, §2.14); the
-tables are in postgres.py. PostgresLedger implements the Ledger port (application/accounting.py),
-PostgresCheckCache the CheckCache port (application/check_cache.py),
-PostgresPullRequestCommentStore the PullRequestCommentStore port (application/publisher.py), and
-PostgresDeliveryLog is used by the webhook entry point only. The file versions are in
+Records that a run writes beside the documents (docs/db_schema_draft.md §2.7-§2.12, §2.14,
+§2.16); the tables are in postgres.py. PostgresLedger implements the Ledger port
+(application/accounting.py), PostgresCheckCache the CheckCache port (application/check_cache.py),
+PostgresPullRequestCommentStore the PullRequestCommentStore port (application/publisher.py),
+PostgresRunHistory the RunHistory port (application/run_history.py), and PostgresDeliveryLog is
+used by the webhook entry point only. The file versions are in
 local_files.py and accounting.py.
 
 Each method opens its own short Session from the engine and closes it, also in the background
@@ -29,16 +30,22 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from prdrift.adapters.storage.postgres import (
+    AnalysisRunRow,
     CheckCacheRow,
     LlmCallRow,
     PullRequestCommentRow,
+    PullRequestMergeRow,
     RepositoryRow,
+    RequirementRow,
+    RequirementStatusRow,
+    RunDocumentCheckRow,
     WebhookDeliveryRow,
     save_repository_row,
 )
 from prdrift.application.accounting import LedgerEntry, LedgerTotals, TotalsByModel
 from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.publisher import PullRequestComment
+from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
 from prdrift.application.snapshot_store import RepositoryKey
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.models import CheckResult
@@ -405,3 +412,128 @@ class PostgresPullRequestCommentStore:
             raise StorageWriteError(
                 f"cannot save the comment of {repository.full_name}#{number}"
             ) from error
+
+
+class PostgresRunHistory:
+    """Finished runs and PR merges in their tables (the RunHistory port, ADR-0016)."""
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        self.bind = bind
+
+    def save_run(self, tenant_id: str, run: RunRecord) -> None:
+        """Insert the run, its document checks and their statuses in one transaction."""
+        try:
+            # new_run_id() makes a uuid4 as 32 hex characters; the column keeps it as a uuid.
+            run_id = uuid.UUID(run.run_id)
+            with open_session(self.bind) as session, session.begin():
+                repository_id = save_repository_row(session, tenant_id, run.repository)
+                session.execute(
+                    insert(AnalysisRunRow).values(
+                        run_id=run_id,
+                        tenant_id=tenant_id,
+                        repository_id=repository_id,
+                        pull_request_number=run.pull_request_number,
+                        trigger=run.trigger,
+                        delivery_id=run.delivery_id,
+                        base_sha=run.base_sha,
+                        head_sha=run.head_sha,
+                        diff_hash=run.diff_hash,
+                        diff_characters=run.diff_characters,
+                        check_prompt_version=run.check_prompt_version,
+                        provider=run.provider,
+                        model=run.model,
+                        outcome=run.outcome,
+                        error_type=run.error_type,
+                        made_llm_call=run.made_llm_call,
+                        cost_usd=run.cost_usd,
+                        started_at=run.started_at,
+                        finished_at=run.finished_at,
+                    )
+                )
+                for document_check in run.document_checks:
+                    insert_document_check(session, tenant_id, run_id, document_check)
+        # ValueError: a run id not a UUID, or a repository of another tenant. SQLAlchemyError:
+        # the database is down, or a key or a check refused a row.
+        except (ValueError, SQLAlchemyError) as error:
+            raise StorageWriteError(f"cannot save run {run.run_id}") from error
+
+    def save_merge(self, tenant_id: str, merge: PullRequestMerge) -> bool:
+        """Insert the merge; return False when this PR's merge is stored already."""
+        try:
+            with open_session(self.bind) as session, session.begin():
+                repository_id = save_repository_row(session, tenant_id, merge.repository)
+                # ON CONFLICT DO NOTHING: a PR is merged once, so a delivery sent again adds no
+                # second row and is no error (AP-7).
+                statement = (
+                    insert(PullRequestMergeRow)
+                    .values(
+                        tenant_id=tenant_id,
+                        repository_id=repository_id,
+                        pull_request_number=merge.pull_request_number,
+                        merged_at=merge.merged_at,
+                        merge_commit_sha=merge.merge_commit_sha,
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=["tenant_id", "repository_id", "pull_request_number"]
+                    )
+                    .returning(PullRequestMergeRow.pull_request_number)
+                )
+                inserted_number = session.scalar(statement)
+        except (ValueError, SQLAlchemyError) as error:
+            raise StorageWriteError(
+                f"cannot save the merge of {merge.repository.full_name}#{merge.pull_request_number}"
+            ) from error
+        # No row back means the merge was there already.
+        return inserted_number is not None
+
+
+def insert_document_check(
+    session: Session, tenant_id: str, run_id: uuid.UUID, document_check: DocumentCheckRecord
+) -> None:
+    """Insert one document check of a run and a status row per requirement it names."""
+    check_result = document_check.check_result
+    check_id = session.scalar(
+        insert(RunDocumentCheckRow)
+        .values(
+            tenant_id=tenant_id,
+            run_id=run_id,
+            requirement_set_id=document_check.requirement_set_id,
+            cache_key=document_check.cache_key,
+            from_cache=document_check.from_cache,
+            undocumented_behaviour=check_result.undocumented_behaviour,
+        )
+        .returning(RunDocumentCheckRow.id)
+    )
+    # A status names its requirement by display id; the row needs the requirement's own id in
+    # the same set (the pinned key of requirement_statuses).
+    requirement_query = select(RequirementRow.req_id, RequirementRow.id).where(
+        RequirementRow.tenant_id == tenant_id,
+        RequirementRow.requirement_set_id == document_check.requirement_set_id,
+    )
+    requirement_ids = {row.req_id: row.id for row in session.execute(requirement_query)}
+    status_values = []
+    for requirement_status in check_result.statuses:
+        requirement_id = requirement_ids.get(requirement_status.req_id)
+        if requirement_id is None:
+            # A requirement accepted earlier that the newest extraction lost (ADR-0018): it is
+            # checked, but it has no row in this set, so its status cannot point to one.
+            logger.info(
+                "run %s: %s is not in requirement set %d: its status is not stored",
+                run_id.hex,
+                requirement_status.req_id,
+                document_check.requirement_set_id,
+            )
+            continue
+        status_values.append(
+            {
+                "tenant_id": tenant_id,
+                "run_document_check_id": check_id,
+                "requirement_set_id": document_check.requirement_set_id,
+                "requirement_id": requirement_id,
+                "status": requirement_status.status,
+                "reason": requirement_status.reason,
+                "diff_quote": requirement_status.diff_quote,
+            }
+        )
+    if status_values:
+        session.execute(insert(RequirementStatusRow), status_values)

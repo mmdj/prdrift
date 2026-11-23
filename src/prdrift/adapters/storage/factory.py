@@ -1,8 +1,9 @@
 """Builds the stores that PRDRIFT_STORAGE names, for the entry points.
 
 "files" (the default) keeps everything under data/; "postgres" keeps snapshots, requirements,
-decisions, the ledger, the check cache, the webhook deliveries and our PR comments in the database
-at PRDRIFT_DATABASE_URL. The copies of repository PRDs stay files in both (draft decision D-10).
+decisions, the ledger, the check cache, the webhook deliveries, our PR comments, the finished runs
+and the PR merges in the database at PRDRIFT_DATABASE_URL. Files keep no run history. The copies
+of repository PRDs stay files in both (draft decision D-10).
 """
 
 from abc import abstractmethod
@@ -26,6 +27,7 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresDeliveryLog,
     PostgresLedger,
     PostgresPullRequestCommentStore,
+    PostgresRunHistory,
 )
 from prdrift.adapters.storage.pull_request_locks import (
     InProcessPullRequestLock,
@@ -35,6 +37,7 @@ from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Le
 from prdrift.application.check_cache import CheckCache
 from prdrift.application.publisher import PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLock
+from prdrift.application.run_history import RunHistory
 from prdrift.application.snapshot_store import SnapshotStore
 
 # Without a timeout psycopg on Windows waits forever for a stopped database container.
@@ -136,6 +139,14 @@ def make_pull_request_comment_store(storage: str, data_dir: Path) -> PullRequest
         return PostgresPullRequestCommentStore(connect_to_database())
     else:
         return FilePullRequestCommentStore(data_dir)
+
+
+def make_run_history(storage: str) -> RunHistory | None:
+    """Return the run and merge history in its tables, or None: files keep no history."""
+    if is_postgres_storage(storage):
+        return PostgresRunHistory(connect_to_database())
+    else:
+        return None
 
 
 def make_pull_request_lock(storage: str) -> PullRequestLock:

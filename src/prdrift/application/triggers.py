@@ -18,7 +18,8 @@ from prdrift.domain.models import Decision
 
 logger = logging.getLogger(__name__)
 
-# Other actions, such as closed or labeled, do not change the code under review.
+# Other actions, such as closed or labeled, do not change the code under review. A merged PR
+# (closed with merged = true) is only recorded, by the webhook route (ADR-0016).
 PULL_REQUEST_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
 CHECK_COMMAND_TEXT = "/drift check"
 # Followed by a document name and, for some requirements only, their ids, then an optional reason:

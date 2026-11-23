@@ -5,7 +5,10 @@
 still on paper. 2026-11-22: §2.10–§2.12 built (revision `0003`, read and written in
 `adapters/storage/postgres_records.py`); `webhook_deliveries.repository_id` stays NULL for now, because
 the repository row is written later in the run; the 90-day delete of `check_cache` is not built yet
-(its index is). 2026-11-22: §2.14 built with its result fingerprint (revision `0004`, ADR-0020). The M2 database work turns the rest into Alembic migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
+(its index is). 2026-11-22: §2.14 built with its result fingerprint (revision `0004`, ADR-0020).
+2026-11-23: §2.7–§2.9 and §2.16 `pull_request_merges` built (revision `0005`, written in
+`adapters/storage/postgres_records.py` `PostgresRunHistory`); the differences from the paper are noted
+in each section. The M2 database work turns the rest into Alembic migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
 (registered documents).
@@ -173,7 +176,7 @@ start is in the log, not in the table, so the row never needs an `UPDATE`.
 | `tenant_id` | `text NOT NULL` | |
 | `repository_id` | `bigint NULL`, FK | `NULL` for `prdrift check` from the CLI |
 | `pull_request_number` | `integer NULL` | |
-| `trigger` | `text NOT NULL` | `opened`, `ready_for_review`, `synchronize`, `comment_command`, `cli` |
+| `trigger` | `text NOT NULL` | Built: `opened`, `reopened`, `synchronize`, `ready_for_review`, `comment_command`, `decision_command`; `cli` comes with a CLI run record |
 | `delivery_id` | `text NULL` | The webhook delivery that started it |
 | `base_sha`, `head_sha` | `text NULL` (git sha) | |
 | `diff_hash` | `text NULL` (sha256) | The diff itself is not stored (NFR-7) |
@@ -188,7 +191,13 @@ start is in the log, not in the table, so the row never needs an `UPDATE`.
 
 - `UNIQUE (tenant_id, run_id)`.
 - `INDEX (tenant_id, repository_id, pull_request_number, finished_at DESC)` — query: *runs of one PR,
-  newest first* (support, and the "changed since the last check" history of PRD OQ-16).
+  newest first* (support, and the "changed since the last check" history of PRD OQ-16). Built
+  without `DESC` (`ix_analysis_runs_pull_request`): Postgres reads a B-tree index backwards just as
+  fast.
+- Built: `CHECK ((outcome = 'failed') = (error_type IS NOT NULL))`, git sha checks on both shas, a
+  sha256 check on `diff_hash`. Written by webhook runs only: an event that asks for no check writes
+  no row. Only a `published` run keeps its `run_document_checks` and statuses (what the PR was
+  shown); a `failed` or `skipped` run keeps the row alone.
 
 ### 2.8 `run_document_checks` — INSERT only (new, see D-5)
 
@@ -204,7 +213,9 @@ One row per run × linked document: which approved set the PR was checked agains
 | `from_cache` | `boolean NOT NULL` | |
 | `undocumented_behaviour` | `jsonb NOT NULL` | List of strings; becomes `findings` rows in M3 |
 
-- `UNIQUE (tenant_id, run_id, requirement_set_id)`.
+- `UNIQUE (tenant_id, run_id, requirement_set_id)`. A PRD named in two `.prdrift.yml` entries
+  gives the same set twice in one run; the run keeps one check per set
+  (`RunProgress.add_document_check()`), so the key never refuses the run's record.
 - `UNIQUE (tenant_id, requirement_set_id, id)` — target of the pinned FK from `requirement_statuses` (§1).
 
 ### 2.9 `requirement_statuses` — INSERT only
@@ -219,15 +230,22 @@ One row per run × linked document: which approved set the PR was checked agains
 | `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NEEDS_DECISION')` | `NOT_VERIFIED` added in M3 (ADR-0015) |
 | `reason` | `text NOT NULL` | Model text, untrusted |
 | `diff_quote` | `text NULL` | Verbatim diff lines = evidence quote (ADR-0016) |
-| `evidence_file`, `evidence_symbol` | `text NULL` | ADR-0016; `NULL` until a check prompt version returns them |
+| `evidence_file`, `evidence_symbol` | `text NULL` | ADR-0016; **not built**: added by the revision whose check prompt version returns them (AP-4) |
 
 - FK `(tenant_id, requirement_set_id, run_document_check_id)` → `run_document_checks (tenant_id,
   requirement_set_id, id)` and FK `(tenant_id, requirement_set_id, requirement_id)` → `requirements
   (tenant_id, requirement_set_id, id)`: a status can only name a requirement of the very set its run
   checked against (§1). Without the shared column both FKs pass for a requirement of another set of
   the same tenant, and a PR report or a requirement's history would mix two sets.
-- `UNIQUE (run_document_check_id, requirement_id)` — one status per requirement per check.
+- `UNIQUE (run_document_check_id, requirement_id)` — one status per requirement per check. Built
+  tenant-first as `UNIQUE (tenant_id, run_document_check_id, requirement_id)`
+  (`uq_requirement_statuses_check_requirement`), so it also serves the query below and replaces
+  that index.
 - `INDEX (tenant_id, run_document_check_id)` — query: *statuses of one run, to render or audit it*.
+- A status whose requirement is not in the checked set is not stored: a requirement accepted
+  earlier that the newest extraction lost (ADR-0018) is checked with its accepted content, but it
+  has no row in that set for the pinned key. Logged at INFO; its history waits for
+  `requirement_matches` (M5).
 - `INDEX (tenant_id, requirement_id)` — query: *history of one requirement across PRs* (ADR-0016
   feature state, together with `pull_request_merges`, see "What waits").
 
@@ -376,6 +394,25 @@ later (ADR-0018).
 - Two decisions at once are both stored; the later one counts. Nothing is lost, so no lock.
 - No unique key on (document, `quote_key`, `content_hash`): a changed mind is a new row.
 
+### 2.16 `pull_request_merges` — INSERT only (revision `0005`, ADR-0016)
+
+A PR merged into its base branch: the code it carried is part of the product now. With the statuses
+of §2.9 it gives the feature state from merged evidence (ADR-0016). Written by a `pull_request`
+delivery with `action = closed` and `merged = true`; it starts no check.
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | `text NOT NULL` | |
+| `repository_id` | `bigint NOT NULL`, FK `(tenant_id, repository_id)` | The row is created by the save if the PR was never checked |
+| `pull_request_number` | `integer NOT NULL` | |
+| `merged_at` | `timestamptz NOT NULL` | `pull_request.merged_at` from the payload |
+| `merge_commit_sha` | `text NOT NULL` (git sha) | `pull_request.merge_commit_sha` |
+
+- PK `(tenant_id, repository_id, pull_request_number)` — a PR is merged at most once; the write is
+  `INSERT ... ON CONFLICT DO NOTHING RETURNING`, so a delivery sent again adds nothing (AP-7) and
+  needs no `webhook_deliveries` row.
+- Query: *merged PRs of a repository* and the join *statuses of merged PRs* (feature state, later).
+
 ---
 
 ## 3. ER diagram
@@ -399,6 +436,7 @@ erDiagram
     repositories ||--o{ webhook_deliveries : receives
     tenants ||--o{ check_cache : owns
     repositories ||--o{ pull_request_comments : "our comment per PR"
+    repositories ||--o{ pull_request_merges : "merged PRs"
 
     tenants {
         text tenant_id PK
@@ -493,6 +531,13 @@ erDiagram
         text node_id
         text result_fingerprint
     }
+    pull_request_merges {
+        text tenant_id PK
+        bigint repository_id PK
+        int pull_request_number PK
+        timestamptz merged_at
+        text merge_commit_sha
+    }
 ```
 
 ---
@@ -519,7 +564,6 @@ erDiagram
 
 | Table or column | When | Trigger |
 |---|---|---|
-| `pull_request_merges` | M2 per ARCHITECTURE §10, with the `closed` event (ADR-0016); not in this list — add it where the `closed` delivery is handled | feature state |
 | `features` | M5 | tracker link |
 | `doc_comments`, `tracker_comments` | M5 / M3 | conflicts, embeddings |
 | `requirement_matches` | M5 | PM-confirmed match when the quote changed |

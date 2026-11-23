@@ -24,7 +24,7 @@ from prdrift.application.accounting import (
     read_ledger,
 )
 from prdrift.application.check_cache import make_check_cache_key
-from prdrift.application.check_pr import MAX_DIFF_CHARACTERS
+from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION
 from prdrift.application.diff_source import (
     CodeHostSetupError,
     CodeHostTemporaryError,
@@ -160,6 +160,8 @@ def make_file_storage(data_dir):
         ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
         pull_request_comments=FilePullRequestCommentStore(data_dir),
         pull_request_lock=InProcessPullRequestLock(),
+        # File storage keeps no run history.
+        run_history=None,
     )
 
 
@@ -1539,3 +1541,117 @@ def test_a_decision_answer_without_a_check_is_published_after_a_push(tmp_path, l
     assert len(github.published) == 1
     assert "REQ-001" in github.published[0][2]
     assert llm_client.call_count == 0
+
+
+class RecordingRunHistory:
+    """Keeps the run records it is given; fails every write when is_broken is set."""
+
+    def __init__(self, is_broken=False):
+        self.runs = []
+        self.is_broken = is_broken
+
+    def save_run(self, tenant_id, run):
+        if self.is_broken:
+            raise StorageWriteError("database is down")
+        self.runs.append((tenant_id, run))
+
+    def save_merge(self, tenant_id, merge):
+        raise AssertionError("a check run must not record a merge")
+
+
+def run_with_history(github, llm_client, tmp_path, run_history=None, **options):
+    if run_history is None:
+        run_history = RecordingRunHistory()
+    storage = replace(make_file_storage(tmp_path), run_history=run_history)
+    run_event(github, llm_client, tmp_path, storage=storage, delivery_id="delivery-1", **options)
+    return run_history
+
+
+def test_a_published_run_is_recorded_with_its_commits_cost_and_trigger(tmp_path):
+    github = make_github()
+
+    run_history = run_with_history(github, make_paid_client(), tmp_path)
+
+    [(tenant_id, run)] = run_history.runs
+    assert tenant_id == LOCAL_TENANT_ID
+    assert run.outcome == "published"
+    assert run.error_type is None
+    assert run.trigger == "synchronize"
+    assert run.delivery_id == "delivery-1"
+    assert (run.base_sha, run.head_sha) == (BASE_SHA, HEAD_SHA)
+    assert run.diff_characters == len(DIFF)
+    assert run.check_prompt_version == PROMPT_VERSION
+    assert (run.provider, run.model) == ("anthropic", "claude-opus-5-5")
+    assert run.made_llm_call is True
+    assert run.cost_usd == pytest.approx(PAID_RUN_COST)
+    assert run.started_at <= run.finished_at
+    # File storage gives the requirements no stored set, so nothing can point to one.
+    assert run.document_checks == []
+
+
+def test_a_run_record_keeps_the_hash_of_the_diff_never_the_diff(tmp_path, llm_client):
+    run_history = run_with_history(make_github(), llm_client, tmp_path)
+
+    [(_, run)] = run_history.runs
+    assert len(run.diff_hash) == 64
+    assert DIFF not in repr(run)
+
+
+def test_a_failed_run_is_recorded_with_its_error_type(tmp_path):
+    # A valid extraction and an invalid check: the check answer fails pydantic validation.
+    run_history = run_with_history(
+        make_github(), FakeLLMClient(json.dumps(EXTRACTION_ANSWER)), tmp_path
+    )
+
+    [(_, run)] = run_history.runs
+    assert run.outcome == "failed"
+    assert run.error_type == "ValidationError"
+    assert run.made_llm_call is True
+    assert run.document_checks == []
+
+
+def test_a_problem_comment_is_recorded_as_such(tmp_path, llm_client):
+    github = make_github(config_text="documents: [")
+
+    run_history = run_with_history(github, llm_client, tmp_path)
+
+    [(_, run)] = run_history.runs
+    assert run.outcome == "problem_comment"
+    assert run.made_llm_call is False
+    assert run.cost_usd == 0.0
+
+
+def test_a_run_whose_head_moved_is_recorded_as_skipped(tmp_path, llm_client):
+    github = make_github(current_head_sha="c" * 40)
+
+    run_history = run_with_history(github, llm_client, tmp_path)
+
+    assert github.published == []
+    [(_, run)] = run_history.runs
+    assert run.outcome == "skipped"
+    assert run.head_sha == HEAD_SHA
+
+
+def test_a_comment_command_is_recorded_with_its_trigger(tmp_path, llm_client):
+    run_history = run_with_history(make_github(), llm_client, tmp_path, event=make_comment_event())
+
+    [(_, run)] = run_history.runs
+    assert run.trigger == "comment_command"
+    assert run.base_sha == BASE_SHA
+
+
+def test_an_event_that_asks_for_no_check_records_no_run(tmp_path, llm_client):
+    github = make_github(code_change=make_code_change(changed_files=("README.md",)))
+
+    run_history = run_with_history(github, llm_client, tmp_path)
+
+    assert run_history.runs == []
+
+
+def test_a_lost_run_record_is_logged_and_the_comment_stays(tmp_path, llm_client, caplog):
+    github = make_github()
+
+    run_with_history(github, llm_client, tmp_path, run_history=RecordingRunHistory(is_broken=True))
+
+    assert len(github.published) == 1
+    assert "could not store the run record" in caplog.text

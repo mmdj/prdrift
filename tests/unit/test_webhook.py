@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
 from prdrift.application.ingest_webhook import verify_github_signature
+from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.models import CodeChange
 from prdrift.entrypoints.api import app as api_app_module
@@ -18,6 +19,7 @@ from prdrift.entrypoints.api.dependencies import (
     get_github_client_factory,
     get_llm_client_factory,
     get_settings,
+    get_webhook_storage,
 )
 from tests.fakes import FakeGitHubClient, FakeLLMClient
 
@@ -502,3 +504,109 @@ def test_server_start_deletes_old_deliveries(monkeypatch):
         pass
 
     assert delivery_log.clean_up_count == 1
+
+
+MERGE_COMMIT_SHA = "c" * 40
+
+
+def make_closed_payload(is_merged=True):
+    payload = make_pull_request_payload(action="closed")
+    payload["pull_request"]["merged"] = is_merged
+    payload["pull_request"]["merge_commit_sha"] = MERGE_COMMIT_SHA
+    if is_merged:
+        payload["pull_request"]["merged_at"] = "2026-11-23T10:00:00Z"
+    return payload
+
+
+class RecordingMergeHistory:
+    """Keeps the merges it is given; a PR's second merge answers False, as the table does."""
+
+    def __init__(self, error=None):
+        self.merges = []
+        self.error = error
+
+    def save_run(self, tenant_id, run):
+        raise AssertionError("a closed delivery must start no check")
+
+    def save_merge(self, tenant_id, merge):
+        if self.error is not None:
+            raise self.error
+        is_new = all(
+            stored.pull_request_number != merge.pull_request_number for _, stored in self.merges
+        )
+        if is_new:
+            self.merges.append((tenant_id, merge))
+        return is_new
+
+
+def use_run_history(run_history):
+    settings = app.dependency_overrides[get_settings]()
+    storage = dataclasses.replace(get_webhook_storage(settings), run_history=run_history)
+    app.dependency_overrides[get_webhook_storage] = lambda: storage
+
+
+def test_merged_pull_request_is_recorded_and_starts_no_check(client, github_client, llm_client):
+    run_history = RecordingMergeHistory()
+    use_run_history(run_history)
+
+    response = post_delivery(client, "pull_request", make_closed_payload())
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "merge recorded"}
+    [(tenant_id, merge)] = run_history.merges
+    assert tenant_id == "local"
+    assert merge.repository.external_id == 1296269
+    assert merge.pull_request_number == 7
+    assert merge.merge_commit_sha == MERGE_COMMIT_SHA
+    assert merge.merged_at.isoformat() == "2026-11-23T10:00:00+00:00"
+    assert llm_client.call_count == 0
+    assert github_client.change_requests == []
+    assert github_client.published == []
+
+
+def test_merge_sent_again_answers_duplicate(client):
+    use_run_history(RecordingMergeHistory())
+    post_delivery(client, "pull_request", make_closed_payload())
+
+    response = post_delivery(
+        client, "pull_request", make_closed_payload(), delivery_id=OTHER_DELIVERY_ID
+    )
+
+    assert response.json() == {"status": "duplicate"}
+
+
+def test_pull_request_closed_without_a_merge_is_ignored(client):
+    run_history = RecordingMergeHistory()
+    use_run_history(run_history)
+
+    response = post_delivery(client, "pull_request", make_closed_payload(is_merged=False))
+
+    assert response.json()["reason"] == "pull request closed without a merge"
+    assert run_history.merges == []
+
+
+def test_merge_with_file_storage_is_ignored(client):
+    use_run_history(None)
+
+    response = post_delivery(client, "pull_request", make_closed_payload())
+
+    assert response.json()["reason"] == "file storage keeps no merges"
+
+
+def test_merged_pull_request_without_its_merge_time_is_400(client):
+    use_run_history(RecordingMergeHistory())
+    payload = make_closed_payload()
+    del payload["pull_request"]["merged_at"]
+
+    response = post_delivery(client, "pull_request", payload)
+
+    assert response.status_code == 400
+
+
+def test_merge_with_the_database_down_is_503_so_it_can_be_sent_again(client):
+    use_run_history(RecordingMergeHistory(error=StorageWriteError("database is down")))
+
+    response = post_delivery(client, "pull_request", make_closed_payload())
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "storage is not available"}

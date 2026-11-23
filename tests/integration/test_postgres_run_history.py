@@ -1,0 +1,269 @@
+"""The run history on a real PostgreSQL: runs, their statuses with evidence, cache hits, merges.
+
+The webhook path runs with every store in the database, as with PRDRIFT_STORAGE=postgres, and the
+tests read the tables back with SQL, the way a person checks a run (docs/db_schema_draft.md
+§2.7-§2.9, §2.16).
+"""
+
+import json
+import logging
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import text
+
+from prdrift.adapters.storage.postgres import PostgresSnapshotStore
+from prdrift.adapters.storage.postgres_records import (
+    PostgresCheckCache,
+    PostgresLedger,
+    PostgresPullRequestCommentStore,
+    PostgresRunHistory,
+)
+from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
+from prdrift.domain.models import CheckResult, RequirementStatus
+from tests.fakes import FakeLLMClient
+from tests.unit.test_process_pull_request_event import (
+    DIFF,
+    EXTRACTION_ANSWER,
+    FULL_ANSWER,
+    PRD_PATH,
+    REPOSITORY_KEY,
+    make_code_change,
+    make_comment_event,
+    make_file_storage,
+    make_github,
+    run_event,
+)
+
+RUN_TABLES = ("analysis_runs", "run_document_checks", "requirement_statuses", "pull_request_merges")
+
+
+def make_postgres_storage(connection, tmp_path):
+    # Every store in the database; only the PRD copies stay files (draft decision D-10).
+    return replace(
+        make_file_storage(tmp_path / "data"),
+        snapshot_store=PostgresSnapshotStore(connection),
+        check_cache=PostgresCheckCache(connection),
+        ledger=PostgresLedger(connection),
+        pull_request_comments=PostgresPullRequestCommentStore(connection),
+        run_history=PostgresRunHistory(connection),
+    )
+
+
+def make_paid_client(answer_text=FULL_ANSWER):
+    return FakeLLMClient(
+        answer_text,
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1000,
+        output_tokens=100,
+    )
+
+
+def run_and_return_id(github, llm_client, tmp_path, storage, **options):
+    # The run id is a uuid in the tables, so the tests make real ones.
+    run_id = uuid.uuid4().hex
+    run_event(github, llm_client, tmp_path, run_id=run_id, storage=storage, **options)
+    return run_id
+
+
+def read_run(connection, run_id):
+    return (
+        connection.execute(
+            text("SELECT * FROM analysis_runs WHERE run_id = :run_id"), {"run_id": run_id}
+        )
+        .mappings()
+        .one()
+    )
+
+
+def read_statuses(connection, run_id):
+    query = text(
+        "SELECT r.req_id, s.status, s.diff_quote, c.from_cache "
+        "FROM requirement_statuses s "
+        "JOIN run_document_checks c ON c.id = s.run_document_check_id "
+        "JOIN requirements r ON r.id = s.requirement_id "
+        "WHERE c.run_id = :run_id ORDER BY r.req_id"
+    )
+    return [tuple(row) for row in connection.execute(query, {"run_id": run_id})]
+
+
+@pytest.fixture
+def approved_storage(connection, tmp_path):
+    """Return the storage and the id of a run that checked the PR after the PM approved it."""
+    github = make_github()
+    storage = make_postgres_storage(connection, tmp_path)
+    # The first push extracts the list; nothing is accepted yet, so nothing is checked.
+    run_and_return_id(github, make_paid_client(), tmp_path, storage)
+    approve_event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+    checked_run_id = run_and_return_id(
+        github, make_paid_client(), tmp_path, storage, event=approve_event
+    )
+    return github, storage, checked_run_id
+
+
+def test_a_published_run_keeps_its_statuses_with_the_quote_and_the_cost_of_its_calls(
+    connection, tmp_path, approved_storage
+):
+    _, _, run_id = approved_storage
+
+    run = read_run(connection, run_id)
+    assert run["outcome"] == "published"
+    assert run["trigger"] == "decision_command"
+    assert run["made_llm_call"] is True
+    assert run["error_type"] is None
+    # The cost of the run is the sum of its rows in the ledger.
+    ledger_cost = connection.execute(
+        text("SELECT SUM(cost_usd) FROM llm_calls WHERE run_id = :run_id"), {"run_id": run_id}
+    ).scalar_one()
+    assert run["cost_usd"] == ledger_cost
+    assert ledger_cost > 0
+    assert read_statuses(connection, run_id) == [
+        ("REQ-001", "DONE", "return total * 0.9", False),
+        ("REQ-002", "MISSING", None, False),
+    ]
+
+
+def test_a_cache_hit_is_recorded_with_from_cache_and_no_llm_call(
+    connection, tmp_path, approved_storage
+):
+    github, storage, _ = approved_storage
+    llm_client = make_paid_client()
+
+    run_id = run_and_return_id(github, llm_client, tmp_path, storage, event=make_comment_event())
+
+    assert llm_client.call_count == 0
+    run = read_run(connection, run_id)
+    assert run["trigger"] == "comment_command"
+    assert run["made_llm_call"] is False
+    assert run["cost_usd"] == 0
+    assert [status[3] for status in read_statuses(connection, run_id)] == [True, True]
+
+
+def test_a_failed_run_has_its_error_type_and_no_statuses(connection, tmp_path, approved_storage):
+    github, storage, _ = approved_storage
+    # A new diff misses the cache, and the check answer fails validation.
+    github.code_change = make_code_change(diff=DIFF + "+    log(total)\n")
+    broken_client = make_paid_client(answer_text=json.dumps(EXTRACTION_ANSWER))
+
+    run_id = run_and_return_id(github, broken_client, tmp_path, storage)
+
+    run = read_run(connection, run_id)
+    assert run["outcome"] == "failed"
+    assert run["error_type"] == "ValidationError"
+    assert run["made_llm_call"] is True
+    checks = connection.execute(
+        text("SELECT count(*) FROM run_document_checks WHERE run_id = :run_id"),
+        {"run_id": run_id},
+    ).scalar_one()
+    assert checks == 0
+
+
+def test_no_column_of_the_history_holds_the_diff(connection, approved_storage):
+    # Every row of the history tables as JSON text: the whole diff and its unquoted lines are not
+    # there, only the hash, the size and the quoted evidence line (NFR-7).
+    stored_text = " ".join(
+        row_text
+        for table in RUN_TABLES
+        for row_text in connection.execute(text(f"SELECT row_to_json(t)::text FROM {table} t"))
+        .scalars()
+        .all()
+    )
+    assert "return total * 0.9" in stored_text
+    assert DIFF not in stored_text
+    assert "diff --git" not in stored_text
+    assert "def price(total)" not in stored_text
+
+
+def test_a_merged_pull_request_gets_one_row(connection):
+    run_history = PostgresRunHistory(connection)
+    merge = PullRequestMerge(
+        repository=REPOSITORY_KEY,
+        pull_request_number=7,
+        merged_at=datetime(2026, 11, 23, 10, 0, tzinfo=UTC),
+        merge_commit_sha="c" * 40,
+    )
+
+    assert run_history.save_merge("local", merge) is True
+    assert run_history.save_merge("local", merge) is False
+
+    rows = connection.execute(
+        text("SELECT pull_request_number, merge_commit_sha, merged_at FROM pull_request_merges")
+    ).all()
+    assert [tuple(row) for row in rows] == [(7, "c" * 40, merge.merged_at)]
+
+
+def test_one_prd_named_twice_in_the_config_gives_one_document_check(connection, tmp_path):
+    # Two entries with other paths name the same file: one set, one check, one row.
+    config_text = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        f"  - prd: {PRD_PATH}\n    paths: ['src/pricing.py']\n"
+    )
+    github = make_github(config_text=config_text)
+    storage = make_postgres_storage(connection, tmp_path)
+    run_and_return_id(github, make_paid_client(), tmp_path, storage)
+    approve_event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+
+    run_id = run_and_return_id(github, make_paid_client(), tmp_path, storage, event=approve_event)
+
+    assert read_run(connection, run_id)["outcome"] == "published"
+    checks = connection.execute(
+        text("SELECT count(*) FROM run_document_checks WHERE run_id = :run_id"),
+        {"run_id": run_id},
+    ).scalar_one()
+    assert checks == 1
+    assert len(read_statuses(connection, run_id)) == 2
+
+
+def make_published_run(run_id, document_checks):
+    now = datetime.now(UTC)
+    return RunRecord(
+        run_id=run_id,
+        repository=REPOSITORY_KEY,
+        pull_request_number=7,
+        trigger="comment_command",
+        delivery_id=None,
+        base_sha="b" * 40,
+        head_sha="a" * 40,
+        diff_hash="0" * 64,
+        diff_characters=10,
+        check_prompt_version="v1",
+        provider="ollama",
+        model="fake-model",
+        outcome="published",
+        error_type=None,
+        made_llm_call=False,
+        cost_usd=0.0,
+        started_at=now,
+        finished_at=now,
+        document_checks=document_checks,
+    )
+
+
+def test_a_status_of_a_requirement_outside_the_checked_set_is_left_out(
+    connection, tmp_path, caplog
+):
+    # An accepted requirement the newest extraction lost is checked, but the set has no row for it.
+    caplog.set_level(logging.INFO)
+    storage = make_postgres_storage(connection, tmp_path)
+    run_and_return_id(make_github(), make_paid_client(), tmp_path, storage)
+    set_id = connection.execute(text("SELECT max(id) FROM requirement_sets")).scalar_one()
+    check_result = CheckResult(
+        statuses=[
+            RequirementStatus(req_id="REQ-001", status="DONE", reason="Applied."),
+            RequirementStatus(req_id="REQ-999", status="DONE", reason="Lost from the set."),
+        ],
+        undocumented_behaviour=[],
+    )
+    document_check = DocumentCheckRecord(
+        requirement_set_id=set_id, cache_key="1" * 64, from_cache=False, check_result=check_result
+    )
+    run_id = uuid.uuid4().hex
+
+    PostgresRunHistory(connection).save_run("local", make_published_run(run_id, [document_check]))
+
+    assert read_run(connection, run_id)["outcome"] == "published"
+    assert [status[0] for status in read_statuses(connection, run_id)] == ["REQ-001"]
+    assert "REQ-999 is not in requirement set" in caplog.text
