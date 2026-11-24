@@ -4,13 +4,16 @@ The database comes from the migrated_database fixture (tests/integration/conftes
 of keys and checks at work are in test_postgres_constraints.py.
 """
 
+import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import Engine, inspect, select
+from alembic.util import CommandError
+from sqlalchemy import Engine, inspect, make_url, select
 from sqlalchemy.orm import Session
 
+from prdrift import config
 from prdrift.adapters.storage.postgres import Base, TenantRow
 
 
@@ -38,3 +41,19 @@ def test_downgrade_removes_every_table(migrated_database: Engine, alembic_config
     finally:
         # Put the tables back even if the assert failed: the next tests need them.
         command.upgrade(alembic_config, "head")
+
+
+def test_wrong_password_fails_with_one_message_that_is_not_about_the_container(
+    migrated_database: Engine, alembic_config: Config, monkeypatch: pytest.MonkeyPatch
+):
+    # The database answers here, so a refusal must not send people to "docker start".
+    wrong_password_url = make_url(migrated_database.url).set(password="not-the-password")
+    monkeypatch.setattr(
+        config, "DATABASE_URL", wrong_password_url.render_as_string(hide_password=False)
+    )
+
+    with pytest.raises(CommandError, match="refused the connection") as error:
+        command.current(alembic_config)
+
+    assert "docker start" not in str(error.value)
+    assert "not-the-password" not in str(error.value)
