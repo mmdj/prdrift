@@ -1,6 +1,6 @@
 # Database schema draft — M2
 
-**Status:** draft on paper, 2026-11-11. 2026-11-15: §2.1–§2.6 built as code
+**Status:** built for M2 (see the dated notes); draft on paper 2026-11-11. 2026-11-15: §2.1–§2.6 built as code
 (`src/prdrift/adapters/storage/postgres.py`, Alembic revision `alembic/versions/0001_*.py`); §2.7–§2.14
 still on paper. 2026-11-22: §2.10–§2.12 built (revision `0003`, read and written in
 `adapters/storage/postgres_records.py`); `webhook_deliveries.repository_id` stays NULL for now, because
@@ -8,7 +8,9 @@ the repository row is written later in the run; the 90-day delete of `check_cach
 (its index is). 2026-11-22: §2.14 built with its result fingerprint (revision `0004`, ADR-0020).
 2026-11-23: §2.7–§2.9 and §2.16 `pull_request_merges` built (revision `0005`, written in
 `adapters/storage/postgres_records.py` `PostgresRunHistory`); the differences from the paper are noted
-in each section. The M2 database work turns the rest into Alembic migrations. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
+in each section. 2026-11-24: every table of §2 is built (revisions `0001`–`0005`) and was used by a
+live sandbox run; §2.13 is a lock, not a table. What is still on paper is §5 (later milestones) and the
+90-day delete of `check_cache`. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
 (registered documents).

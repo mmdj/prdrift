@@ -8,8 +8,10 @@ requirement whether the code change does it, misses it or breaks it. It also lis
 the PRD does not describe.
 
 Status: first release `v0.1.0` is tagged. Today PRDrift is a command-line tool and a local HTTP API
-that also takes GitHub webhooks and comments on the pull request (tested on a sandbox repository);
-all state is still in files under `data/`. Product requirements: [`docs/PRD.md`](docs/PRD.md);
+that also takes GitHub webhooks and comments on the pull request (tested on a sandbox repository).
+Its state is kept in files under `data/` by default, or in PostgreSQL with
+`PRDRIFT_STORAGE=postgres` (see "Run the database"); registered documents, approvals and the
+history of checks need the database. Product requirements: [`docs/PRD.md`](docs/PRD.md);
 architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the flow as built:
 [`docs/FLOW.md`](docs/FLOW.md).
 
@@ -112,8 +114,12 @@ once and runs the check in the background. A new or reopened PR, a push, "ready 
 The same people can comment `/drift approve` and `/drift reject` (see "Approve the requirements").
 The result is one visible PR comment. The same result updates it in place; a changed result folds
 the old comment as outdated and adds a new one at the bottom of the conversation, so the newest
-check is always the last one. A repeated delivery answers
-`duplicate`, and the same diff against the same PRD comes from the cache with no LLM call.
+check is always the last one. A repeated delivery (GitHub's "Redeliver") answers `duplicate` and
+starts nothing; the answer is in the server log and in the HTTP response, which GitHub shows only
+when it calls the server itself, not through smee. A comment that is not a command is ignored before
+the delivery is stored, so resending it gives `ignored`, not `duplicate`. The same diff against the
+same PRD comes from the cache with no LLM call. A merged pull request is recorded (with the
+database storage) and starts no check.
 
 **Setup.** Two values in `.env`:
 
@@ -173,13 +179,18 @@ cannot fix it: the server log has the run id, repository and PR number, and a ne
 
 ## Run the database
 
-PRDrift is moving its state from `data/` files to PostgreSQL with the
-[pgvector](https://github.com/pgvector/pgvector) extension. The commands below start the database
+PRDrift can keep its state in PostgreSQL with the
+[pgvector](https://github.com/pgvector/pgvector) extension instead of `data/` files. The commands below start the database
 locally in Docker. With `PRDRIFT_STORAGE=postgres` in `.env`, `prdrift ingest`, `prdrift check`,
 `prdrift ledger` and the webhook keep their state in the database (run the migrations first, see
 below): snapshots, requirements and decisions, the LLM ledger (`llm_calls`), the webhook delivery
-ids (`webhook_deliveries`, deleted after 30 days when the server starts) and the exact check cache
-(`check_cache`). The default `PRDRIFT_STORAGE=files` keeps all of it in `data/`. The copies of PRD
+ids (`webhook_deliveries`, deleted after 30 days when the server starts), the exact check cache
+(`check_cache`), the history of webhook checks (`analysis_runs`, `run_document_checks`,
+`requirement_statuses`: trigger, outcome, cost and each status with its diff quote, never the raw
+diff), merged pull requests (`pull_request_merges`) and the id of the PR comment
+(`pull_request_comments`). Two checks of one PR never run at the same time: the second waits for
+the first (a Postgres advisory lock). The default `PRDRIFT_STORAGE=files` keeps the cache, ledger, deliveries and comment id in `data/`,
+but no history, merges, registered documents or decisions. The copies of PRD
 files read from a repository stay in `data/sources/` either way. You need
 [Docker Desktop](https://www.docker.com/products/docker-desktop/) running.
 
