@@ -1,6 +1,6 @@
 [project]
 name = "prdrift"
-version = "0.1.0"
+version = "0.2.0"
 description = "Checks a pull request against its PRD requirements"
 readme = "README.md"
 authors = [

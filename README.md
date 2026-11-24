@@ -7,8 +7,9 @@ It reads the PRD (`.docx` or Markdown), extracts the requirements with an LLM, a
 requirement whether the code change does it, misses it or breaks it. It also lists behaviour that
 the PRD does not describe.
 
-Status: first release `v0.1.0` is tagged. Today PRDrift is a command-line tool and a local HTTP API
-that also takes GitHub webhooks and comments on the pull request (tested on a sandbox repository).
+Status: release `v0.2.0` (milestone M2, [release notes](docs/releases/v0.2.0.md)). Today PRDrift
+is a command-line tool and a local HTTP API that also takes GitHub webhooks and comments on the
+pull request (tested on a sandbox repository).
 Its state is kept in files under `data/` by default, or in PostgreSQL with
 `PRDRIFT_STORAGE=postgres` (see "Run the database"); registered documents, approvals and the
 history of checks need the database. Product requirements: [`docs/PRD.md`](docs/PRD.md);
