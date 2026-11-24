@@ -1,10 +1,10 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.15.1 -->
+<!-- doc-sync: canonical=EN version=2.15.2 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.15.1 |
+| **Version** | 2.15.2 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
 | **Last updated** | 2026-11-24 |
@@ -285,7 +285,7 @@ buffer — the gate never moves.
 |---|---|---|---|---|---|---|
 | M0 | 1 | 2 (20–26.09.2026) | Spike: criteria + diff → local model → verdicts on 3 cases | — | Python, Ollama, git | `drift_v0.py` score; first commit |
 | M1 | 1 | 3–4 (27.09–10.10) | Requirement extraction from Markdown (wk 3); docx → snapshot + hash; git diff; 4 providers; ledger; CLI (wk 4) | F-01, F-02, F-03, F-07, F-08, F-09 (schema), F-15 | uv, pyproject, ruff, Pydantic, python-docx (own walker, OQ-8), pytest (unit tests from wk 3), OpenAI SDK, Groq, Anthropic API | `v0.1.0`; cost baseline |
-| M2 | 1 | 5–7 (25.10–14.11) | Service: webhook, triggers + `/drift check`, config file, linking, approval command, PR comment; DB with document versions and requirements | F-04, F-05, F-06, F-12, F-13, F-14, F-48, F-02 (DB) | FastAPI, BackgroundTasks, smee.io, PostgreSQL + pgvector (Docker), Alembic, GitHub Actions (CI) | `v0.2.0`; sandbox PR commented; CI green. **Delivered (2026-11-24, tag pending):** state in PostgreSQL behind `PRDRIFT_STORAGE=postgres` (Alembic `0001`–`0005`: documents and versions, requirements with carried-over IDs, per-requirement decisions, ledger, deliveries, check cache, run history with evidence, merged PRs, the PR comment id); `prdrift ingest --name`, `prdrift approve` / `reject`, `/drift approve` / `reject`; one check per PR at a time; one visible PR comment; cross-tenant test (NFR-8). Live sandbox run on the database: PR commented, a resent delivery dropped as a duplicate, a repeated `/drift check` from the cache with 0 LLM calls, the merge recorded |
+| M2 | 1 | 5–7 (25.10–14.11) | Service: webhook, triggers + `/drift check`, config file, linking, approval command, PR comment; DB with document versions and requirements | F-04, F-05, F-06, F-12, F-13, F-14, F-48, F-02 (DB) | FastAPI, BackgroundTasks, smee.io, PostgreSQL + pgvector (Docker), Alembic, GitHub Actions (CI) | `v0.2.0`; sandbox PR commented; CI green. **Delivered (tag `v0.2.0`, 2026-11-24):** state in PostgreSQL behind `PRDRIFT_STORAGE=postgres` (Alembic `0001`–`0005`: documents and versions, requirements with carried-over IDs, per-requirement decisions, ledger, deliveries, check cache, run history with evidence, merged PRs, the PR comment id); `prdrift ingest --name`, `prdrift approve` / `reject`, `/drift approve` / `reject`; one check per PR at a time; one visible PR comment; cross-tenant test (NFR-8). Live sandbox run on the database: PR commented, a resent delivery dropped as a duplicate, a repeated `/drift check` from the cache with 0 LLM calls, the merge recorded |
 | M3 | 1 | 8–11 (15.11–12.12) | Multilingual retrieval over code and PRD; text diagrams (Mermaid / PlantUML); noise filter; skip; two-level evals with Hebrew and injection cases; import-linter and smoke eval gate in CI; living checklist in Markdown (wk 8) | F-09, F-10, F-11, F-16, F-17, F-45 (Markdown), F-46 (text) | sentence-transformers (multilingual), NumPy, tree-sitter (`tree-sitter-language-pack`), BM25 + RRF, reranker, LlamaIndex (comparison), pytest (contract tests, full suite in CI), pandas, RAGAS, GitHub Actions, import-linter | `v0.3.0`; ⛔ gate: eval report |
 | M4 | 1 | 12 (13–19.12) | Public portfolio v1 | F-18 | Streamlit | `v0.4.0`; public repo (its form decided by OQ-13), README with numbers, demo |
 | M5 | 2 | 13–15 (20.12.2026–09.01.2027) | Asana + comments (wk 13); human-in-the-loop graph, conflicts, clarification requests, decision log, decision actions, PRD version diff (wk 14); MCP, manual test cases + CSV (wk 15) | F-19 – F-26, F-37 (local) | LangChain tools, PydanticAI (comparison), LangGraph (interrupts), Asana API / MCP, MCP SDK | `v0.5.0`; PM loop works end to end on Asana |
@@ -461,3 +461,4 @@ buffer — the gate never moves.
 | 2.14.0 | 2026-11-21 | F-04 built for M2 with one decision per requirement (ADR-0018): `/drift approve`, `/drift reject` with a reason, `prdrift approve`; a decision stays in force while its PRD sentence is unchanged, so new readings and lost requirements are shown but stay checked; only new sentences wait; `prd:` files need approval too; file storage checks are marked unapproved. F-03: IDs are carried over from the accepted requirements first (ADR-0014) |
 | 2.15.0 | 2026-11-22 | F-14: one visible PR comment instead of one comment updated in place (ADR-0020). The same result (same fingerprint: the body without run id and cost) updates the comment; a changed result minimizes it as outdated and adds a new one at the bottom. The comment id is stored per PR, so a PR with more than 3000 comments no longer gets a new comment on every run |
 | 2.15.1 | 2026-11-24 | §11 M2: what was delivered, checked by a live sandbox run on the database storage (comment from a database-backed run, duplicate delivery dropped, cache hit with 0 LLM calls, merge recorded). No requirement changed; the version tag comes separately |
+| 2.15.2 | 2026-11-24 | §11 M2: tag `v0.2.0` set, release notes in `docs/releases/v0.2.0.md`. No requirement changed |
