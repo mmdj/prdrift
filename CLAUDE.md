@@ -19,9 +19,13 @@ Read before writing code or docs in this repository.
 1. **Follow ARCHITECTURE.md.** New code goes to the location given in §4/§10 for the current
    milestone. Respect the dependency rule: `domain` has no I/O and no SDK imports.
 2. **No abstraction without a second implementation** (AP-3). Prefer a plain function.
-3. **Any accepted change → update the docs in the same change:** `PRD.md` (version bump + change
-   log row) → `PRD.ru.md` (same version, translated) → `ARCHITECTURE.md` + new ADR if architectural →
-   `../PLAN_30_weeks.md` if the schedule moves. Then run `python scripts/check_docs_sync.py`.
+3. **Docs follow the code once per sprint.** A code card updates only `docs/FLOW.md` (rule 9) and
+   the README lines it breaks. Everything else is synced against the code by one docs card per
+   sprint (the last card), using the sprint's commits as the list of places to look: `PRD.md`
+   (version bump + change log row) → `PRD.ru.md` (same version, translated) → `ARCHITECTURE.md` + new
+   ADR if architectural → `../PLAN_30_weeks.md` if the schedule moves. Then run
+   `python scripts/check_docs_sync.py`. Exception: a card whose subject is a decision (a new ADR, a
+   PRD scope change) writes that decision in its own change.
 4. **Untrusted input:** PR content never decides tool calls; tracker writes are drafts only.
 5. **Every LLM call goes through the accounting wrapper** and uses a versioned prompt
    file from `prompts/`.
