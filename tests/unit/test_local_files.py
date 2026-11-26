@@ -1,22 +1,28 @@
+import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from prdrift.adapters.storage import local_files
+from prdrift.adapters.storage.delivery_status import STALE_DELIVERY_AFTER
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FileDeliveryLog,
     FilePullRequestCommentStore,
     LocalFileStore,
     find_snapshot_by_source_hash,
+    finish_delivery,
     get_check_cache_path,
     get_pull_request_comment_path,
     get_requirements_path,
     get_snapshot_dir,
     load_cached_check_result,
     load_requirements,
-    read_seen_delivery_ids,
+    read_seen_deliveries,
     remember_delivery,
     save_cached_check_result,
     save_requirements,
@@ -141,10 +147,84 @@ def test_source_document_uses_only_the_last_part_of_the_path(tmp_path):
     assert source_path.parent.parent == tmp_path / "sources"
 
 
-def test_a_new_delivery_is_remembered_and_a_repeat_is_not_new(tmp_path):
+def read_delivery_statuses(data_dir: Path) -> dict[str, str]:
+    deliveries = read_seen_deliveries(data_dir / local_files.DELIVERIES_FILE_NAME)
+    return {delivery_id: delivery.status for delivery_id, delivery in deliveries.items()}
+
+
+def write_delivery_line(data_dir: Path, status: str, age: timedelta) -> None:
+    updated_at = datetime.now(UTC) - age
+    line = {"delivery_id": "delivery-1", "status": status, "updated_at": updated_at.isoformat()}
+    (data_dir / local_files.DELIVERIES_FILE_NAME).write_text(
+        json.dumps(line) + "\n", encoding="utf-8"
+    )
+
+
+def test_a_first_delivery_is_claimed_as_received(tmp_path):
     assert remember_delivery("delivery-1", tmp_path) is True
+
+    assert read_delivery_statuses(tmp_path) == {"delivery-1": "received"}
+
+
+def test_a_repeat_of_a_done_delivery_is_a_duplicate(tmp_path):
+    remember_delivery("delivery-1", tmp_path)
+    finish_delivery("delivery-1", "done", tmp_path)
+
     assert remember_delivery("delivery-1", tmp_path) is False
     assert remember_delivery("delivery-2", tmp_path) is True
+
+
+def test_a_repeat_of_a_fresh_received_delivery_is_a_duplicate(tmp_path):
+    # Its run is still going: a second run now would only wait for the PR lock.
+    remember_delivery("delivery-1", tmp_path)
+
+    assert remember_delivery("delivery-1", tmp_path) is False
+
+
+def test_a_repeat_of_a_stale_received_delivery_runs_again(tmp_path):
+    # The server died during the run: the line stayed "received" for longer than the limit.
+    write_delivery_line(tmp_path, "received", STALE_DELIVERY_AFTER + timedelta(minutes=1))
+
+    assert remember_delivery("delivery-1", tmp_path) is True
+    # Claimed again, so the time is new and a third copy is a duplicate.
+    assert remember_delivery("delivery-1", tmp_path) is False
+
+
+def test_a_received_delivery_just_under_the_limit_is_still_a_duplicate(tmp_path):
+    write_delivery_line(tmp_path, "received", STALE_DELIVERY_AFTER - timedelta(minutes=1))
+
+    assert remember_delivery("delivery-1", tmp_path) is False
+
+
+def test_a_stale_delivery_is_claimed_by_exactly_one_of_two_threads(tmp_path):
+    write_delivery_line(tmp_path, "received", STALE_DELIVERY_AFTER + timedelta(minutes=1))
+    start_together = threading.Barrier(2)
+
+    def claim() -> bool:
+        start_together.wait()
+        return remember_delivery("delivery-1", tmp_path)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: claim(), range(2)))
+
+    assert sorted(results) == [False, True]
+
+
+def test_a_repeat_of_a_failed_delivery_runs_again(tmp_path):
+    remember_delivery("delivery-1", tmp_path)
+    finish_delivery("delivery-1", "failed", tmp_path)
+
+    assert remember_delivery("delivery-1", tmp_path) is True
+    assert read_delivery_statuses(tmp_path) == {"delivery-1": "received"}
+
+
+def test_an_old_line_without_a_status_counts_as_done(tmp_path):
+    # Written before the status existed: an id then meant "seen", and its run ended long ago.
+    deliveries_path = tmp_path / local_files.DELIVERIES_FILE_NAME
+    deliveries_path.write_text('{"delivery_id": "delivery-1"}\n', encoding="utf-8")
+
+    assert remember_delivery("delivery-1", tmp_path) is False
+    assert read_delivery_statuses(tmp_path) == {"delivery-1": "done"}
 
 
 def test_only_the_last_deliveries_are_kept(tmp_path, monkeypatch):
@@ -153,18 +233,33 @@ def test_only_the_last_deliveries_are_kept(tmp_path, monkeypatch):
     for number in range(5):
         remember_delivery(f"delivery-{number}", tmp_path)
 
-    deliveries_path = tmp_path / local_files.DELIVERIES_FILE_NAME
-    assert read_seen_delivery_ids(deliveries_path) == ["delivery-2", "delivery-3", "delivery-4"]
+    assert list(read_delivery_statuses(tmp_path)) == ["delivery-2", "delivery-3", "delivery-4"]
     # The oldest id was dropped, so it counts as new again.
     assert remember_delivery("delivery-0", tmp_path) is True
 
 
+def test_a_finished_delivery_moves_to_the_end_and_is_kept_longest(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_files, "MAX_SEEN_DELIVERIES", 3)
+    for number in range(3):
+        remember_delivery(f"delivery-{number}", tmp_path)
+
+    finish_delivery("delivery-0", "done", tmp_path)
+    remember_delivery("delivery-3", tmp_path)
+
+    assert list(read_delivery_statuses(tmp_path)) == ["delivery-2", "delivery-0", "delivery-3"]
+
+
 def test_a_broken_delivery_line_is_skipped_with_a_warning(tmp_path, caplog):
     deliveries_path = tmp_path / local_files.DELIVERIES_FILE_NAME
-    deliveries_path.write_text('{"delivery_id": "a"}\nnot json\n5\n{"x": 1}\n', encoding="utf-8")
+    deliveries_path.write_text(
+        '{"delivery_id": "a"}\nnot json\n5\n{"x": 1}\n'
+        '{"delivery_id": "b", "status": "lost", "updated_at": "2026-11-25T10:00:00+00:00"}\n'
+        '{"delivery_id": "c", "status": "received", "updated_at": "yesterday"}\n',
+        encoding="utf-8",
+    )
 
-    assert read_seen_delivery_ids(deliveries_path) == ["a"]
-    assert caplog.text.count("is broken, skipped") == 3
+    assert read_delivery_statuses(tmp_path) == {"a": "done"}
+    assert caplog.text.count("is broken, skipped") == 5
 
 
 def make_check_result() -> CheckResult:
@@ -313,6 +408,27 @@ def test_file_delivery_log_says_false_for_a_repeated_delivery(tmp_path):
 
     assert (first, second) == (True, False)
     assert delivery_log.delete_old_deliveries() == 0
+
+
+def test_file_delivery_log_marks_a_failed_run_so_a_repeat_runs_again(tmp_path):
+    delivery_log = FileDeliveryLog(tmp_path)
+    delivery_log.remember_delivery(
+        "local", delivery_id="delivery-1", event="pull_request", action="opened"
+    )
+
+    delivery_log.finish_delivery("local", delivery_id="delivery-1", status="failed")
+
+    assert delivery_log.remember_delivery(
+        "local", delivery_id="delivery-1", event="pull_request", action="opened"
+    )
+
+
+def test_file_delivery_log_turns_a_failed_write_into_the_storage_error(tmp_path):
+    # A folder where the delivery file should be: writing the file fails with an OSError.
+    (tmp_path / local_files.DELIVERIES_FILE_NAME).mkdir()
+
+    with pytest.raises(StorageWriteError, match="cannot mark the delivery delivery-1 done"):
+        FileDeliveryLog(tmp_path).finish_delivery("local", delivery_id="delivery-1", status="done")
 
 
 def test_a_stored_source_document_is_not_written_again(tmp_path, monkeypatch):

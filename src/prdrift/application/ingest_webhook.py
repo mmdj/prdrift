@@ -838,12 +838,13 @@ def process_pull_request_event(
     check_prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
     delivery_id: str | None = None,
-) -> None:
+) -> RunOutcome | None:
     """Run the whole check for one event and publish one PR comment; never raises (PRD F-12, F-14).
 
     Every dependency is a parameter, so the function does not know whether a FastAPI background
     task, a queue worker or a test called it. The whole run holds the PR's lock (ADR-0019). When
-    the run ends, one record of it goes to the run history.
+    the run ends, one record of it goes to the run history. Returns how the run ended, so the
+    caller can mark its delivery; None when the event asked for no check.
     """
     if run_id is None:
         run_id = new_run_id()
@@ -875,7 +876,7 @@ def process_pull_request_event(
         # The class name only: the message may quote PR content, and the history keeps none.
         error_type = type(error).__name__
     if outcome is None:
-        return
+        return None
     run = make_run_record(
         event=event,
         run_id=run_id,
@@ -887,6 +888,7 @@ def process_pull_request_event(
         error_type=error_type,
     )
     save_run_record(storage.run_history, run)
+    return outcome
 
 
 def read_pull_request_merge(event: PullRequestEvent) -> PullRequestMerge | None:

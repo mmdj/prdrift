@@ -4,13 +4,15 @@ The database comes from the migrated_database fixture (tests/integration/conftes
 of keys and checks at work are in test_postgres_constraints.py.
 """
 
+from datetime import UTC, datetime
+
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.util import CommandError
-from sqlalchemy import Engine, inspect, make_url, select
+from sqlalchemy import Engine, inspect, make_url, select, text
 from sqlalchemy.orm import Session
 
 from prdrift import config
@@ -41,6 +43,39 @@ def test_downgrade_removes_every_table(migrated_database: Engine, alembic_config
     finally:
         # Put the tables back even if the assert failed: the next tests need them.
         command.upgrade(alembic_config, "head")
+
+
+def test_deliveries_stored_before_the_status_existed_count_as_done(
+    migrated_database: Engine, alembic_config: Config
+):
+    # Before revision 0006 an id meant "seen"; those runs ended long ago.
+    received_at = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    command.downgrade(alembic_config, "0005")
+    try:
+        with migrated_database.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO webhook_deliveries (delivery_id, tenant_id, event, received_at) "
+                    "VALUES ('old-delivery', 'local', 'pull_request', :received_at)"
+                ),
+                {"received_at": received_at},
+            )
+    finally:
+        command.upgrade(alembic_config, "head")
+    try:
+        with migrated_database.connect() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT status, updated_at FROM webhook_deliveries "
+                    "WHERE delivery_id = 'old-delivery'"
+                )
+            ).one()
+        assert (row.status, row.updated_at) == ("done", received_at)
+    finally:
+        with migrated_database.begin() as connection:
+            connection.execute(
+                text("DELETE FROM webhook_deliveries WHERE delivery_id = 'old-delivery'")
+            )
 
 
 def test_wrong_password_fails_with_one_message_that_is_not_about_the_container(

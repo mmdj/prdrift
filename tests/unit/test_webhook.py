@@ -455,11 +455,15 @@ class RecordingDeliveryLog:
 
     def __init__(self):
         self.calls = []
+        self.finished = []
         self.clean_up_count = 0
 
     def remember_delivery(self, tenant_id, *, delivery_id, event, action):
         self.calls.append((tenant_id, delivery_id, event, action))
         return True
+
+    def finish_delivery(self, tenant_id, *, delivery_id, status):
+        self.finished.append((tenant_id, delivery_id, status))
 
     def delete_old_deliveries(self):
         self.clean_up_count += 1
@@ -473,6 +477,63 @@ def test_delivery_is_recorded_with_its_tenant_event_and_action(client):
     post_delivery(client, "pull_request", make_pull_request_payload(action="synchronize"))
 
     assert delivery_log.calls == [("local", DELIVERY_ID, "pull_request", "synchronize")]
+
+
+def test_finished_run_marks_its_delivery_done(client, github_client):
+    delivery_log = RecordingDeliveryLog()
+    app.dependency_overrides[get_delivery_log] = lambda: delivery_log
+
+    post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert len(github_client.published) == 1
+    assert delivery_log.finished == [("local", DELIVERY_ID, "done")]
+
+
+def test_run_that_fails_marks_its_delivery_failed_and_a_repeat_runs_again(
+    client, github_client, monkeypatch
+):
+    # The run catches its own error and says "failed"; nothing is published.
+    monkeypatch.setattr(webhooks, "process_pull_request_event", lambda *args, **kwargs: "failed")
+    post_delivery(client, "pull_request", make_pull_request_payload())
+    monkeypatch.undo()
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.json() == {"status": "accepted", "delivery_id": DELIVERY_ID}
+    assert len(github_client.published) == 1
+
+
+def test_client_that_cannot_be_built_marks_the_delivery_failed(client):
+    delivery_log = RecordingDeliveryLog()
+    app.dependency_overrides[get_delivery_log] = lambda: delivery_log
+
+    def fail_to_build(provider, model):
+        raise ValueError("no API key for this provider")
+
+    app.dependency_overrides[get_llm_client_factory] = lambda: fail_to_build
+
+    post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert delivery_log.finished == [("local", DELIVERY_ID, "failed")]
+
+
+class UnwritableDeliveryLog(RecordingDeliveryLog):
+    """A delivery log that claims, but cannot mark the end of a run."""
+
+    def finish_delivery(self, tenant_id, *, delivery_id, status):
+        raise StorageWriteError("cannot mark the delivery")
+
+
+def test_delivery_that_cannot_be_marked_is_logged_and_the_run_is_kept(
+    client, github_client, caplog
+):
+    app.dependency_overrides[get_delivery_log] = lambda: UnwritableDeliveryLog()
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 202
+    assert len(github_client.published) == 1
+    assert f"webhook {DELIVERY_ID}: could not mark the delivery done" in caplog.text
 
 
 class UnreachableDeliveryLog(RecordingDeliveryLog):

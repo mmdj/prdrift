@@ -6,13 +6,16 @@ same totals from the table as from the old JSON Lines file after "prdrift import
 """
 
 import logging
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import Connection, Engine, create_engine, delete, func, insert, select, update
 
+from prdrift.adapters.storage.delivery_status import STALE_DELIVERY_AFTER
 from prdrift.adapters.storage.postgres import (
     CheckCacheRow,
     LlmCallRow,
@@ -175,6 +178,121 @@ def test_repeated_delivery_after_a_server_restart_is_a_duplicate(migrated_databa
             )
 
 
+def remember(delivery_log: PostgresDeliveryLog, delivery_id: str) -> bool:
+    return delivery_log.remember_delivery(
+        LOCAL_TENANT_ID, delivery_id=delivery_id, event="pull_request", action="opened"
+    )
+
+
+def read_delivery_row(connection: Connection, delivery_id: str):
+    return connection.execute(
+        select(WebhookDeliveryRow).where(WebhookDeliveryRow.delivery_id == delivery_id)
+    ).one()
+
+
+def make_delivery_stale(connection: Connection, delivery_id: str, age: timedelta) -> None:
+    connection.execute(
+        update(WebhookDeliveryRow)
+        .where(WebhookDeliveryRow.delivery_id == delivery_id)
+        .values(updated_at=datetime.now(UTC) - age)
+    )
+
+
+def test_first_delivery_is_claimed_as_received(connection):
+    delivery_log = PostgresDeliveryLog(connection)
+
+    assert remember(delivery_log, "delivery-1") is True
+
+    row = read_delivery_row(connection, "delivery-1")
+    assert row.status == "received"
+    assert row.updated_at == row.received_at
+
+
+def test_repeat_of_a_done_delivery_is_a_duplicate(connection):
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+
+    delivery_log.finish_delivery(LOCAL_TENANT_ID, delivery_id="delivery-1", status="done")
+
+    assert remember(delivery_log, "delivery-1") is False
+    assert read_delivery_row(connection, "delivery-1").status == "done"
+
+
+def test_repeat_of_a_fresh_received_delivery_is_a_duplicate(connection):
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+    make_delivery_stale(connection, "delivery-1", STALE_DELIVERY_AFTER - timedelta(minutes=1))
+
+    assert remember(delivery_log, "delivery-1") is False
+
+
+def test_repeat_of_a_stale_received_delivery_runs_again(connection):
+    # The server died during the run, so nothing marked the row done.
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+    make_delivery_stale(connection, "delivery-1", STALE_DELIVERY_AFTER + timedelta(minutes=1))
+    received_at = read_delivery_row(connection, "delivery-1").received_at
+
+    assert remember(delivery_log, "delivery-1") is True
+
+    row = read_delivery_row(connection, "delivery-1")
+    assert row.status == "received"
+    # The claim renews the time, so a third copy is a duplicate; the first arrival stays.
+    assert row.updated_at > datetime.now(UTC) - STALE_DELIVERY_AFTER
+    assert row.received_at == received_at
+    assert remember(delivery_log, "delivery-1") is False
+
+
+def test_repeat_of_a_failed_delivery_runs_again(connection):
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+
+    delivery_log.finish_delivery(LOCAL_TENANT_ID, delivery_id="delivery-1", status="failed")
+
+    assert read_delivery_row(connection, "delivery-1").status == "failed"
+    assert remember(delivery_log, "delivery-1") is True
+    assert read_delivery_row(connection, "delivery-1").status == "received"
+
+
+def test_stale_delivery_is_claimed_by_exactly_one_of_two_threads(migrated_database: Engine):
+    # Two redeliveries at the same moment, each on a connection of its own; the rows must be
+    # committed for that, so this test deletes its own row at the end.
+    delivery_id = str(uuid.uuid4())
+    delivery_log = PostgresDeliveryLog(migrated_database)
+    start_together = threading.Barrier(2)
+
+    def claim() -> bool:
+        start_together.wait()
+        return remember(delivery_log, delivery_id)
+
+    try:
+        remember(delivery_log, delivery_id)
+        with migrated_database.begin() as setup:
+            make_delivery_stale(setup, delivery_id, STALE_DELIVERY_AFTER + timedelta(minutes=1))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: claim(), range(2)))
+
+        assert sorted(results) == [False, True]
+    finally:
+        with migrated_database.begin() as cleanup:
+            cleanup.execute(
+                delete(WebhookDeliveryRow).where(WebhookDeliveryRow.delivery_id == delivery_id)
+            )
+
+
+def test_finish_with_the_database_down_raises_the_storage_error():
+    # Nothing listens on port 1, so the connection is refused at once.
+    engine = create_engine("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    try:
+        with pytest.raises(StorageWriteError, match="cannot mark the delivery delivery-1 done"):
+            PostgresDeliveryLog(engine).finish_delivery(
+                LOCAL_TENANT_ID, delivery_id="delivery-1", status="done"
+            )
+    finally:
+        engine.dispose()
+
+
 def test_deliveries_older_than_30_days_are_deleted_and_newer_ones_kept(connection):
     now = datetime.now(UTC)
     connection.execute(
@@ -186,6 +304,8 @@ def test_deliveries_older_than_30_days_are_deleted_and_newer_ones_kept(connectio
                 "event": "pull_request",
                 "action": "opened",
                 "received_at": now - timedelta(days=31),
+                "status": "done",
+                "updated_at": now - timedelta(days=31),
             },
             {
                 "delivery_id": "recent",
@@ -193,6 +313,8 @@ def test_deliveries_older_than_30_days_are_deleted_and_newer_ones_kept(connectio
                 "event": "pull_request",
                 "action": "opened",
                 "received_at": now - timedelta(days=29),
+                "status": "done",
+                "updated_at": now - timedelta(days=29),
             },
         ],
     )

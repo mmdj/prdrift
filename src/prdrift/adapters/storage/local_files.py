@@ -7,7 +7,7 @@ Layout:
                                                      one extraction result
     data/sources/<sha256 of the text>/<file name>    a PRD read from a repository
     data/check_cache/<cache_key>.json                one CheckResult (exact cache, AP-7)
-    data/webhook_deliveries.jsonl                    the delivery ids seen last (AP-7)
+    data/webhook_deliveries.jsonl                    the deliveries seen last and their state (AP-7)
     data/pull_request_comments/<host>_<id>_<n>.json  our comment of one PR (ADR-0020)
 
 LocalFileStore implements the SnapshotStore port (application/snapshot_store.py), FileCheckCache
@@ -26,10 +26,18 @@ approval of requirement lists (PRD F-04) need Postgres.
 
 import json
 import logging
+import threading
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import get_args
 
+from prdrift.adapters.storage.delivery_status import (
+    STALE_DELIVERY_AFTER,
+    DeliveryStatus,
+    FinishedDeliveryStatus,
+)
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.publisher import PullRequestComment
@@ -52,6 +60,10 @@ DELIVERIES_FILE_NAME = "webhook_deliveries.jsonl"
 # GitHub repeats a delivery within minutes or days, so old ids stop mattering. At about 60 bytes
 # per line the file stays near 600 KB, small enough to read and rewrite on every delivery.
 MAX_SEEN_DELIVERIES = 10_000
+DELIVERY_STATUSES: tuple[str, ...] = get_args(DeliveryStatus)
+# One lock for the delivery file of the process: the route claims a delivery on the server's
+# thread while the background run of another one marks its end from a worker thread.
+DELIVERIES_FILE_LOCK = threading.Lock()
 
 
 def get_snapshot_dir(content_hash: str, data_dir: Path) -> Path:
@@ -191,39 +203,116 @@ def write_text_once(path: Path, text: str) -> None:
         logger.info("%s: stored by a parallel run at the same moment", path.name)
 
 
-def read_seen_delivery_ids(deliveries_path: Path) -> list[str]:
-    """Return the recorded delivery ids, oldest first; skip a broken line with a warning."""
+@dataclass(frozen=True)
+class SeenDelivery:
+    """One line of the delivery file: the id, the state of its run and when that state changed."""
+
+    delivery_id: str
+    status: DeliveryStatus
+    # None only for a line written before the status existed: such a delivery is "done".
+    updated_at: datetime | None
+
+
+def read_seen_delivery(line: str) -> SeenDelivery:
+    """Read one line of the delivery file; raise ValueError, KeyError or TypeError if broken."""
+    record = json.loads(line)
+    # A line without a status was written before the status existed, when an id meant "seen":
+    # its run ended long ago, so it counts as done.
+    if "status" not in record:
+        return SeenDelivery(delivery_id=record["delivery_id"], status="done", updated_at=None)
+    status = record["status"]
+    if status not in DELIVERY_STATUSES:
+        raise ValueError(f"unknown delivery status {status!r}")
+    return SeenDelivery(
+        delivery_id=record["delivery_id"],
+        status=status,
+        updated_at=datetime.fromisoformat(record["updated_at"]),
+    )
+
+
+def read_seen_deliveries(deliveries_path: Path) -> dict[str, SeenDelivery]:
+    """Return the recorded deliveries by id, oldest first; skip a broken line with a warning."""
     if not deliveries_path.is_file():
-        return []
-    delivery_ids = []
+        return {}
+    deliveries = {}
     lines = deliveries_path.read_text(encoding="utf-8").splitlines()
     for line_number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
-            delivery_ids.append(json.loads(line)["delivery_id"])
-        # ValueError: not JSON. KeyError: no such field. TypeError: JSON, but not an object.
+            delivery = read_seen_delivery(line)
+        # ValueError: not JSON, or a bad status or time. KeyError: no such field. TypeError: JSON,
+        # but not an object.
         except ValueError, KeyError, TypeError:
             # Skipping is safe: at worst one old delivery runs again, and the exact cache then
             # stops it from being paid twice.
             logger.warning("%s: line %d is broken, skipped", deliveries_path, line_number)
-    return delivery_ids
+            continue
+        deliveries[delivery.delivery_id] = delivery
+    return deliveries
+
+
+def write_seen_deliveries(deliveries: dict[str, SeenDelivery], data_dir: Path) -> None:
+    """Write the last MAX_SEEN_DELIVERIES deliveries to the delivery file, oldest first."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    kept_deliveries = list(deliveries.values())[-MAX_SEEN_DELIVERIES:]
+    kept_lines = []
+    for delivery in kept_deliveries:
+        record = {"delivery_id": delivery.delivery_id, "status": delivery.status}
+        if delivery.updated_at is not None:
+            record["updated_at"] = delivery.updated_at.isoformat()
+        kept_lines.append(json.dumps(record) + "\n")
+    write_text_atomically(data_dir / DELIVERIES_FILE_NAME, "".join(kept_lines))
+
+
+def is_delivery_claimable(delivery: SeenDelivery, now: datetime) -> bool:
+    """Say whether a repeat of this delivery may run: its run failed, or it died with a server."""
+    if delivery.status == "failed":
+        return True
+    elif delivery.status == "received":
+        # A "received" line always has its time: only old "done" lines have none.
+        return delivery.updated_at is not None and delivery.updated_at < now - STALE_DELIVERY_AFTER
+    else:
+        return False
+
+
+def save_delivery_status(
+    deliveries: dict[str, SeenDelivery], delivery_id: str, status: DeliveryStatus, data_dir: Path
+) -> None:
+    """Store the delivery with this status and the time now, as the newest line of the file."""
+    # pop() first: a changed delivery moves to the end, so the trim by MAX_SEEN_DELIVERIES never
+    # drops a delivery whose run is still going.
+    deliveries.pop(delivery_id, None)
+    deliveries[delivery_id] = SeenDelivery(
+        delivery_id=delivery_id, status=status, updated_at=datetime.now(UTC)
+    )
+    write_seen_deliveries(deliveries, data_dir)
 
 
 def remember_delivery(delivery_id: str, data_dir: Path) -> bool:
-    """Record a webhook delivery id; return False when it was recorded before (AP-7)."""
-    deliveries_path = data_dir / DELIVERIES_FILE_NAME
-    delivery_ids = read_seen_delivery_ids(deliveries_path)
-    if delivery_id in delivery_ids:
-        return False
-    delivery_ids.append(delivery_id)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    kept_lines = [
-        json.dumps({"delivery_id": kept_id}) + "\n"
-        for kept_id in delivery_ids[-MAX_SEEN_DELIVERIES:]
-    ]
-    write_text_atomically(deliveries_path, "".join(kept_lines))
-    return True
+    """Claim a webhook delivery for a run; return False when it is a duplicate (AP-7).
+
+    The same rules as the table: a new id, a "failed" delivery and a stale "received" one are
+    claimed; a "done" one and a fresh "received" one are duplicates.
+    """
+    # The lock makes the read and the write one step: the background run of another delivery
+    # writes this file from a worker thread at the same time.
+    with DELIVERIES_FILE_LOCK:
+        deliveries = read_seen_deliveries(data_dir / DELIVERIES_FILE_NAME)
+        seen_delivery = deliveries.get(delivery_id)
+        if seen_delivery is not None and not is_delivery_claimable(
+            seen_delivery, datetime.now(UTC)
+        ):
+            return False
+        save_delivery_status(deliveries, delivery_id, "received", data_dir)
+        return True
+
+
+def finish_delivery(delivery_id: str, status: FinishedDeliveryStatus, data_dir: Path) -> None:
+    """Mark the run of a delivery done or failed in the delivery file."""
+    with DELIVERIES_FILE_LOCK:
+        deliveries = read_seen_deliveries(data_dir / DELIVERIES_FILE_NAME)
+        save_delivery_status(deliveries, delivery_id, status, data_dir)
 
 
 def get_check_cache_path(cache_key: str, data_dir: Path) -> Path:
@@ -370,7 +459,7 @@ class FileCheckCache:
 
 
 class FileDeliveryLog:
-    """The webhook delivery ids seen last, in data/webhook_deliveries.jsonl."""
+    """The webhook deliveries seen last and their state, in data/webhook_deliveries.jsonl."""
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -378,12 +467,22 @@ class FileDeliveryLog:
     def remember_delivery(
         self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
     ) -> bool:
-        """Record the delivery id; return False when it was recorded before (AP-7).
+        """Claim the delivery for a run; return False when it is a duplicate (AP-7).
 
-        The file keeps only the id: event and action are for the Postgres table.
+        The file keeps the id and the state of its run: event and action are for the table.
         """
         refuse_other_tenant(tenant_id)
         return remember_delivery(delivery_id, self.data_dir)
+
+    def finish_delivery(
+        self, tenant_id: str, *, delivery_id: str, status: FinishedDeliveryStatus
+    ) -> None:
+        """Mark the delivery's run done or failed; a failed write raises StorageWriteError."""
+        refuse_other_tenant(tenant_id)
+        try:
+            finish_delivery(delivery_id, status, self.data_dir)
+        except OSError as error:
+            raise StorageWriteError(f"cannot mark the delivery {delivery_id} {status}") from error
 
     def delete_old_deliveries(self) -> int:
         """Delete nothing and return 0: the file keeps the last MAX_SEEN_DELIVERIES ids instead."""

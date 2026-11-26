@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from prdrift.adapters.storage.delivery_status import FinishedDeliveryStatus
 from prdrift.adapters.storage.factory import DeliveryLog
 from prdrift.application.accounting import LOCAL_TENANT_ID, new_run_id
 from prdrift.application.ingest_webhook import (
@@ -103,18 +104,20 @@ def run_check_in_background(
     github_token: str,
     llm_provider: str,
     storage: WebhookStorage,
+    delivery_log: DeliveryLog,
     make_github_client: GitHubClientFactory,
     make_llm_client: LLMClientFactory,
 ) -> None:
-    """Build the clients and run the check; called after the 202 has been sent."""
+    """Build the clients, run the check and mark the delivery; called after the 202 was sent."""
     # A plain "def": Starlette runs it in a worker thread, so the slow GitHub and LLM calls do not
     # stop the server from answering other deliveries (NFR-1).
     run_id = new_run_id()
     logger.info("webhook %s: run %s started", delivery_id, run_id)
+    delivery_status: FinishedDeliveryStatus
     try:
         llm_client = make_llm_client(llm_provider, None)
         with make_github_client(github_token) as github_client:
-            process_pull_request_event(
+            outcome = process_pull_request_event(
                 event,
                 github_client,
                 github_client,
@@ -124,9 +127,30 @@ def run_check_in_background(
                 run_id=run_id,
                 delivery_id=delivery_id,
             )
+        if outcome == "failed":
+            delivery_status = "failed"
+        else:
+            delivery_status = "done"
     # process_pull_request_event() logs its own errors; this catches a client that cannot be built.
     except Exception:
         logger.exception("webhook %s: run %s could not start", delivery_id, run_id)
+        delivery_status = "failed"
+    # Only now is a repeat of this delivery a duplicate. If the server dies before this line, the
+    # row stays "received", and a redelivery after STALE_DELIVERY_AFTER runs the check again.
+    try:
+        delivery_log.finish_delivery(
+            LOCAL_TENANT_ID, delivery_id=delivery_id, status=delivery_status
+        )
+    except StorageWriteError:
+        # The run itself is over; the row stays "received" and becomes claimable once stale.
+        logger.warning(
+            "webhook %s: could not mark the delivery %s",
+            delivery_id,
+            delivery_status,
+            exc_info=True,
+        )
+    else:
+        logger.info("webhook %s: run %s marked %s", delivery_id, run_id, delivery_status)
 
 
 # "async def": the body is read with await.
@@ -242,11 +266,14 @@ async def receive_github_webhook(
     if not delivery_id or len(delivery_id) > MAX_DELIVERY_ID_CHARACTERS:
         return JSONResponse(status_code=400, content={"detail": "bad X-GitHub-Delivery header"})
 
+    # The claim: a new delivery, a failed one or one whose run died with its server (a "received"
+    # row older than STALE_DELIVERY_AFTER) may run; the background run marks it done or failed.
     # Called directly, without a worker thread and with no await around it: the server handles one
-    # such step at a time, so with file storage two copies of a delivery cannot both pass the
-    # check. The table needs no such care: its INSERT ... ON CONFLICT is atomic even across server
-    # processes. Either step takes milliseconds while the storage works, so the short wait does
-    # not matter (NFR-1); a stopped database holds the server up to its connect timeout (5 s).
+    # such step at a time, and the file version also holds a lock against the worker threads that
+    # mark their deliveries. The table's INSERT ... ON CONFLICT DO UPDATE ... WHERE is atomic even
+    # across server processes. Either step takes milliseconds while the storage works, so the
+    # short wait does not matter (NFR-1); a stopped database holds the server up to its connect
+    # timeout (5 s).
     # The tenant is the local one until deliveries name their tenant (M7, GitHub App).
     try:
         is_new_delivery = delivery_log.remember_delivery(
@@ -270,6 +297,7 @@ async def receive_github_webhook(
         github_token,
         settings.llm_provider,
         storage,
+        delivery_log,
         make_github_client,
         make_llm_client,
     )

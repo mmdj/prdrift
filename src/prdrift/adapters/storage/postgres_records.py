@@ -24,11 +24,12 @@ from itertools import batched
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import Connection, Engine, delete, func, select, update
+from sqlalchemy import Connection, Engine, and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from prdrift.adapters.storage.delivery_status import STALE_DELIVERY_AFTER, FinishedDeliveryStatus
 from prdrift.adapters.storage.postgres import (
     AnalysisRunRow,
     CheckCacheRow,
@@ -298,7 +299,7 @@ class PostgresCheckCache:
 
 
 class PostgresDeliveryLog:
-    """The GitHub delivery ids seen, in the table webhook_deliveries."""
+    """The GitHub deliveries seen and the state of their runs, in the table webhook_deliveries."""
 
     def __init__(self, bind: Engine | Connection) -> None:
         self.bind = bind
@@ -306,28 +307,60 @@ class PostgresDeliveryLog:
     def remember_delivery(
         self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
     ) -> bool:
-        """Record the delivery; return False when it was recorded before (AP-7).
+        """Claim the delivery for a run; return False when it is a duplicate (AP-7).
 
-        One atomic statement: INSERT ... ON CONFLICT (delivery_id) DO NOTHING RETURNING. Two
-        copies of a delivery at the same moment, even in two server processes, cannot both get a
-        row back, so only one starts a check. No lock and no read before the write.
+        A new id, a "failed" row and a "received" row older than STALE_DELIVERY_AFTER are
+        claimed: the row becomes "received" now. A "done" row and a fresh "received" one are
+        duplicates. One atomic statement, INSERT ... ON CONFLICT DO UPDATE ... WHERE ...
+        RETURNING: Postgres locks the existing row and checks the WHERE on its newest version, so
+        two copies at the same moment, even in two server processes, cannot both get a row back.
         """
-        statement = (
-            insert(WebhookDeliveryRow)
-            .values(
-                delivery_id=delivery_id,
-                tenant_id=tenant_id,
-                event=event,
-                action=action,
-                received_at=datetime.now(UTC),
-            )
-            .on_conflict_do_nothing(index_elements=["delivery_id"])
-            .returning(WebhookDeliveryRow.delivery_id)
+        now = datetime.now(UTC)
+        stale_before = now - STALE_DELIVERY_AFTER
+        new_row = insert(WebhookDeliveryRow).values(
+            delivery_id=delivery_id,
+            tenant_id=tenant_id,
+            event=event,
+            action=action,
+            received_at=now,
+            status="received",
+            updated_at=now,
         )
+        # WebhookDeliveryRow.status here is the stored row, not the one we tried to insert.
+        is_claimable = or_(
+            WebhookDeliveryRow.status == "failed",
+            and_(
+                WebhookDeliveryRow.status == "received",
+                WebhookDeliveryRow.updated_at < stale_before,
+            ),
+        )
+        statement = new_row.on_conflict_do_update(
+            index_elements=["delivery_id"],
+            set_={"status": "received", "updated_at": now, "event": event, "action": action},
+            where=is_claimable,
+        ).returning(WebhookDeliveryRow.delivery_id)
         with open_session(self.bind) as session, session.begin():
-            inserted_id = session.scalar(statement)
-        # No row back means the id was there already: a duplicate.
-        return inserted_id is not None
+            claimed_id = session.scalar(statement)
+        # No row back means the stored row was not claimable: a duplicate.
+        return claimed_id is not None
+
+    def finish_delivery(
+        self, tenant_id: str, *, delivery_id: str, status: FinishedDeliveryStatus
+    ) -> None:
+        """Mark the delivery's run done or failed; a database error raises StorageWriteError."""
+        statement = (
+            update(WebhookDeliveryRow)
+            .where(
+                WebhookDeliveryRow.tenant_id == tenant_id,
+                WebhookDeliveryRow.delivery_id == delivery_id,
+            )
+            .values(status=status, updated_at=datetime.now(UTC))
+        )
+        try:
+            with open_session(self.bind) as session, session.begin():
+                session.execute(statement)
+        except SQLAlchemyError as error:
+            raise StorageWriteError(f"cannot mark the delivery {delivery_id} {status}") from error
 
     def delete_old_deliveries(self) -> int:
         """Delete the deliveries older than DELIVERY_RETENTION and return how many went."""

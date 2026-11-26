@@ -116,8 +116,10 @@ The same people can comment `/drift approve` and `/drift reject` (see "Approve t
 The result is one visible PR comment. The same result updates it in place; a changed result folds
 the old comment as outdated and adds a new one at the bottom of the conversation, so the newest
 check is always the last one. A repeated delivery (GitHub's "Redeliver") answers `duplicate` and
-starts nothing; the answer is in the server log and in the HTTP response, which GitHub shows only
-when it calls the server itself, not through smee. A comment that is not a command is ignored before
+starts nothing once its run has finished or while it is still running; the answer is in the server
+log and in the HTTP response, which GitHub shows only when it calls the server itself, not through
+smee. A delivery whose run failed, or whose run was lost with a stopped server (no end after 15
+minutes), is accepted and runs again. A comment that is not a command is ignored before
 the delivery is stored, so resending it gives `ignored`, not `duplicate`. The same diff against the
 same PRD comes from the cache with no LLM call. A merged pull request is recorded (with the
 database storage) and starts no check.

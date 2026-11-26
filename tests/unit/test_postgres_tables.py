@@ -40,7 +40,8 @@ DROP_TABLE_PATTERN = re.compile(r"DROP TABLE (\w+)")
 # A later revision changes a table with these; they are applied in the order they come.
 ALTER_TABLE_PATTERN = re.compile(
     r"ALTER TABLE (\w+) "
-    r"(?:ADD (CONSTRAINT \w+ .*?)|DROP CONSTRAINT (\w+)|DROP COLUMN (\w+));\n"
+    r"(?:ADD (CONSTRAINT \w+ .*?)|DROP CONSTRAINT (\w+)|DROP COLUMN (\w+)"
+    r"|ADD COLUMN (.*?)|ALTER COLUMN (\w+) SET NOT NULL);\n"
 )
 
 
@@ -49,24 +50,39 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
 
     Lines are compared as a set, because the order of the constraints does not matter. The
     statements are read in order, so a constraint that a later revision drops and adds again ends
-    up as the later revision wrote it, and a dropped column is gone.
+    up as the later revision wrote it, and a dropped column is gone. A column added as nullable
+    and then set NOT NULL ends up with the same line as in a CREATE TABLE.
     """
     tables: dict[str, set[str]] = {}
     for table_name, body in CREATE_TABLE_PATTERN.findall(sql):
         lines = {line.strip().rstrip(",").strip() for line in body.splitlines()}
         tables[table_name] = lines - {""}
-    for table_name, added_line, dropped_constraint, dropped_column in ALTER_TABLE_PATTERN.findall(
-        sql
-    ):
+    for match in ALTER_TABLE_PATTERN.finditer(sql):
+        (
+            table_name,
+            added_constraint,
+            dropped_constraint,
+            dropped_column,
+            added_column,
+            required_column,
+        ) = match.groups()
         table_lines = tables[table_name]
-        if added_line:
-            table_lines.add(added_line)
+        if added_constraint:
+            table_lines.add(added_constraint)
         elif dropped_constraint:
             table_lines -= {
                 line for line in table_lines if line.startswith(f"CONSTRAINT {dropped_constraint} ")
             }
-        else:
+        elif dropped_column:
             table_lines -= {line for line in table_lines if line.startswith(f"{dropped_column} ")}
+        elif added_column:
+            table_lines.add(added_column)
+        else:
+            column_line = next(
+                line for line in table_lines if line.startswith(f"{required_column} ")
+            )
+            table_lines.remove(column_line)
+            table_lines.add(f"{column_line} NOT NULL")
     return tables
 
 

@@ -49,6 +49,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from prdrift.adapters.storage.delivery_status import DeliveryStatus
 from prdrift.application.run_history import RunOutcome, RunTrigger
 from prdrift.application.snapshot_store import (
     DecisionSource,
@@ -100,6 +101,7 @@ CATEGORIES: tuple[str, ...] = get_args(Category)
 STATUSES: tuple[str, ...] = get_args(Status)
 RUN_TRIGGERS: tuple[str, ...] = get_args(RunTrigger)
 RUN_OUTCOMES: tuple[str, ...] = get_args(RunOutcome)
+DELIVERY_STATUSES: tuple[str, ...] = get_args(DeliveryStatus)
 # Display ids carry three or more digits: the counter never reuses a number, so a long-lived
 # document goes past REQ-999 (ADR-0014). [0-9], not \d: \d may match more than ASCII digits.
 REQ_ID_SQL_PATTERN = "^REQ-[0-9]{3,}$"
@@ -465,12 +467,15 @@ class LlmCallRow(Base):
 
 
 class WebhookDeliveryRow(Base):
-    """One GitHub delivery id seen, for the dedupe (§2.11, INSERT, then deleted by age)."""
+    """One GitHub delivery seen and the state of its run, for the dedupe (§2.11, deleted by age)."""
 
     __tablename__ = "webhook_deliveries"
     __table_args__ = (
         ForeignKeyConstraint(
             ["tenant_id", "repository_id"], ["repositories.tenant_id", "repositories.id"]
+        ),
+        CheckConstraint(
+            make_allowed_values_check("status", DELIVERY_STATUSES), name="status_known"
         ),
         # Query: delete the deliveries older than 30 days.
         Index("ix_webhook_deliveries_received_at", "received_at"),
@@ -485,6 +490,10 @@ class WebhookDeliveryRow(Base):
     event: Mapped[str]
     action: Mapped[str | None]
     received_at: Mapped[datetime]
+    # "received" while the run works, then "done" or "failed" (delivery_status.py).
+    status: Mapped[str]
+    # When the status last changed: a "received" row older than the stale limit lost its run.
+    updated_at: Mapped[datetime]
 
 
 class CheckCacheRow(Base):

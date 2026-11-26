@@ -515,6 +515,8 @@ def make_child_row(child_kind: str, parents: dict[str, object]) -> tuple[type, d
         "event": "pull_request",
         "action": "opened",
         "received_at": now,
+        "status": "received",
+        "updated_at": now,
     }
 
 

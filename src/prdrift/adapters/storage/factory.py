@@ -15,6 +15,7 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.pool import NullPool
 
 from prdrift import config
+from prdrift.adapters.storage.delivery_status import FinishedDeliveryStatus
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FileDeliveryLog,
@@ -45,7 +46,7 @@ DATABASE_CONNECT_TIMEOUT_SECONDS = 5
 
 
 class DeliveryLog(Protocol):
-    """The webhook delivery ids seen (AP-7), as files or as a table.
+    """The webhook deliveries seen and the state of their runs (AP-7), as files or as a table.
 
     Not a port of application/: only the webhook entry point uses it, so it lives here.
     """
@@ -54,7 +55,14 @@ class DeliveryLog(Protocol):
     def remember_delivery(
         self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
     ) -> bool:
-        """Record the delivery; return False when it was recorded before."""
+        """Claim the delivery for a run; return False when it is a duplicate."""
+        ...
+
+    @abstractmethod
+    def finish_delivery(
+        self, tenant_id: str, *, delivery_id: str, status: FinishedDeliveryStatus
+    ) -> None:
+        """Mark the delivery's run done or failed; a failed write raises StorageWriteError."""
         ...
 
     @abstractmethod
