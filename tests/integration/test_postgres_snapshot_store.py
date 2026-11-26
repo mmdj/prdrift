@@ -5,7 +5,9 @@ SAVEPOINTs inside the test's transaction, which is rolled back after the test.
 """
 
 import json
+import logging
 import threading
+import time
 
 import pytest
 from sqlalchemy import Connection, delete, func, insert, select
@@ -21,6 +23,10 @@ from prdrift.adapters.storage.postgres import (
     SnapshotRow,
     SourceDocumentRow,
     TenantRow,
+)
+from prdrift.adapters.storage.pull_request_locks import (
+    InProcessPullRequestLock,
+    PostgresPullRequestLock,
 )
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
@@ -219,6 +225,7 @@ def test_repeated_ingest_of_the_same_file_makes_no_llm_call(connection, tmp_path
             snapshot_readers=SNAPSHOT_READERS,
             tenant_id=LOCAL_TENANT_ID,
             run_entries=[],
+            ingest_lock=InProcessPullRequestLock(),
         )
 
     first = ingest()
@@ -603,6 +610,7 @@ def test_copy_under_a_new_name_gets_its_own_rows_and_carries_its_ids(connection,
             snapshot_readers=SNAPSHOT_READERS,
             tenant_id=LOCAL_TENANT_ID,
             run_entries=[],
+            ingest_lock=InProcessPullRequestLock(),
         )
 
     first_client = FakeLLMClient(EXTRACTION_ANSWER, model="gemma4:cloud")
@@ -669,6 +677,7 @@ def test_reused_set_gets_its_anchors_computed_again(connection, tmp_path):
             snapshot_readers=SNAPSHOT_READERS,
             tenant_id=LOCAL_TENANT_ID,
             run_entries=[],
+            ingest_lock=InProcessPullRequestLock(),
         )
 
     ingest()
@@ -851,3 +860,115 @@ def test_a_reason_is_stored_with_a_decision(connection):
 
     review_state = store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name="pricing"))
     assert review_state.decisions[0].reason == "a goal"
+
+
+class SlowFakeLLMClient(FakeLLMClient):
+    """A FakeLLMClient that takes a while to answer, so two parallel ingests overlap in the call."""
+
+    def __init__(self, delay_seconds: float) -> None:
+        super().__init__(EXTRACTION_ANSWER, model="gemma4:cloud")
+        self.delay_seconds = delay_seconds
+        self.count_guard = threading.Lock()
+
+    def ask_for_json(self, prompt, json_schema):
+        with self.count_guard:
+            answer = super().ask_for_json(prompt, json_schema)
+        time.sleep(self.delay_seconds)
+        return answer
+
+
+def test_two_parallel_ingests_under_the_advisory_lock_pay_once(migrated_database, tmp_path):
+    # Real parallel runs need committed rows and two connections, so this test uses the engine
+    # and deletes its rows at the end, like the other race tests.
+    prd_path = tmp_path / "locked.md"
+    prd_path.write_text(PRD_TEXT.replace("Discounts", "Locked"), encoding="utf-8")
+    slow_client = SlowFakeLLMClient(delay_seconds=0.3)
+    store = PostgresSnapshotStore(migrated_database)
+    ingest_lock = PostgresPullRequestLock(migrated_database)
+    results = []
+
+    def run_ingest():
+        results.append(
+            ingest_document(
+                prd_path,
+                slow_client,
+                ledger=JsonLinesLedger(tmp_path / "data" / LEDGER_FILE_NAME),
+                document=DocumentKey(name="locked.md"),
+                snapshot_store=store,
+                snapshot_readers=SNAPSHOT_READERS,
+                tenant_id=LOCAL_TENANT_ID,
+                run_entries=[],
+                ingest_lock=ingest_lock,
+            )
+        )
+
+    threads = [threading.Thread(target=run_ingest) for _ in range(2)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        with migrated_database.connect() as connection:
+            document_id = connection.scalar(
+                select(SourceDocumentRow.id).where(SourceDocumentRow.name == "locked.md")
+            )
+            snapshot_count = connection.scalar(
+                select(func.count())
+                .select_from(SnapshotRow)
+                .where(SnapshotRow.source_document_id == document_id)
+            )
+            set_count = connection.scalar(
+                select(func.count())
+                .select_from(RequirementSetRow)
+                .where(RequirementSetRow.source_document_id == document_id)
+            )
+    finally:
+        delete_document_rows(migrated_database, "locked.md")
+
+    assert slow_client.call_count == 1
+    assert len(results) == 2
+    assert snapshot_count == 1
+    assert set_count == 1
+    assert results[0].requirements == results[1].requirements
+
+
+def test_a_unique_conflict_on_save_returns_the_stored_set(connection, monkeypatch, caplog):
+    # A writer that holds no lock saved the same set first: this save misses it on its lookup,
+    # meets uq_requirement_sets_extraction_key, and reads the stored rows instead of failing.
+    store = PostgresSnapshotStore(connection)
+    snapshot = make_snapshot()
+    first = store.save_ingest_result(
+        LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
+    )
+    original_find = PostgresSnapshotStore.find_requirement_set_id
+    lookup_count = 0
+
+    def miss_the_first_lookup(self, session, tenant_id, snapshot_row, key):
+        nonlocal lookup_count
+        lookup_count += 1
+        if lookup_count == 1:
+            return None
+        return original_find(self, session, tenant_id, snapshot_row, key)
+
+    monkeypatch.setattr(PostgresSnapshotStore, "find_requirement_set_id", miss_the_first_lookup)
+    with caplog.at_level(logging.WARNING):
+        second = store.save_ingest_result(
+            LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
+        )
+
+    assert second == first
+    assert count_rows(connection, RequirementSetRow) == 1
+    assert "uq_requirement_sets_extraction_key" in caplog.text
+
+
+def test_a_conflict_that_comes_again_is_raised(connection, monkeypatch):
+    # The second try must not loop: a conflict that is not "the rows are already there" fails.
+    store = PostgresSnapshotStore(connection)
+    snapshot = make_snapshot()
+    store.save_ingest_result(LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot))
+    monkeypatch.setattr(PostgresSnapshotStore, "find_requirement_set_id", lambda *arguments: None)
+
+    with pytest.raises(IntegrityError):
+        store.save_ingest_result(
+            LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
+        )

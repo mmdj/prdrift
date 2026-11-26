@@ -87,7 +87,7 @@ def get_database_engine(database_url: str) -> Engine:
 # really closes it at the end, so a lock can never go back into a pool with the connection.
 @lru_cache
 def get_lock_engine(database_url: str) -> Engine:
-    """Return the engine for the per-PR locks: one new connection per run, closed after it."""
+    """Return the engine for the PR and document locks: one new connection per hold, closed after."""
     return create_engine(
         database_url,
         poolclass=NullPool,
@@ -158,7 +158,7 @@ def make_run_history(storage: str) -> RunHistory | None:
 
 
 def make_pull_request_lock(storage: str) -> PullRequestLock:
-    """Return the per-PR lock: a threading.Lock per PR in this process, or a Postgres advisory lock.
+    """Return the PR and document lock: a threading.Lock per key here, or a Postgres advisory lock.
 
     Build it once per process (the API caches it): a new in-process lock per delivery would let
     every run in.

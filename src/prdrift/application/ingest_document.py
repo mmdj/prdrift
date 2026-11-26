@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from prdrift.application.accounting import Ledger, LedgerEntry, new_run_id
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient
+from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLock
 from prdrift.application.snapshot_store import (
     DocumentKey,
     ExtractionKey,
@@ -59,6 +60,7 @@ def ingest_document(
     snapshot_readers: Mapping[str, SnapshotReader],
     tenant_id: str,
     run_entries: list[LedgerEntry],
+    ingest_lock: PullRequestLock,
 ) -> IngestResult:
     """Read the file as the next version of the document and extract its requirements.
 
@@ -70,13 +72,47 @@ def ingest_document(
     to snapshot_store.
     run_id and run_entries group a new extraction with the rest of a run, so the run's cost
     includes it; reused requirements add nothing to run_entries.
+    ingest_lock is the lock of PR runs, here keyed by the document: one ingest of a document at a
+    time, so two runs never both pay for one extraction.
     """
-    # Fail fast, before any work, on a format we cannot read.
+    # Fail fast, before any work and before the wait, on a format we cannot read.
     read_snapshot = snapshot_readers.get(path.suffix.lower())
     if read_snapshot is None:
         allowed_suffixes = ", ".join(snapshot_readers)
         raise ValueError(f"Unsupported file type {path.suffix!r}; allowed: {allowed_suffixes}")
 
+    # The whole ingest, from the stored-result lookups to the save, happens under the lock. A
+    # second ingest of the same version waits here; then its lookups find what the first one
+    # stored, and it makes 0 LLM calls and gets the same requirement ids.
+    with ingest_lock.hold(DocumentLockKey(tenant_id=tenant_id, document=document)):
+        return build_ingest_result(
+            path,
+            read_snapshot,
+            llm_client,
+            prompt_version,
+            run_id,
+            ledger=ledger,
+            document=document,
+            snapshot_store=snapshot_store,
+            tenant_id=tenant_id,
+            run_entries=run_entries,
+        )
+
+
+def build_ingest_result(
+    path: Path,
+    read_snapshot: SnapshotReader,
+    llm_client: LLMClient,
+    prompt_version: str,
+    run_id: str | None,
+    *,
+    ledger: Ledger,
+    document: DocumentKey,
+    snapshot_store: SnapshotStore,
+    tenant_id: str,
+    run_entries: list[LedgerEntry],
+) -> IngestResult:
+    """Make or reuse the snapshot and the requirements, store them; the caller holds the lock."""
     # Step 1: the snapshot. Same file bytes → same snapshot, no need to convert again.
     source_hash = compute_sha256(path.read_bytes())
     snapshot = snapshot_store.find_snapshot_by_source_hash(tenant_id, source_hash)

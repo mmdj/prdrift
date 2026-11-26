@@ -47,6 +47,7 @@ from sqlalchemy import (
 # Renamed on import: "text" is also a column of the requirements table.
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from prdrift.adapters.storage.delivery_status import DeliveryStatus
@@ -795,6 +796,17 @@ def save_repository_row(session: Session, tenant_id: str, repository: Repository
     return repository_id
 
 
+def find_constraint_name(error: IntegrityError) -> str:
+    """Return the name of the constraint that refused the row, or "unknown constraint"."""
+    # psycopg puts the server's error details on the original exception; another driver may not.
+    diagnostic = getattr(error.orig, "diag", None)
+    constraint_name = getattr(diagnostic, "constraint_name", None)
+    if constraint_name is None:
+        return "unknown constraint"
+    else:
+        return constraint_name
+
+
 class PostgresSnapshotStore:
     """Snapshots and requirement sets in PostgreSQL (the SnapshotStore port).
 
@@ -994,7 +1006,31 @@ class PostgresSnapshotStore:
 
         One transaction: when any insert fails, none of the rows stays. Returns the requirements
         with the ids of the document's previous version carried over (ADR-0014).
+
+        The ingest of one document runs under a lock (DocumentLockKey), so a second save of the
+        same rows should never come. If one still does (a writer that holds no lock, a bug), the
+        unique constraint refuses it, and the save is tried once more: that transaction finds
+        the stored rows and returns them, so the run goes on instead of failing.
         """
+        try:
+            return self.save_ingest_rows(tenant_id, document, snapshot, requirement_set)
+        except IntegrityError as error:
+            # The constraint name says which rows were already there, for the log.
+            logger.warning(
+                "%s: rows stored by a parallel save (%s); reading the stored ones",
+                document.name,
+                find_constraint_name(error),
+            )
+            return self.save_ingest_rows(tenant_id, document, snapshot, requirement_set)
+
+    def save_ingest_rows(
+        self,
+        tenant_id: str,
+        document: DocumentKey,
+        snapshot: Snapshot,
+        requirement_set: RequirementSet,
+    ) -> list[Requirement]:
+        """Store the snapshot and the set in one transaction, or return the rows already stored."""
         with self.open_session() as session, session.begin():
             # Locked first, for the whole transaction: every save of one document waits for the
             # one before it, so two parallel ingests can never take the same version number or

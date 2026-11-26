@@ -282,6 +282,7 @@ def record_document_names(monkeypatch):
     # No store is used: the fake stops before it, and a Postgres store would need a database.
     monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: None)
     monkeypatch.setattr(cli, "make_ledger", lambda storage, data_dir: None)
+    monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: None)
     return document_names
 
 

@@ -30,7 +30,12 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
-from prdrift.adapters.storage.factory import connect_to_database, make_ledger, make_snapshot_store
+from prdrift.adapters.storage.factory import (
+    connect_to_database,
+    make_ledger,
+    make_pull_request_lock,
+    make_snapshot_store,
+)
 from prdrift.adapters.storage.postgres_records import PostgresLedger
 from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
@@ -262,6 +267,10 @@ def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> Ing
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
         run_entries=[],
+        # With PRDRIFT_STORAGE=postgres an advisory lock: a server run that ingests the same
+        # document waits for this command, or this command for it. The file storage gets a lock
+        # of this process only.
+        ingest_lock=make_pull_request_lock(config.STORAGE),
     )
 
 

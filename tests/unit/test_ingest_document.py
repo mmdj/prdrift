@@ -1,10 +1,14 @@
 import json
+import logging
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.local_files import LocalFileStore
+from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
@@ -13,7 +17,8 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.ingest_document import ingest_document
 from prdrift.application.llm_client import LLMProviderError
-from prdrift.application.snapshot_store import DocumentKey
+from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLockKey
+from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from prdrift.domain.requirements import make_quote_key
 from tests.fakes import FakeLLMClient
 
@@ -60,6 +65,7 @@ def ingest(path: Path, fake_client: FakeLLMClient, data_dir: Path, prompt_versio
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
         run_entries=[],
+        ingest_lock=InProcessPullRequestLock(),
     )
 
 
@@ -267,6 +273,7 @@ def test_new_extraction_keeps_the_run_id_it_was_paid_under(tmp_path):
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
         run_entries=[],
+        ingest_lock=InProcessPullRequestLock(),
     )
 
     [entry] = read_ledger(data_dir / LEDGER_FILE_NAME)
@@ -296,8 +303,142 @@ def test_result_carries_the_ids_the_store_gave(tmp_path):
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
         run_entries=[],
+        ingest_lock=InProcessPullRequestLock(),
     )
 
     assert [requirement.req_id for requirement in result.requirements] == ["REQ-041", "REQ-042"]
     # The second answer's quote is not in the PRD.
     assert result.ungrounded_ids == ["REQ-042"]
+
+
+class SlowFakeLLMClient(FakeLLMClient):
+    """A FakeLLMClient that takes a while to answer, so two parallel ingests overlap in the call."""
+
+    def __init__(self, delay_seconds: float) -> None:
+        super().__init__(EXTRACTION_ANSWER, provider="ollama", model="gemma4:cloud")
+        self.delay_seconds = delay_seconds
+        self.count_guard = threading.Lock()
+
+    def ask_for_json(self, prompt, json_schema):
+        with self.count_guard:
+            answer = super().ask_for_json(prompt, json_schema)
+        time.sleep(self.delay_seconds)
+        return answer
+
+
+def ingest_with_lock(path, llm_client, data_dir, ingest_lock, document=DOCUMENT):
+    return ingest_document(
+        path,
+        llm_client,
+        prompt_version="v1",
+        ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
+        document=document,
+        snapshot_store=LocalFileStore(data_dir),
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+        ingest_lock=ingest_lock,
+    )
+
+
+def test_two_parallel_ingests_of_one_new_version_pay_once_and_get_the_same_ids(tmp_path):
+    path = write_prd(tmp_path)
+    data_dir = tmp_path / "data"
+    slow_client = SlowFakeLLMClient(delay_seconds=0.2)
+    ingest_lock = InProcessPullRequestLock()
+    results = []
+
+    def run_ingest():
+        results.append(ingest_with_lock(path, slow_client, data_dir, ingest_lock))
+
+    threads = [threading.Thread(target=run_ingest) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert slow_client.call_count == 1
+    assert len(results) == 2
+    # The second ingest waited, then found the stored list: 0 LLM calls, the same ids.
+    assert sorted(result.reused_requirements for result in results) == [False, True]
+    assert results[0].requirements == results[1].requirements
+
+
+def test_ingests_of_different_documents_do_not_wait_for_each_other(tmp_path):
+    path = write_prd(tmp_path)
+    ingest_lock = InProcessPullRequestLock(wait_seconds=0.1)
+    other_document_key = DocumentLockKey(tenant_id=LOCAL_TENANT_ID, document=DOCUMENT)
+
+    # Another run holds prd.md; the ingest of "pricing" goes on at once.
+    with ingest_lock.hold(other_document_key):
+        result = ingest_with_lock(
+            path, make_fake_client(), tmp_path / "data", ingest_lock, DocumentKey(name="pricing")
+        )
+
+    assert not result.reused_requirements
+
+
+def test_a_wait_over_the_limit_names_the_document_and_makes_no_llm_call(tmp_path, caplog):
+    path = write_prd(tmp_path)
+    fake_client = make_fake_client()
+    ingest_lock = InProcessPullRequestLock(wait_seconds=0.05)
+    first_run_holds_the_lock = threading.Event()
+    first_run_may_finish = threading.Event()
+
+    def first_run():
+        with ingest_lock.hold(DocumentLockKey(tenant_id=LOCAL_TENANT_ID, document=DOCUMENT)):
+            first_run_holds_the_lock.set()
+            first_run_may_finish.wait(timeout=5)
+
+    thread = threading.Thread(target=first_run)
+    thread.start()
+    first_run_holds_the_lock.wait()
+    try:
+        with caplog.at_level(logging.INFO), pytest.raises(TimeoutError, match="document prd.md"):
+            ingest_with_lock(path, fake_client, tmp_path / "data", ingest_lock)
+    finally:
+        first_run_may_finish.set()
+        thread.join(timeout=5)
+
+    assert "document prd.md: waiting for an earlier run to finish" in caplog.text
+    assert fake_client.call_count == 0
+
+
+def test_an_unsupported_file_fails_before_it_waits_for_the_lock(tmp_path):
+    path = tmp_path / "prd.pdf"
+    path.write_bytes(b"%PDF")
+    ingest_lock = InProcessPullRequestLock(wait_seconds=5)
+
+    # The lock is held by this very thread: a wait would take the full 5 seconds.
+    started_at = time.monotonic()
+    with (
+        ingest_lock.hold(DocumentLockKey(tenant_id=LOCAL_TENANT_ID, document=DOCUMENT)),
+        pytest.raises(ValueError, match="Unsupported file type"),
+    ):
+        ingest_with_lock(path, make_fake_client(), tmp_path / "data", ingest_lock)
+
+    assert time.monotonic() - started_at < 1
+
+
+def test_document_lock_text_is_unique_per_tenant_repository_and_name():
+    shop = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/shop")
+    renamed_shop = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/store")
+    keys = [
+        DocumentLockKey(tenant_id="local", document=DocumentKey(name="prd.md")),
+        DocumentLockKey(tenant_id="other-company", document=DocumentKey(name="prd.md")),
+        DocumentLockKey(tenant_id="local", document=DocumentKey(name="prd.md", repository=shop)),
+        DocumentLockKey(tenant_id="local", document=DocumentKey(name="docs/prd.md")),
+    ]
+    renamed_key = DocumentLockKey(
+        tenant_id="local", document=DocumentKey(name="prd.md", repository=renamed_shop)
+    )
+    pull_request_key = PullRequestLockKey(
+        tenant_id="local", repository_id=1296269, pull_request_number=7
+    )
+
+    lock_texts = [key.make_lock_text() for key in keys]
+    assert len(set(lock_texts)) == len(keys)
+    assert pull_request_key.make_lock_text() not in lock_texts
+    # A renamed repository keeps the lock of its documents: the host id names it.
+    assert renamed_key.make_lock_text() == keys[2].make_lock_text()
+    assert keys[2].describe() == "document prd.md of repository octo-org/shop"
