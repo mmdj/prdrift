@@ -11,7 +11,8 @@ from typing import Literal
 DeliveryStatus = Literal["received", "done", "failed"]
 FinishedDeliveryStatus = Literal["done", "failed"]
 
-# A check takes a few minutes at most, so a run still "received" after 15 minutes has died with
-# its server. If a slow run is still alive, the second run waits for its PR lock (ADR-0019) and
-# then finds the result in the exact cache, so it costs no second LLM call.
+# A check works a few minutes at most, so a run still "received" after 15 minutes has most likely
+# died with its server. It may also be alive and waiting: a run can wait up to MAX_LOCK_WAIT_SECONDS
+# for an earlier run of its PR (ADR-0019). Then the repeat waits for the same lock and finds the
+# result in the exact cache, so it costs no second LLM call.
 STALE_DELIVERY_AFTER = timedelta(minutes=15)

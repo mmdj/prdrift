@@ -8,7 +8,8 @@ on a connection of its own, so it works across server processes that share one d
 factory gives it an engine without a pool (storage/factory.py get_lock_engine()).
 
 Both first try the lock without waiting, so a run that has to wait says so in the log: otherwise a
-check that waited minutes for an earlier run looks like a slow model.
+check that waited minutes for an earlier run looks like a slow model. A wait over the limit raises
+TimeoutError in both, so a caller handles one error whatever the storage.
 """
 
 import hashlib
@@ -17,8 +18,9 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from psycopg.errors import LockNotAvailable
 from sqlalchemy import Connection, Engine, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from prdrift.application.pull_request_lock import (
     MAX_LOCK_WAIT_SECONDS,
@@ -51,9 +53,7 @@ class InProcessPullRequestLock(PullRequestLock):
             log_waiting_run(key)
             is_taken = key_lock.acquire(timeout=self.wait_seconds)
         if not is_taken:
-            raise TimeoutError(
-                f"waited {self.wait_seconds:.0f} s for an earlier run of {key.describe()}"
-            )
+            raise make_lock_wait_error(key, self.wait_seconds)
         try:
             yield
         finally:
@@ -63,6 +63,11 @@ class InProcessPullRequestLock(PullRequestLock):
 def log_waiting_run(key: LockKey) -> None:
     """Say in the log that this run waits for an earlier run of the same PR or document."""
     logger.info("%s: waiting for an earlier run to finish", key.describe())
+
+
+def make_lock_wait_error(key: LockKey, wait_seconds: float) -> TimeoutError:
+    """Return the error of a wait over the limit, with the same text in both lock versions."""
+    return TimeoutError(f"waited {wait_seconds:.0f} s for an earlier run of {key.describe()}")
 
 
 def make_advisory_lock_id(key: LockKey) -> int:
@@ -95,8 +100,8 @@ class PostgresPullRequestLock(PullRequestLock):
         with self.engine.connect() as connection:
             # One short transaction only to wait: SET LOCAL ends with it, so the wait limit does
             # not stay on the connection if an engine with a pool lends it out again. The lock
-            # itself outlives the commit. A wait over the limit raises "lock timeout" and the
-            # block does not run.
+            # itself outlives the commit. A wait over the limit raises TimeoutError and the block
+            # does not run.
             with connection.begin():
                 is_taken = connection.execute(
                     text("SELECT pg_try_advisory_lock(:lock_id)"), {"lock_id": lock_id}
@@ -107,9 +112,18 @@ class PostgresPullRequestLock(PullRequestLock):
                         text("SELECT set_config('lock_timeout', :wait_limit, true)"),
                         {"wait_limit": f"{int(self.wait_seconds * 1000)}ms"},
                     )
-                    connection.execute(
-                        text("SELECT pg_advisory_lock(:lock_id)"), {"lock_id": lock_id}
-                    )
+                    try:
+                        connection.execute(
+                            text("SELECT pg_advisory_lock(:lock_id)"), {"lock_id": lock_id}
+                        )
+                    except OperationalError as error:
+                        # "lock timeout" arrives as OperationalError, the same class as a stopped
+                        # database; without this a caller would report a busy lock as "cannot
+                        # reach the database".
+                        if isinstance(error.orig, LockNotAvailable):
+                            raise make_lock_wait_error(key, self.wait_seconds) from error
+                        else:
+                            raise
             try:
                 yield
             finally:

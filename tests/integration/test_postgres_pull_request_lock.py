@@ -139,7 +139,7 @@ def test_a_wait_over_the_limit_fails_and_leaves_no_limit_on_the_connection(migra
     try:
         with PostgresPullRequestLock(holding_engine).hold(KEY):
             waiting_lock = PostgresPullRequestLock(waiting_engine, wait_seconds=0.2)
-            with pytest.raises(OperationalError, match="lock timeout"), waiting_lock.hold(KEY):
+            with pytest.raises(TimeoutError, match="pull request 7"), waiting_lock.hold(KEY):
                 is_block_run = True
 
         with waiting_engine.connect() as connection:
@@ -202,6 +202,28 @@ def test_a_dropped_holder_connection_ends_the_run_without_an_error(engine):
     assert is_lock_free(engine, KEY)
 
 
+def test_another_database_error_during_the_wait_is_not_called_a_busy_lock(engine):
+    # statement_timeout cancels the wait before the lock's own limit: a database error that is
+    # not "lock timeout" must reach the caller as it is, not as TimeoutError.
+    canceling_engine = create_engine(
+        TEST_DATABASE_URL,
+        connect_args={
+            "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+            "options": "-c statement_timeout=200",
+        },
+    )
+    waiting_lock = PostgresPullRequestLock(canceling_engine, wait_seconds=10)
+    try:
+        with (
+            PostgresPullRequestLock(engine).hold(KEY),
+            pytest.raises(OperationalError, match="statement timeout"),
+            waiting_lock.hold(KEY),
+        ):
+            pass
+    finally:
+        canceling_engine.dispose()
+
+
 def test_a_waiting_run_says_so_in_the_log(engine, caplog):
     holder_lock = PostgresPullRequestLock(engine)
     waiting_lock = PostgresPullRequestLock(engine, wait_seconds=0.2)
@@ -209,7 +231,7 @@ def test_a_waiting_run_says_so_in_the_log(engine, caplog):
     with (
         caplog.at_level(logging.INFO),
         holder_lock.hold(KEY),
-        pytest.raises(OperationalError),
+        pytest.raises(TimeoutError),
         waiting_lock.hold(KEY),
     ):
         pass

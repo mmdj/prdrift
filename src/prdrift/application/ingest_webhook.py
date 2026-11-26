@@ -344,9 +344,9 @@ def ingest_repository_document(
         tenant_id=tenant_id,
         # The ledger entries of this run, in memory, for the cost in the footer.
         run_entries=progress.llm_entries,
-        # The same lock object as the PR's, keyed by the document: two PRs that link one PRD, or a
-        # PR and "prdrift ingest", extract it once. The PR lock stays held meanwhile; a run holds
-        # at most one document at a time, so two runs never wait for each other in a circle.
+        # The same lock object as the PR's, keyed by the document: two PRs that link one prd: file
+        # extract it once. The PR lock stays held meanwhile; a run holds at most one document at a
+        # time, so two runs never wait for each other in a circle.
         ingest_lock=storage.pull_request_lock,
     )
     if not storage.snapshot_store.keeps_approvals:

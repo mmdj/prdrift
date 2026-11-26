@@ -6,10 +6,12 @@ on the first check, and an older head that finishes last overwrites the newer co
 lock the second run waits: it then finds the cache entry of the first (0 LLM calls) and updates the
 same comment, or it checks the newer head (PRD F-14).
 
-Two runs that ingest one document (two PRs that link one PRD, or a PR and "prdrift ingest") race
-in the same way: both pay for the extraction, and the second save meets the first one's rows. The
-same port holds the document, with a key of its own, around the whole ingest: the second ingest
-waits, then finds the stored snapshot and requirements and makes no LLM call.
+Two runs that ingest one document (two PRs that link one prd: file, or two CLI commands with one
+document name) race in the same way: both pay for the extraction, and the second save meets the
+first one's rows. The same port holds the document, with a key of its own, around the whole
+ingest: the second ingest waits, then finds the stored snapshot and requirements and makes no LLM
+call. A prd: file of a repository and a document the CLI registered by name are two documents
+(ADR-0017), so their ingests never wait for each other.
 
 The storage adapters implement the port: a threading.Lock per key for the file storage (one
 server process), and a session-level PostgreSQL advisory lock for the database (ADR-0019). A claim

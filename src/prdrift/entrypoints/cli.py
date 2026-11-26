@@ -82,10 +82,12 @@ logger = logging.getLogger(__name__)
 # is here as well. config.RepositoryConfigError (a broken .prdrift.yml) is a ValueError too.
 # OperationalError: PRDRIFT_STORAGE=postgres and the database is down or refuses the login.
 # ProgrammingError: the database has no PRDrift tables yet (the migrations were not run).
+# TimeoutError: another run held the document's lock longer than the wait limit.
 EXPECTED_ERRORS = (
     GitCommandError,
     OperationalError,
     ProgrammingError,
+    TimeoutError,
     LLMResponseError,
     LLMProviderError,
     ValidationError,
@@ -267,9 +269,10 @@ def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> Ing
         snapshot_readers=SNAPSHOT_READERS,
         tenant_id=LOCAL_TENANT_ID,
         run_entries=[],
-        # With PRDRIFT_STORAGE=postgres an advisory lock: a server run that ingests the same
-        # document waits for this command, or this command for it. The file storage gets a lock
-        # of this process only.
+        # With PRDRIFT_STORAGE=postgres an advisory lock: two commands that ingest one document
+        # name (an "ingest" and a "check" in two terminals) wait for each other. A server run
+        # never takes this key: a prd: file of a repository is another document. The file storage
+        # gets a lock of this process only.
         ingest_lock=make_pull_request_lock(config.STORAGE),
     )
 
@@ -602,6 +605,9 @@ def describe_error(error: Exception) -> str:
     if isinstance(error, config.RepositoryConfigError):
         # Already says the file and the line or field; one line per problem, kept as it is.
         return str(error)
+    if isinstance(error, TimeoutError):
+        # The lock's message already names the document and the wait.
+        return f"{error}; try again when that run has finished"
     if isinstance(error, OperationalError):
         # The driver's message can name the host and the user; the URL with its password is
         # never in it, but one line without details is enough to act on.

@@ -4,10 +4,21 @@ import pytest
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
+from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.application import accounting
-from prdrift.application.accounting import LEDGER_FILE_NAME, LedgerEntry, append_ledger_entry
+from prdrift.application.accounting import (
+    LEDGER_FILE_NAME,
+    LOCAL_TENANT_ID,
+    LedgerEntry,
+    append_ledger_entry,
+)
 from prdrift.application.llm_client import LLMResponseError, LLMTimeoutError
-from prdrift.application.snapshot_store import DocumentReviewState, StoredRequirementSet
+from prdrift.application.pull_request_lock import DocumentLockKey
+from prdrift.application.snapshot_store import (
+    DocumentKey,
+    DocumentReviewState,
+    StoredRequirementSet,
+)
 from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange, RequirementDecision, Snapshot
 from prdrift.entrypoints import cli
@@ -520,6 +531,26 @@ def test_unreachable_database_exits_1_with_one_line(tmp_path, monkeypatch, capsy
     assert exit_code == 1
     assert captured.err.startswith("error: cannot reach the database in PRDRIFT_DATABASE_URL")
     assert len(captured.err.splitlines()) == 1
+
+
+def test_a_document_lock_held_too_long_exits_1_with_one_line(tmp_path, monkeypatch, capsys):
+    prd_path = tmp_path / "prd.md"
+    prd_path.write_text(PRD_TEXT, encoding="utf-8")
+    fake_client = FakeLLMClient(EXTRACTION_ANSWER)
+    use_fake_client(monkeypatch, fake_client)
+    ingest_lock = InProcessPullRequestLock(wait_seconds=0.05)
+    monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: ingest_lock)
+    held_key = DocumentLockKey(tenant_id=LOCAL_TENANT_ID, document=DocumentKey(name="prd.md"))
+
+    # Another run holds the document: the command waits 0.05 s and gives up.
+    with ingest_lock.hold(held_key):
+        exit_code = cli.main(["ingest", str(prd_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.err.startswith("error: waited 0 s for an earlier run of document prd.md;")
+    assert len(captured.err.splitlines()) == 1
+    assert fake_client.call_count == 0
 
 
 def test_ledger_does_not_call_a_paid_ollama_cloud_model_free(data_dir, capsys):

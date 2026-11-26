@@ -95,9 +95,10 @@ flowchart TB
 **Deduplication with SQS (from week 21).** SQS delivers a message at least once, and the ingress
 cannot know whether the worker finished a job. So the duplicate decision moves to the worker: it is
 an idempotent consumer that claims the delivery id in `webhook_deliveries` (`received` → `done` /
-`failed`; a `failed` row or a stale `received` row may be claimed again with one atomic
-`UPDATE ... RETURNING`), the same rule the in-process run uses since M2. The ingress only verifies the signature and enqueues;
-a DynamoDB record there may drop obvious repeats early, but never decides that a delivery is done.
+`failed`; a new id is inserted, and a `failed` row or a stale `received` row is claimed again, by
+one atomic `INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING`), the same rule the
+in-process run uses since M2. The ingress only verifies the signature and enqueues; a DynamoDB
+record there may drop obvious repeats early, but never decides that a delivery is done.
 
 ---
 
