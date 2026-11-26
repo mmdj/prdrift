@@ -1,10 +1,10 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.12.1 · **Date:** 2026-11-24 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.15.1 (what and why) ·
+**Version:** 2.13.0 · **Date:** 2026-11-26 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.16.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
-This document describes the **target architecture at the end of the project (week 30, April 2027)**
+This document describes the **target architecture at the end of the project (week 30, May 2027)**
 and the path to it. Every piece of code written from week 3 on lands in its final place in this
 structure. Deviations need an ADR (see §12). "Source PRD" = the client's requirement document.
 
@@ -61,8 +61,8 @@ flowchart LR
 flowchart TB
     gh["GitHub"] -->|webhook| apigw["API Gateway"]
     drive["Google Drive<br/>change notifications"] --> apigw
-    apigw --> ingress["ingress (Lambda)<br/>verify, dedupe, enqueue"]
-    ingress --> ddb[("DynamoDB<br/>deliveries, TTL")]
+    apigw --> ingress["ingress (Lambda)<br/>verify, enqueue"]
+    ingress --> ddb[("DynamoDB<br/>repeat filter, TTL")]
     ingress --> sqs[["SQS jobs + DLQ"]]
     sched["scheduler (EventBridge)<br/>poll document revisions,<br/>reminders for blocked items"] --> sqs
     sqs --> worker["worker (ECS Fargate / App Runner)<br/>document, PR, decision, test flows<br/>+ LangGraph"]
@@ -84,13 +84,20 @@ flowchart TB
 | `cli` | Local analysis, document ingestion, evals, local test generation and report | Python (`argparse`) | week 3–4 |
 | `api` | REST for dashboard and MCP; webhook endpoint until week 21; PM answers from dashboard | FastAPI, Pydantic | week 5 |
 | `worker` | Runs the four flows (§6) | Python; in-process tasks → SQS consumer; LangGraph from week 14 | week 6 → 21 |
-| `ingress` | Verify signature, dedupe, enqueue, answer < 2 s | Lambda + API Gateway (SAM) | week 21 |
+| `ingress` | Verify signature, enqueue, answer < 2 s; a cheap repeat filter at most, never the duplicate decision | Lambda + API Gateway (SAM) | week 21 |
 | `scheduler` | Poll document revisions where push is unavailable; reminders for `NEEDS_DECISION` | APScheduler locally → EventBridge | week 14 → 21 |
 | `db` | System of record, vectors, cache, ledger, decisions | PostgreSQL 17 + pgvector | week 7 |
 | `object store` | Original files and snapshots per tenant | local folder → S3 | week 4 → 20 |
 | `mcp-server` | Expose `check_pr_drift` and `get_requirements_checklist` (ADR-0010) | MCP Python SDK | week 15 → 22 |
 | `demo` / interim dashboard | Demo, then statuses and reports before Next.js | Streamlit | week 12, 21 |
 | `web` | Dashboard: coverage, colour statuses, decision queue, approvals, reports | Next.js, React, TS, Auth.js | weeks 26–29 |
+
+**Deduplication with SQS (from week 21).** SQS delivers a message at least once, and the ingress
+cannot know whether the worker finished a job. So the duplicate decision moves to the worker: it is
+an idempotent consumer that claims the delivery id in `webhook_deliveries` (`received` → `done` /
+`failed`; a `failed` row or a stale `received` row may be claimed again with one atomic
+`UPDATE ... RETURNING`), the same rule the in-process run uses since M2. The ingress only verifies the signature and enqueues;
+a DynamoDB record there may drop obvious repeats early, but never decides that a delivery is done.
 
 ---
 
@@ -286,7 +293,11 @@ flowchart TD
    evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, scheduler reminds;
    `CHANGE_PRD` → `docx_writer` tracked change authored "PRDrift (AI)", or for Google Docs a
    visible Docs API edit after dashboard approval, highlighted and labelled as an approved AI edit
-   (ADR-0007; the APIs cannot create suggestions or anchored comments). The resulting document change re-enters flow A.
+   (ADR-0007; the APIs cannot create suggestions or anchored comments). The Docs API edit is sent
+   with `writeControl.requiredRevisionId` = the document revision the decision was made on, so a
+   document changed by someone in the meantime rejects the edit instead of merging it into text
+   the PM never saw. On such a conflict there is no automatic retry: a new `ClarificationRequest`
+   shows the PM the changed passage and asks again. The resulting document change re-enters flow A.
 4. Later checks read the decision log first — the same question is never asked twice.
 
 ### D. Tests (`application/tests_*.py`)
@@ -317,15 +328,15 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `pull_request_comments` | our one visible comment per PR: REST id, GraphQL node id, result fingerprint (ADR-0020) | mutable (upsert) |
 | `conflicts`, `clarification_requests` | open questions and their evidence | status mutable |
 | `decisions` | PM decisions | INSERT only |
-| `actions` | executed actions (subtask id, document revision, phase change) | INSERT only |
+| `actions` | action records: idempotency key, kind, target, state (`pending` → `done` / `unknown`), external id (subtask id, comment id, document revision) | state mutable, one row per key |
 | `test_cases` | manual test cases per requirement | INSERT only |
 | `checklist_ticks` | manual "done" claims per requirement (who, when, note); verified or flagged by later runs (ADR-0010) | INSERT only |
 | `figure_transcripts` | per `image_hash` (or text-block hash): method, Mermaid, facts, model, prompt version (ADR-0011) | INSERT only; reused while the hash is unchanged |
 | `llm_calls` | ledger | INSERT only |
 | `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search; code text only in memory for one run (PRD OQ-11, decided) | rebuilt per commit / snapshot |
-| `response_cache` | exact cache incl. tenant, snapshot hash, diff hash, versions | expiring |
+| `response_cache` | exact cache: tenant, snapshot hash, hash of the accepted requirement list, diff hash, prompt versions, provider, model (`make_check_cache_key`) | expiring |
 | `feedback_signals` | acceptance signals | INSERT only |
-| `webhook_deliveries` | dedupe (DynamoDB with TTL from week 21) | expiring |
+| `webhook_deliveries` | dedupe: delivery id, status (`received` → `done` / `failed`), time of the last change; a duplicate only once the run finished | status mutable, expiring |
 
 Migrations: Alembic from week 7; SQLAlchemy 2.0 (PRD OQ-5, decided). Tenant isolation until M7: `tenant_id`
 in every query + composite foreign keys `(tenant_id, id)` + the NFR-8 cross-tenant test; Postgres
@@ -376,8 +387,17 @@ output formats; prompt caching; cascade at week 18; $30/month provider cap. Opti
 security (ADR-0006).
 
 **Reliability** — retries with backoff and timeouts on every external call; SQS DLQ; idempotent
-jobs; a failed run publishes nothing; writes to external systems are recorded in `actions` before
-and after the call so a retry never duplicates a subtask or comment.
+jobs; a failed run publishes nothing. **Writes to external systems are idempotent actions.** Each
+action (subtask, tracker comment, document edit) gets a deterministic idempotency key, a hash of
+the decision id, the action kind and the target, and a row in `actions` with the state `pending`
+before the call. A successful call sets `done` with the external id; a timeout or crash leaves the
+outcome `unknown`. Before any retry of a `pending` or `unknown` action the target system is checked
+first: if it has a native idempotency key, the call carries it; otherwise every write carries a
+hidden correlation marker with the key (an HTML comment in a GitHub or tracker comment, a custom
+field or description line in a subtask), and the retry searches the target for that marker. Found
+→ the action is `done` with the found id; not found → the call is made again. So a crash after a
+successful call never creates a second subtask or comment. Writing "before and after the call"
+alone is not enough, because the crash can fall between the call and the second write.
 
 ---
 
