@@ -1,14 +1,17 @@
 import json
 
+import httpx
 import pytest
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
+from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.application import accounting
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
+    JsonLinesLedger,
     LedgerEntry,
     append_ledger_entry,
 )
@@ -859,3 +862,218 @@ def test_ledger_reads_the_storage_that_prdrift_storage_names(monkeypatch, capsys
     cli.main(["ledger"])
 
     assert capsys.readouterr().out == "ledger is empty\n"
+
+
+JIRA_CARD = {
+    "key": "DRIFT-41",
+    "fields": {
+        "summary": "Discounts",
+        "description": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "heading",
+                    "attrs": {"level": 2},
+                    "content": [{"type": "text", "text": "Done when"}],
+                },
+                {
+                    "type": "paragraph",
+                    "content": [
+                        {"type": "text", "text": "Orders of 100 or more get a 10% discount."}
+                    ],
+                },
+                {
+                    "type": "heading",
+                    "attrs": {"level": 2},
+                    "content": [{"type": "text", "text": "Implementation notes"}],
+                },
+                {"type": "paragraph", "content": [{"type": "text", "text": "Not a rule."}]},
+            ],
+        },
+    },
+}
+JIRA_TOKEN = "jira-token-secret"
+
+
+def use_fake_jira(monkeypatch, handler):
+    """Point the CLI at a fake Jira site; the real Jira is never called."""
+    monkeypatch.setattr(config, "JIRA_BASE_URL", "https://example.atlassian.net")
+    monkeypatch.setattr(config, "JIRA_EMAIL", "owner@example.com")
+    monkeypatch.setattr(config, "JIRA_API_TOKEN", JIRA_TOKEN)
+    real_client = cli.JiraClient
+
+    def make_fake_jira_client(base_url, email, api_token):
+        return real_client(base_url, email, api_token, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(cli, "JiraClient", make_fake_jira_client)
+
+
+def answer_jira_with(status_code, body):
+    def handler(request):
+        return httpx.Response(status_code, json=body)
+
+    return handler
+
+
+def record_ingested_snapshots(monkeypatch):
+    """Replace ingest_snapshot in cli and return what it was called with."""
+    calls = []
+
+    def fake_ingest_snapshot(snapshot, llm_client, **options):
+        calls.append((snapshot, options["document"].name))
+        raise ValueError("stop after the snapshot")
+
+    monkeypatch.setattr(cli, "ingest_snapshot", fake_ingest_snapshot)
+    monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: None)
+    monkeypatch.setattr(cli, "make_ledger", lambda storage, data_dir: None)
+    monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: None)
+    return calls
+
+
+def test_ingest_jira_registers_only_the_done_when_section(monkeypatch):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    use_fake_jira(monkeypatch, answer_jira_with(200, JIRA_CARD))
+    calls = record_ingested_snapshots(monkeypatch)
+
+    # A lower-case key is the same card.
+    cli.main(["ingest", "--jira", "drift-41"])
+
+    snapshot, document_name = calls[0]
+    assert document_name == "jira:DRIFT-41"
+    assert snapshot.source_kind == "jira"
+    assert snapshot.markdown == "## Done when\n\nOrders of 100 or more get a 10% discount.\n"
+
+
+def test_ingest_jira_prints_requirements_and_the_ai_extracted_note(monkeypatch, capsys):
+    # The file store stands in for Postgres: the flow is the same, and no database is needed.
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(
+        cli, "make_snapshot_store", lambda storage, data_dir: LocalFileStore(data_dir)
+    )
+    monkeypatch.setattr(
+        cli, "make_ledger", lambda storage, data_dir: JsonLinesLedger(data_dir / LEDGER_FILE_NAME)
+    )
+    monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: InProcessPullRequestLock())
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    use_fake_jira(monkeypatch, answer_jira_with(200, JIRA_CARD))
+
+    exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert exit_code == 0
+    assert lines[0].endswith(" | Orders of 100 or more get 10% off.")
+    assert lines[1] == "snapshot: new | requirements: new | ungrounded: none"
+    assert lines[2] == (
+        "source: Jira card DRIFT-41, 'Done when' section; requirements AI-extracted from task "
+        "text, not written by a human"
+    )
+
+
+def test_card_without_done_when_fails_with_exit_code_1_and_no_llm_call(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    fake_client = ScriptedLLMClient([EXTRACTION_ANSWER])
+    use_fake_client(monkeypatch, fake_client)
+    card = {"fields": {"summary": "Empty", "description": None}}
+    use_fake_jira(monkeypatch, answer_jira_with(200, card))
+    calls = record_ingested_snapshots(monkeypatch)
+
+    exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    error_lines = capsys.readouterr().err.strip().splitlines()
+    assert exit_code == 1
+    assert error_lines == [
+        (
+            "error: MissingDoneWhenError: card DRIFT-41 has no 'Done when' section: PRDrift reads "
+            "the requirements of a card only from it"
+        )
+    ]
+    assert calls == []
+    assert fake_client.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_error"),
+    [
+        (401, "error: Jira rejected the login (401)"),
+        (404, "error: card DRIFT-41 not found in Jira (404)"),
+    ],
+)
+def test_jira_error_is_one_line_without_traceback_or_token(
+    monkeypatch, capsys, status_code, expected_error
+):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    use_fake_jira(monkeypatch, answer_jira_with(status_code, {"errorMessages": ["no"]}))
+
+    exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    error_output = capsys.readouterr().err
+    assert exit_code == 1
+    assert error_output.startswith(expected_error)
+    assert len(error_output.strip().splitlines()) == 1
+    assert "Traceback" not in error_output
+    assert JIRA_TOKEN not in error_output
+
+
+def test_jira_timeout_is_one_line(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+
+    def handler(request):
+        raise httpx.ConnectTimeout("timed out", request=request)
+
+    use_fake_jira(monkeypatch, handler)
+
+    exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == (
+        "error: Jira did not answer in 20 s for card DRIFT-41; try again later\n"
+    )
+
+
+def test_missing_jira_settings_fail_with_exit_code_1(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(config, "JIRA_BASE_URL", None)
+    monkeypatch.setattr(config, "JIRA_EMAIL", None)
+    monkeypatch.setattr(config, "JIRA_API_TOKEN", None)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+
+    exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    assert exit_code == 1
+    assert "Jira is not set up: PRDRIFT_JIRA_BASE_URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command_line", "expected_error"),
+    [
+        (["ingest", "--jira", "DRIFT-41", "prd.md"], "give either a PRD file or --jira, not both"),
+        (
+            ["ingest", "--jira", "DRIFT-41", "--name", "pricing"],
+            "--name cannot be used with it",
+        ),
+        (["ingest", "--jira", "DRIFT"], "--jira: a Jira key looks like DRIFT-41"),
+        (["ingest"], "give a PRD file or --jira {KEY}"),
+    ],
+)
+def test_wrong_jira_command_line_is_a_usage_error(
+    monkeypatch, capsys, command_line, expected_error
+):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(command_line)
+
+    assert exit_info.value.code == 2
+    assert expected_error in capsys.readouterr().err
+
+
+def test_jira_with_file_storage_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    assert exit_info.value.code == 2
+    assert "--jira needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err

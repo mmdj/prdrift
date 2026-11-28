@@ -571,3 +571,53 @@ def test_default_provider_is_cloudflare(monkeypatch):
     monkeypatch.delenv("PRDRIFT_LLM_PROVIDER", raising=False)
 
     assert run_config_module()["LLM_PROVIDER"] == "cloudflare"
+
+
+def set_jira_settings(
+    monkeypatch, base_url="https://example.atlassian.net", email="a@b.c", api_token="token-1"
+):
+    monkeypatch.setattr(config, "JIRA_BASE_URL", base_url)
+    monkeypatch.setattr(config, "JIRA_EMAIL", email)
+    monkeypatch.setattr(config, "JIRA_API_TOKEN", api_token)
+
+
+def test_jira_settings_are_read_and_the_token_is_hidden(monkeypatch):
+    set_jira_settings(monkeypatch, base_url="https://example.atlassian.net/")
+
+    settings = config.read_jira_settings()
+
+    assert settings.base_url == "https://example.atlassian.net"
+    assert settings.api_token.get_secret_value() == "token-1"
+    assert "token-1" not in repr(settings)
+
+
+def test_missing_jira_settings_are_named(monkeypatch):
+    set_jira_settings(monkeypatch, email=None, api_token=None)
+
+    with pytest.raises(ValueError) as error_info:
+        config.read_jira_settings()
+
+    assert str(error_info.value).startswith(
+        "Jira is not set up: PRDRIFT_JIRA_EMAIL, PRDRIFT_JIRA_API_TOKEN missing"
+    )
+
+
+def test_empty_jira_token_counts_as_not_set(monkeypatch):
+    monkeypatch.setenv("PRDRIFT_JIRA_API_TOKEN", "")
+
+    assert run_config_module()["JIRA_API_TOKEN"] is None
+
+
+@pytest.mark.parametrize(
+    "base_url", ["http://example.atlassian.net", "https://me:token-1@example.atlassian.net"]
+)
+def test_jira_address_without_https_or_with_a_login_is_refused(monkeypatch, base_url):
+    set_jira_settings(monkeypatch, base_url=base_url)
+
+    with pytest.raises(ValueError) as error_info:
+        config.read_jira_settings()
+
+    assert "PRDRIFT_JIRA_BASE_URL must look like https://{site}.atlassian.net" in str(
+        error_info.value
+    )
+    assert "token-1" not in str(error_info.value)

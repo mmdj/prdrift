@@ -4,8 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# Kinds of original documents a snapshot can be made from.
-SourceKind = Literal["docx", "markdown"]
+# Kinds of original documents a snapshot can be made from. "jira" is the "Done when" section of a
+# Jira card: requirements from it are AI-extracted from task text, not written as a PRD (F-05).
+SourceKind = Literal["docx", "markdown", "jira"]
 
 # Allowed requirement categories; any other string fails validation.
 Category = Literal["functional", "limit", "ui", "data", "security", "other"]

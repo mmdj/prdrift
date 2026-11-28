@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     ValidationError,
     model_validator,
 )
@@ -88,6 +89,14 @@ STORAGE = os.environ.get("PRDRIFT_STORAGE", "files")
 if STORAGE not in STORAGE_KINDS:
     raise ValueError(f"PRDRIFT_STORAGE must be 'files' or 'postgres', got {STORAGE!r}")
 
+# Jira Cloud, read only: the "Done when" section of a card becomes a document (PRD F-05, F-06).
+# The site address (https://{site}.atlassian.net), the account's email and an API token of that
+# account (id.atlassian.com -> Security -> API tokens). None when unset or empty; checked by
+# read_jira_settings() only where Jira is used. Never log the token or put it in an error message.
+JIRA_BASE_URL = os.environ.get("PRDRIFT_JIRA_BASE_URL") or None
+JIRA_EMAIL = os.environ.get("PRDRIFT_JIRA_EMAIL") or None
+JIRA_API_TOKEN = os.environ.get("PRDRIFT_JIRA_API_TOKEN") or None
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
@@ -128,6 +137,45 @@ def read_database_url() -> str:
             "replace it with the database password"
         )
     return DATABASE_URL
+
+
+class JiraSettings(BaseModel):
+    """The address of a Jira Cloud site and the login PRDrift reads cards with."""
+
+    model_config = ConfigDict(frozen=True)
+
+    base_url: str
+    email: str
+    # Shown as "**********" if the settings are ever printed or logged.
+    api_token: SecretStr
+
+
+def read_jira_settings() -> JiraSettings:
+    """Return the three PRDRIFT_JIRA_* settings; fail fast when one is missing or unsafe."""
+    missing_names = [
+        name
+        for name, value in (
+            ("PRDRIFT_JIRA_BASE_URL", JIRA_BASE_URL),
+            ("PRDRIFT_JIRA_EMAIL", JIRA_EMAIL),
+            ("PRDRIFT_JIRA_API_TOKEN", JIRA_API_TOKEN),
+        )
+        if value is None
+    ]
+    if missing_names:
+        raise ValueError(
+            f"Jira is not set up: {', '.join(missing_names)} missing; put them in .env "
+            "(see .env.example) and run with 'uv run --env-file .env ...'"
+        )
+    # Only https: the token is sent with every request. A login inside the address
+    # (https://user:token@...) is refused, because the address is shown in error messages.
+    if not JIRA_BASE_URL.startswith("https://") or "@" in JIRA_BASE_URL:
+        raise ValueError(
+            "PRDRIFT_JIRA_BASE_URL must look like https://{site}.atlassian.net, "
+            "without a login in it"
+        )
+    return JiraSettings(
+        base_url=JIRA_BASE_URL.rstrip("/"), email=JIRA_EMAIL, api_token=SecretStr(JIRA_API_TOKEN)
+    )
 
 
 def configure_logging() -> None:

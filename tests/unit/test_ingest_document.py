@@ -15,10 +15,11 @@ from prdrift.application.accounting import (
     JsonLinesLedger,
     read_ledger,
 )
-from prdrift.application.ingest_document import ingest_document
+from prdrift.application.ingest_document import ingest_document, ingest_snapshot
 from prdrift.application.llm_client import LLMProviderError
 from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLockKey
 from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
+from prdrift.application.task_documents import TrackerTask, build_task_snapshot
 from prdrift.domain.requirements import make_quote_key
 from tests.fakes import FakeLLMClient
 
@@ -442,3 +443,53 @@ def test_document_lock_text_is_unique_per_tenant_repository_and_name():
     # A renamed repository keeps the lock of its documents: the host id names it.
     assert renamed_key.make_lock_text() == keys[2].make_lock_text()
     assert keys[2].describe() == "document prd.md of repository octo-org/shop"
+
+
+def test_ingest_snapshot_stores_a_card_and_reuses_it_unchanged(tmp_path):
+    data_dir = tmp_path / "data"
+    fake_client = make_fake_client()
+    snapshot = build_task_snapshot(
+        TrackerTask(
+            key="DRIFT-41",
+            summary="Discounts",
+            description={
+                "type": "doc",
+                "content": [
+                    {
+                        "type": "heading",
+                        "attrs": {"level": 2},
+                        "content": [{"type": "text", "text": "Done when"}],
+                    },
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            {"type": "text", "text": "Orders of 100 or more get a 10% discount."}
+                        ],
+                    },
+                ],
+            },
+        )
+    )
+
+    def ingest_card():
+        return ingest_snapshot(
+            snapshot,
+            fake_client,
+            prompt_version="v1",
+            ledger=JsonLinesLedger(data_dir / LEDGER_FILE_NAME),
+            document=DocumentKey(name="jira:DRIFT-41"),
+            snapshot_store=LocalFileStore(data_dir),
+            tenant_id=LOCAL_TENANT_ID,
+            run_entries=[],
+            ingest_lock=InProcessPullRequestLock(),
+        )
+
+    first = ingest_card()
+    second = ingest_card()
+
+    assert first.reused_snapshot is False
+    assert first.snapshot.source_kind == "jira"
+    assert [requirement.anchor_id for requirement in first.requirements] == ["p-0001", None]
+    assert second.reused_snapshot is True
+    assert second.reused_requirements is True
+    assert fake_client.call_count == 1

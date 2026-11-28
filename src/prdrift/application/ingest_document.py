@@ -1,10 +1,12 @@
 """Flow A, v0: turn a document into a snapshot and requirements, each made only once per version.
 
 Usage: prdrift ingest cases/prd_discount.docx --name discounts
+       prdrift ingest --jira DRIFT-41
 """
 
 import logging
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -85,9 +87,45 @@ def ingest_document(
     # second ingest of the same version waits here; then its lookups find what the first one
     # stored, and it makes 0 LLM calls and gets the same requirement ids.
     with ingest_lock.hold(DocumentLockKey(tenant_id=tenant_id, document=document)):
+        # Read inside the lock: the file may change while this ingest waits.
+        source_hash = compute_sha256(path.read_bytes())
         return build_ingest_result(
-            path,
-            read_snapshot,
+            source_hash,
+            path.name,
+            partial(read_snapshot, path),
+            llm_client,
+            prompt_version,
+            run_id,
+            ledger=ledger,
+            document=document,
+            snapshot_store=snapshot_store,
+            tenant_id=tenant_id,
+            run_entries=run_entries,
+        )
+
+
+def ingest_snapshot(
+    snapshot: Snapshot,
+    llm_client: LLMClient,
+    prompt_version: str = PROMPT_VERSION,
+    run_id: str | None = None,
+    *,
+    ledger: Ledger,
+    document: DocumentKey,
+    snapshot_store: SnapshotStore,
+    tenant_id: str,
+    run_entries: list[LedgerEntry],
+    ingest_lock: PullRequestLock,
+) -> IngestResult:
+    """Ingest a snapshot made without a file (a Jira card) as the next version of the document.
+
+    The same steps, reuse and lock as ingest_document(); only the source is already read.
+    """
+    with ingest_lock.hold(DocumentLockKey(tenant_id=tenant_id, document=document)):
+        return build_ingest_result(
+            snapshot.source_hash,
+            snapshot.source_name,
+            lambda: snapshot,
             llm_client,
             prompt_version,
             run_id,
@@ -100,8 +138,9 @@ def ingest_document(
 
 
 def build_ingest_result(
-    path: Path,
-    read_snapshot: SnapshotReader,
+    source_hash: str,
+    source_name: str,
+    make_snapshot: Callable[[], Snapshot],
     llm_client: LLMClient,
     prompt_version: str,
     run_id: str | None,
@@ -112,19 +151,22 @@ def build_ingest_result(
     tenant_id: str,
     run_entries: list[LedgerEntry],
 ) -> IngestResult:
-    """Make or reuse the snapshot and the requirements, store them; the caller holds the lock."""
-    # Step 1: the snapshot. Same file bytes → same snapshot, no need to convert again.
-    source_hash = compute_sha256(path.read_bytes())
+    """Make or reuse the snapshot and the requirements, store them; the caller holds the lock.
+
+    source_hash and source_name describe the source; make_snapshot is called only when no stored
+    snapshot has that source_hash.
+    """
+    # Step 1: the snapshot. Same source bytes → same snapshot, no need to convert again.
     snapshot = snapshot_store.find_snapshot_by_source_hash(tenant_id, source_hash)
     reused_snapshot = snapshot is not None
     if snapshot is None:
-        snapshot = read_snapshot(path)
+        snapshot = make_snapshot()
         logger.info("snapshot built: %s", snapshot.content_hash[:12])
     else:
         logger.info("snapshot reused: %s", snapshot.content_hash[:12])
         # The stored snapshot may come from a copy of this file under another name: this
         # version keeps its own file name, for people.
-        snapshot = snapshot.model_copy(update={"source_name": path.name})
+        snapshot = snapshot.model_copy(update={"source_name": source_name})
 
     # Step 2: the requirements. The cache key is (snapshot text, prompt version, provider, model):
     # a new prompt, provider or model must give a new extraction, not the old answer (PRD F-15).

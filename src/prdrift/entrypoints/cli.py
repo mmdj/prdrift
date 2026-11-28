@@ -3,6 +3,7 @@
 Usage:
     prdrift ingest cases/prd_discount.docx --provider groq
     prdrift ingest cases/prd_discount.docx --name discounts
+    prdrift ingest --jira DRIFT-41
     prdrift approve discounts
     prdrift approve discounts --all
     prdrift approve discounts REQ-003 REQ-004
@@ -37,6 +38,7 @@ from prdrift.adapters.storage.factory import (
     make_snapshot_store,
 )
 from prdrift.adapters.storage.postgres_records import PostgresLedger
+from prdrift.adapters.trackers.jira import JiraClient
 from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
@@ -48,7 +50,7 @@ from prdrift.application.accounting import (
     sum_ledger_entries,
 )
 from prdrift.application.check_pr import check_pr
-from prdrift.application.ingest_document import IngestResult, ingest_document
+from prdrift.application.ingest_document import IngestResult, ingest_document, ingest_snapshot
 from prdrift.application.llm_client import (
     LLMClient,
     LLMProviderError,
@@ -62,6 +64,12 @@ from prdrift.application.requirement_decisions import (
     review_newest_version,
 )
 from prdrift.application.snapshot_store import DocumentKey, DocumentReviewState, SnapshotStore
+from prdrift.application.task_documents import (
+    TrackerError,
+    build_task_snapshot,
+    check_jira_issue_key,
+    make_jira_document_name,
+)
 from prdrift.application.triggers import MAX_REASON_CHARACTERS, DecisionCommand
 from prdrift.domain.cost import format_cost
 from prdrift.domain.models import (
@@ -83,7 +91,9 @@ logger = logging.getLogger(__name__)
 # OperationalError: PRDRIFT_STORAGE=postgres and the database is down or refuses the login.
 # ProgrammingError: the database has no PRDrift tables yet (the migrations were not run).
 # TimeoutError: another run held the document's lock longer than the wait limit.
+# TrackerError: Jira refused the login, has no such card or did not answer.
 EXPECTED_ERRORS = (
+    TrackerError,
     GitCommandError,
     OperationalError,
     ProgrammingError,
@@ -106,7 +116,16 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser = subcommands.add_parser(
         "ingest", help="read a PRD and extract its requirements (stored, reused next time)"
     )
-    add_prd_and_model_arguments(ingest_parser)
+    # The PRD file is optional here: --jira reads a card instead (check_arguments() wants one).
+    add_prd_and_model_arguments(ingest_parser, is_prd_required=False)
+    ingest_parser.add_argument(
+        "--jira",
+        metavar="KEY",
+        help=(
+            "read the 'Done when' section of this Jira card (e.g. DRIFT-41) instead of a file; "
+            "registered as 'jira:{KEY}'"
+        ),
+    )
     ingest_parser.add_argument(
         "--name",
         help=(
@@ -172,9 +191,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def add_prd_and_model_arguments(parser: argparse.ArgumentParser) -> None:
+def add_prd_and_model_arguments(
+    parser: argparse.ArgumentParser, is_prd_required: bool = True
+) -> None:
     """Add the PRD path and the --provider / --model options shared by ingest and check."""
-    parser.add_argument("prd", type=Path, help="the PRD file (.docx or .md)")
+    if is_prd_required:
+        parser.add_argument("prd", type=Path, help="the PRD file (.docx or .md)")
+    else:
+        # nargs="?" makes the positional argument optional; it is None when not given.
+        parser.add_argument("prd", type=Path, nargs="?", help="the PRD file (.docx or .md)")
     parser.add_argument(
         "--provider",
         choices=list(DEFAULT_MODELS),
@@ -188,6 +213,11 @@ def add_prd_and_model_arguments(parser: argparse.ArgumentParser) -> None:
 
 def check_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
     """Fail fast on input argparse cannot check by itself; parser.error() exits with code 2."""
+    if arguments.command == "ingest" and arguments.jira is not None:
+        check_jira_arguments(parser, arguments)
+        return
+    if arguments.prd is None:
+        parser.error("give a PRD file or --jira {KEY}")
     if not arguments.prd.is_file():
         parser.error(f"PRD file not found: {arguments.prd}")
     if arguments.command == "ingest":
@@ -203,6 +233,24 @@ def check_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespa
             parser.error("--base and --head work only with --repo")
         if not arguments.diff.is_file():
             parser.error(f"diff file not found: {arguments.diff}")
+
+
+def check_jira_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    """Fail fast on a wrong "ingest --jira" line; parser.error() exits with code 2."""
+    if arguments.prd is not None:
+        parser.error("give either a PRD file or --jira, not both")
+    if arguments.name is not None:
+        # The name is always "jira:{KEY}", so the PR of that card can find it (F-06).
+        parser.error("--jira registers the card as 'jira:{KEY}'; --name cannot be used with it")
+    # "drift-41" is the same key; Jira itself shows keys in capitals.
+    arguments.jira = arguments.jira.upper()
+    try:
+        check_jira_issue_key(arguments.jira)
+    except ValueError as error:
+        parser.error(f"--jira: {error}")
+    if config.STORAGE != "postgres":
+        # Files keep no document names, so "jira:{KEY}" could never be approved or found.
+        parser.error("--jira needs PRDRIFT_STORAGE=postgres: file storage keeps no document names")
 
 
 def check_document_name_argument(parser: argparse.ArgumentParser, name: str | None) -> None:
@@ -277,12 +325,37 @@ def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> Ing
     )
 
 
+def ingest_jira_card(key: str, llm_client: LLMClient) -> IngestResult:
+    """Read the card's "Done when" section and ingest it as document "jira:{key}"."""
+    jira_settings = config.read_jira_settings()
+    with JiraClient(
+        jira_settings.base_url, jira_settings.email, jira_settings.api_token.get_secret_value()
+    ) as jira_client:
+        task = jira_client.read_task(key)
+    # Raises before the lock and before any LLM call when the card has no "Done when" section.
+    snapshot = build_task_snapshot(task)
+    # The same storage and lock as ingest_prd(): a card is one more kind of document.
+    return ingest_snapshot(
+        snapshot,
+        llm_client,
+        ledger=make_ledger(config.STORAGE, config.DATA_DIR),
+        document=DocumentKey(name=make_jira_document_name(key)),
+        snapshot_store=make_snapshot_store(config.STORAGE, config.DATA_DIR),
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+        ingest_lock=make_pull_request_lock(config.STORAGE),
+    )
+
+
 def run_ingest(arguments: argparse.Namespace) -> None:
-    """Ingest one PRD and print its requirements and what was reused."""
+    """Ingest one PRD or Jira card and print its requirements and what was reused."""
     llm_client = make_llm_client(arguments.provider, arguments.model)
     # ingest prints no cost: a new extraction's cost is in the ledger, so its entry is not used.
-    document_name = choose_document_name(arguments.prd, arguments.name)
-    result = ingest_prd(arguments.prd, llm_client, document_name)
+    if arguments.jira is not None:
+        result = ingest_jira_card(arguments.jira, llm_client)
+    else:
+        document_name = choose_document_name(arguments.prd, arguments.name)
+        result = ingest_prd(arguments.prd, llm_client, document_name)
 
     for requirement in result.requirements:
         anchor_id = requirement.anchor_id or "-"
@@ -296,6 +369,15 @@ def run_ingest(arguments: argparse.Namespace) -> None:
         f" | requirements: {describe_step(result.reused_requirements)}"
         f" | ungrounded: {ungrounded}"
     )
+    if result.snapshot.source_kind == "jira":
+        print(JIRA_SOURCE_NOTE.format(key=result.snapshot.source_name))
+
+
+# Said after every list from a Jira card (PRD F-05): a person reads them before they are checked.
+JIRA_SOURCE_NOTE = (
+    "source: Jira card {key}, 'Done when' section; requirements AI-extracted from task text, "
+    "not written by a human"
+)
 
 
 # One key per answer to a requirement question; anything else skips the requirement.
@@ -439,6 +521,8 @@ def run_approve(arguments: argparse.Namespace) -> None:
         newest.requirements, review_state.decisions, newest.snapshot.markdown
     )
     print_review_summary(name, newest.version_number, review, arguments.all)
+    if newest.snapshot.source_kind == "jira":
+        print(JIRA_SOURCE_NOTE.format(key=newest.snapshot.source_name))
     if not review.waiting:
         print("nothing waits for a decision")
         return
@@ -599,6 +683,9 @@ def describe_error(error: Exception) -> str:
     """Return a short message for an expected error: one line, or one line per config problem."""
     if isinstance(error, LLMTimeoutError):
         return describe_timeout(error)
+    if isinstance(error, TrackerError):
+        # Already one line that names the card; the token is never in it.
+        return str(error)
     if isinstance(error, DecisionError):
         # Already one line that names the document and the id.
         return str(error)
