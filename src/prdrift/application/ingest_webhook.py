@@ -31,7 +31,7 @@ is recorded too, and starts no check (ADR-0016).
 import hashlib
 import hmac
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -81,6 +81,7 @@ from prdrift.application.snapshot_store import (
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.task_documents import (
     MissingDoneWhenError,
+    TaskNotFoundError,
     TaskReader,
     TrackerError,
     build_task_snapshot,
@@ -307,12 +308,28 @@ def load_registered_documents(
     return registered_documents
 
 
-def load_task_snapshot(task_key: str, read_tracker_task: TaskReader | None) -> Snapshot:
-    """Read the PR's Jira card and return the snapshot of its "Done when" section.
+# Said after a stored decision when Jira could not give the PR's card (a timeout, Jira down).
+JIRA_UNAVAILABLE_PROBLEM = (
+    "the Jira card of this branch could not be read (Jira did not answer), so the check did not "
+    "run; write '/drift check' again later"
+)
 
-    Raises LinkedDocumentError when this server has no Jira login, TrackerError when Jira cannot
-    give the card and MissingDoneWhenError when it has no "Done when" section. It runs before any
-    LLM call, like load_registered_documents().
+
+@dataclass(frozen=True)
+class LinkedTask:
+    """The Jira card a PR's branch links to, read before any LLM call."""
+
+    key: str
+    # The "Done when" section of the card.
+    snapshot: Snapshot
+
+
+def load_linked_task(task_key: str, read_tracker_task: TaskReader | None) -> LinkedTask:
+    """Read the PR's Jira card and return it with the snapshot of its "Done when" section.
+
+    Raises LinkedDocumentError when this server has no Jira login, TaskNotFoundError when Jira has
+    no such card, another TrackerError when Jira cannot answer, and MissingDoneWhenError when the
+    card has no "Done when" section. It runs before any LLM call, like load_registered_documents().
     """
     if read_tracker_task is None:
         raise LinkedDocumentError(
@@ -320,7 +337,7 @@ def load_task_snapshot(task_key: str, read_tracker_task: TaskReader | None) -> S
             "(PRDRIFT_JIRA_BASE_URL, PRDRIFT_JIRA_EMAIL, PRDRIFT_JIRA_API_TOKEN)"
         )
     task = read_tracker_task(task_key)
-    return build_task_snapshot(task)
+    return LinkedTask(key=task_key, snapshot=build_task_snapshot(task))
 
 
 def choose_requirements_for_check(
@@ -392,8 +409,7 @@ def ingest_repository_document(
 
 def ingest_task_document(
     *,
-    task_key: str,
-    task_snapshot: Snapshot,
+    linked_task: LinkedTask,
     llm_client: LLMClient,
     storage: WebhookStorage,
     tenant_id: str,
@@ -405,12 +421,12 @@ def ingest_task_document(
     The same document as "prdrift ingest --jira": a card changed since the last run becomes a
     new version, and the decisions carry over by the quote of each requirement (ADR-0018).
     """
-    document_name = make_jira_document_name(task_key)
+    document_name = make_jira_document_name(linked_task.key)
     # Named without a repository, like a registered document: a card belongs to the tenant, and
     # "prdrift approve jira:{key}" on the command line finds the same versions.
     document = DocumentKey(name=document_name)
     ingest_result = ingest_snapshot(
-        task_snapshot,
+        linked_task.snapshot,
         llm_client,
         prompt_version=EXTRACTION_PROMPT_VERSION,
         run_id=run_id,
@@ -424,7 +440,7 @@ def ingest_task_document(
     document_requirements = choose_ingested_requirements(
         document_name, document, ingest_result, storage.snapshot_store, tenant_id
     )
-    return replace(document_requirements, task_key=task_key)
+    return replace(document_requirements, task_key=linked_task.key)
 
 
 def choose_ingested_requirements(
@@ -560,13 +576,18 @@ def build_checks_comment(
     decision_message: str | None = None,
     task_key: str | None = None,
     read_tracker_task: TaskReader | None = None,
+    skipped_document_names: Sequence[str] = (),
 ) -> str:
-    """Check the diff against the PR's card and every linked PRD; one comment, a section each."""
+    """Check the diff against the PR's card and every linked PRD; one comment, a section each.
+
+    skipped_document_names are the documents linked by paths that the card replaced; the comment
+    names them, so a reviewer sees what this PR was not checked against.
+    """
     # The card, all registered names and all prd: files first: a bad one must stop the run before
     # any paid call.
-    task_snapshot = None
+    linked_task = None
     if task_key is not None:
-        task_snapshot = load_task_snapshot(task_key, read_tracker_task)
+        linked_task = load_linked_task(task_key, read_tracker_task)
     registered_documents = load_registered_documents(
         linked_documents, storage.snapshot_store, tenant_id
     )
@@ -578,11 +599,10 @@ def build_checks_comment(
         storage.save_source_document,
     )
     documents_to_check = []
-    if task_key is not None and task_snapshot is not None:
+    if linked_task is not None:
         documents_to_check.append(
             ingest_task_document(
-                task_key=task_key,
-                task_snapshot=task_snapshot,
+                linked_task=linked_task,
                 llm_client=llm_client,
                 storage=storage,
                 tenant_id=tenant_id,
@@ -631,7 +651,18 @@ def build_checks_comment(
         model=llm_client.model,
         cost_usd=compute_run_cost(progress.llm_entries),
         decision_message=decision_message,
+        task_key=task_key,
+        skipped_document_names=skipped_document_names,
     )
+
+
+def name_document_mapping(document: DocumentMapping) -> str:
+    """Return the name a .prdrift.yml entry is shown under: its registered name or its file."""
+    if document.document is not None:
+        return document.document
+    else:
+        # DocumentMapping guarantees that prd is set when document is not.
+        return cast(str, document.prd)
 
 
 def build_comment_for_event(
@@ -682,14 +713,17 @@ def build_comment_for_event(
         trigger = decide_trigger(event, repository_config)
         if trigger is None:
             return None
-        # Before the check, so the check that follows already uses the new decisions. A comment
-        # event has read the PR already, so its branch tells whether "jira:{key}" may be decided.
+        # The card key of the branch, read once per run. Without "jira:" in the config it is
+        # always None, and Jira is never called. A comment event has read the PR already, so its
+        # branch tells now whether "jira:{key}" may be decided; a PR event reads the PR below.
+        task_key = None
+        if code_change is not None:
+            task_key = find_task_key(repository_config, code_change.head_ref)
+        # Before the check, so the check that follows already uses the new decisions.
         if trigger is Trigger.DECISION_COMMAND and isinstance(event, IssueCommentEvent):
             task_document_name = None
-            if code_change is not None:
-                task_key = find_task_key(repository_config, code_change.head_ref)
-                if task_key is not None:
-                    task_document_name = make_jira_document_name(task_key)
+            if task_key is not None:
+                task_document_name = make_jira_document_name(task_key)
             try:
                 decision_message = decide_from_comment(
                     event,
@@ -716,18 +750,21 @@ def build_comment_for_event(
         if code_change is None:
             code_change = diff_source.get_pull_request_change(repository, number)
             progress.note_code_change(code_change)
-        # Without "jira:" in the config this is always None, and Jira is never called.
-        task_key = find_task_key(repository_config, code_change.head_ref)
+            task_key = find_task_key(repository_config, code_change.head_ref)
+        linked_documents = find_linked_documents(repository_config, code_change.changed_files)
+        skipped_document_names: list[str] = []
         if task_key is not None:
             # The card is this PR's task, so the PR is checked against the card only: the
             # documents linked by paths (such as "current-task") are the fallback for a branch
-            # without a key.
+            # without a key. The comment names them: the branch name is written by the PR author
+            # (R-17), and a key must not switch a PRD check off without a word.
             logger.info(
                 "run %s: %s#%d: the branch links Jira card %s", run_id, repository, number, task_key
             )
+            skipped_document_names = [
+                name_document_mapping(document) for document in linked_documents
+            ]
             linked_documents = []
-        else:
-            linked_documents = find_linked_documents(repository_config, code_change.changed_files)
         if task_key is None and not linked_documents:
             logger.info("run %s: %s#%d: no linked document", run_id, repository, number)
             # The person who decided still gets an answer, though this PR is checked against
@@ -763,6 +800,7 @@ def build_comment_for_event(
             decision_message=decision_message,
             task_key=task_key,
             read_tracker_task=read_tracker_task,
+            skipped_document_names=skipped_document_names,
         )
         return PlannedComment(body=checks_comment, head_sha=code_change.head_sha)
     # Problems that people in the repository can fix or need to know: said in the PR, no check.
@@ -774,15 +812,34 @@ def build_comment_for_event(
         UnusableFileError,
         DiffTooLargeError,
         DiffOverLimitError,
-        # The card of the branch: not found, no "Done when" section, or Jira did not answer.
-        # Said in the PR, because "/drift check" would otherwise end in silence; each message is
-        # one line and never holds the token.
-        TrackerError,
+        # The card of the branch is not found or has no "Done when" section: the PR's author can
+        # fix the key or the card. Any other TrackerError (a rejected login, a timeout, Jira down)
+        # is the server's problem, like GitHub being down: it goes to the log, the run is "failed"
+        # and the delivery can be sent again, while the PR keeps its last good comment.
+        TaskNotFoundError,
         MissingDoneWhenError,
     ) as error:
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
         return PlannedComment(
             body=render_problem_comment(str(error), run_id, decision_message),
+            head_sha=choose_checked_head_sha(event, code_change),
+            is_problem=True,
+        )
+    except TrackerError:
+        # Jira could not answer: the server's problem, so the run fails and the PR keeps its last
+        # comment. Only a decision command stored in this run gets an answer, or the person who
+        # wrote it would never learn that it counts. Our own text, not Jira's: that may name the
+        # site address, which readers of the PR do not need.
+        if decision_message is None:
+            raise
+        logger.exception(
+            "run %s: %s#%d: Jira did not give the card; only the decision is answered",
+            run_id,
+            repository,
+            number,
+        )
+        return PlannedComment(
+            body=render_problem_comment(JIRA_UNAVAILABLE_PROBLEM, run_id, decision_message),
             head_sha=choose_checked_head_sha(event, code_change),
             is_problem=True,
         )

@@ -49,7 +49,10 @@ requirements, with no scratch file.
   branch names it (`jira: {project: DRIFT}`); a branch that starts with `DRIFT-N` or `DRIFT-N-{slug}`
   then links card `DRIFT-N`. Any other key is ignored. With a key, the PR is checked against the
   card only; the `documents` entries (such as `current-task`) stay the fallback for a branch
-  without a key. `/drift approve jira:DRIFT-N` works only on the PR whose branch links that card.
+  without a key. The comment names the entries whose paths the PR touches as not checked, because
+  the branch name is written by the PR author and must not switch a PRD check off unseen.
+  `/drift approve jira:DRIFT-N` works only on the PR whose branch links that card, and no other
+  document may be registered under a `jira:` name.
 - **No `Tracker` port yet** (AP-3): Jira is the only tracker, so the application layer uses a
   plain `TrackerTask` type and a reader function passed in by the entry point. The port comes with
   the second tracker (Asana, F-19).
@@ -82,8 +85,12 @@ they are built, this path is replaced, not extended.
 - Every check of a linked PR makes one Jira request before any LLM call; an unchanged card is the
   same version and costs no extraction. A registered copy cannot go stale here (R-18), because the
   card is read on every run.
-- A server with `jira:` in a repository's config but no Jira login, a card that is not found, a
-  card without "Done when" and a Jira timeout each give one problem comment and no LLM call.
+- A server with `jira:` in a repository's config but no Jira login, a card that is not found and a
+  card without "Done when" each give one problem comment and no LLM call. A rejected login, a
+  timeout or Jira being down is the server's problem, like GitHub being down: an ERROR log, a
+  `failed` run, the last comment kept, and the delivery can be sent again. Only a
+  `/drift approve` or `/drift reject` stored in that run gets an answer: the decision counts, and
+  the check did not run.
 - The card text goes to the LLM provider, like a PRD does; the same data rules apply (NFR-7).
 - Database revision `0007` adds the source kind `jira`.
 - A PR without a key in its branch (free-text links, other trackers) is still not linked to a

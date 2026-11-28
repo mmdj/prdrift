@@ -31,7 +31,7 @@ from prdrift.entrypoints.api.health import PRDRIFT_VERSION
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Configure logging and check the LLM and storage settings once, when the server starts."""
+    """Configure logging and check the LLM, storage and Jira settings once, at server start."""
     config.configure_logging()
     settings = get_settings()
     # Fail fast (ADR-0012): building the default client checks the provider name, the timeout
@@ -42,6 +42,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # server here. The store is kept (lru_cache), so the first delivery reuses it; its engine
     # connects only on the first query.
     get_snapshot_store(settings.storage, settings.data_dir)
+    # Jira is optional, but one or two of the three PRDRIFT_JIRA_* settings (or an http address)
+    # is a mistake: it stops the server here, not every delivery with a 500.
+    config.read_optional_jira_settings()
     # Deliveries older than 30 days no longer matter: GitHub repeats one within days. Once per
     # start is enough while the server is restarted often (M2); the file storage keeps a fixed
     # number of ids instead and deletes nothing here. With Postgres this is the first query, so a

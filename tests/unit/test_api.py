@@ -359,6 +359,16 @@ def test_server_does_not_start_with_postgres_storage_and_no_database_url(monkeyp
         pass
 
 
+def test_server_does_not_start_with_a_partial_jira_login(monkeypatch):
+    monkeypatch.setattr(config, "JIRA_BASE_URL", "https://example.atlassian.net")
+    monkeypatch.setattr(config, "JIRA_EMAIL", None)
+    monkeypatch.setattr(config, "JIRA_API_TOKEN", None)
+
+    # A delivery from a repository without jira: would otherwise get a 500 for an optional feature.
+    with pytest.raises(ValueError, match="Jira is not set up"), TestClient(app):
+        pass
+
+
 def test_requirement_id_with_four_digits_is_checked(client):
     fake_client = FakeLLMClient(CHECK_ANSWER)
     use_fake_client(fake_client)

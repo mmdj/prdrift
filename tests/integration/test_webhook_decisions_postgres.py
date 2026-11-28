@@ -41,7 +41,7 @@ def test_a_prd_file_is_checked_only_after_the_pm_accepts_it(connection, tmp_path
     # 1. First push: the list is extracted and waits; nothing is checked.
     run_event(github, llm_client, tmp_path, storage=storage)
     first_body = github.published[-1][2]
-    assert "Not checked: no requirement of this PRD is accepted yet." in first_body
+    assert "Not checked: no requirement of this document is accepted yet." in first_body
     assert "Version 1: 2 requirements waiting for a decision" in first_body
 
     # 2. The PM accepts one requirement and rejects the other in the PR.

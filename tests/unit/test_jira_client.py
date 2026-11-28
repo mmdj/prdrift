@@ -8,7 +8,7 @@ import pytest
 
 from prdrift.adapters.trackers import jira
 from prdrift.adapters.trackers.jira import JiraClient, read_jira_task
-from prdrift.application.task_documents import TrackerError
+from prdrift.application.task_documents import TaskNotFoundError, TrackerError
 from prdrift.config import JiraSettings
 
 BASE_URL = "https://example.atlassian.net"
@@ -86,6 +86,8 @@ def test_error_status_gives_one_line_without_the_token(status_code, expected_mes
 
     assert str(error_info.value) == expected_message
     assert TOKEN not in caplog.text
+    # Only "not found" is the PR's business (said in the PR); the others stay in the server log.
+    assert isinstance(error_info.value, TaskNotFoundError) == (status_code == 404)
 
 
 def test_timeout_gives_one_line(caplog):

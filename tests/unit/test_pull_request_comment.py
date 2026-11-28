@@ -366,7 +366,7 @@ def test_a_document_with_nothing_accepted_shows_what_waits_and_no_table():
 
     body = render_checks([check])
 
-    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "Not checked: no requirement of this document is accepted yet." in body
     assert "Version 1: 1 requirement waiting for a decision, not checked yet." in body
     assert "- New REQ-004: Orders get 10% off. (functional, critical, ambiguous)" in body
     # The PM judges the reading against the PRD sentence, so the comment shows it.
@@ -517,8 +517,8 @@ def test_a_document_whose_requirements_are_all_rejected_says_so():
 
     body = render_checks([check])
 
-    assert "every requirement of this PRD is marked as not a requirement" in body
-    assert "no requirement of this PRD is accepted yet" not in body
+    assert "every requirement of this document is marked as not a requirement" in body
+    assert "no requirement of this document is accepted yet" not in body
 
 
 def test_model_text_in_waiting_requirements_is_made_safe():

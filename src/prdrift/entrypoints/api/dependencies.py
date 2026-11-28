@@ -95,8 +95,8 @@ def get_llm_client_factory() -> LLMClientFactory:
 
 def get_tracker_task_reader() -> TaskReader | None:
     """Return the function that reads a Jira card, or None when no Jira login is set up."""
-    # Read here and not in get_settings(): only a PR whose branch links a card needs Jira. One or
-    # two of the three settings set is a mistake and fails the delivery loudly (ValueError).
+    # Read here and not in get_settings(): only a PR whose branch links a card needs Jira. A
+    # partial login cannot reach this point: the server's start (app.py lifespan) refuses it.
     jira_settings = config.read_optional_jira_settings()
     if jira_settings is None:
         return None

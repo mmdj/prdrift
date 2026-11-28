@@ -65,6 +65,7 @@ from prdrift.application.requirement_decisions import (
 )
 from prdrift.application.snapshot_store import DocumentKey, DocumentReviewState, SnapshotStore
 from prdrift.application.task_documents import (
+    MissingDoneWhenError,
     TrackerError,
     build_task_snapshot,
     check_jira_issue_key,
@@ -92,6 +93,7 @@ logger = logging.getLogger(__name__)
 # ProgrammingError: the database has no PRDrift tables yet (the migrations were not run).
 # TimeoutError: another run held the document's lock longer than the wait limit.
 # TrackerError: Jira refused the login, has no such card or did not answer.
+# MissingDoneWhenError (a ValueError): the card has no "Done when" section.
 EXPECTED_ERRORS = (
     TrackerError,
     GitCommandError,
@@ -121,6 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument(
         "--jira",
         metavar="KEY",
+        type=read_jira_key_argument,
         help=(
             "read the 'Done when' section of this Jira card (e.g. DRIFT-41) instead of a file; "
             "registered as 'jira:{KEY}'"
@@ -235,6 +238,16 @@ def check_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespa
             parser.error(f"diff file not found: {arguments.diff}")
 
 
+def read_jira_key_argument(text: str) -> str:
+    """Return the --jira value as a Jira key in capitals; argparse exits with code 2 on a bad one."""
+    # "drift-41" is the same key; Jira itself shows keys in capitals.
+    key = text.upper()
+    try:
+        return check_jira_issue_key(key)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def check_jira_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
     """Fail fast on a wrong "ingest --jira" line; parser.error() exits with code 2."""
     if arguments.prd is not None:
@@ -242,12 +255,6 @@ def check_jira_arguments(parser: argparse.ArgumentParser, arguments: argparse.Na
     if arguments.name is not None:
         # The name is always "jira:{KEY}", so the PR of that card can find it (F-06).
         parser.error("--jira registers the card as 'jira:{KEY}'; --name cannot be used with it")
-    # "drift-41" is the same key; Jira itself shows keys in capitals.
-    arguments.jira = arguments.jira.upper()
-    try:
-        check_jira_issue_key(arguments.jira)
-    except ValueError as error:
-        parser.error(f"--jira: {error}")
     if config.STORAGE != "postgres":
         # Files keep no document names, so "jira:{KEY}" could never be approved or found.
         parser.error("--jira needs PRDRIFT_STORAGE=postgres: file storage keeps no document names")
@@ -645,7 +652,7 @@ def run_config(arguments: argparse.Namespace) -> None:
     """Print the effective repository settings as YAML, defaults included."""
     repository_config = config.load_repository_config(arguments.file)
     # sort_keys=False keeps the order of the fields in RepositoryConfig. allow_unicode=True prints
-    # a Hebrew or Cyrillic path as it is, not as מ codes; main() set stdout to UTF-8.
+    # a Hebrew or Cyrillic path as it is, not as \u05de codes; main() set stdout to UTF-8.
     # exclude_none: a documents entry shows only the one of "document" and "prd" it uses.
     settings_yaml = yaml.safe_dump(
         repository_config.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True
@@ -679,7 +686,7 @@ def describe_error(error: Exception) -> str:
     """Return a short message for an expected error: one line, or one line per config problem."""
     if isinstance(error, LLMTimeoutError):
         return describe_timeout(error)
-    if isinstance(error, TrackerError):
+    if isinstance(error, (TrackerError, MissingDoneWhenError)):
         # Already one line that names the card; the token is never in it.
         return str(error)
     if isinstance(error, DecisionError):
@@ -754,8 +761,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         COMMANDS[arguments.command](arguments)
     except EXPECTED_ERRORS as error:
-        # The full traceback only for a developer who asked for DEBUG logs.
-        logger.debug("%s failed", arguments.command, exc_info=True)
+        # An expected error is one line; the traceback only when a developer asks for it
+        # (PRDRIFT_SHOW_TRACEBACK=1), not in every DEBUG run of the development mode.
+        if config.SHOW_TRACEBACK:
+            logger.warning("%s failed", arguments.command, exc_info=True)
         print(f"error: {describe_error(error)}", file=sys.stderr)
         return 1
     return 0

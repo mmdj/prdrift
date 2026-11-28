@@ -11,6 +11,7 @@ from prdrift.application.task_documents import (
     check_jira_issue_key,
     make_jira_document_name,
 )
+from prdrift.domain.snapshot import find_anchor_for_quote
 
 
 def make_task(*blocks: dict, key: str = "DRIFT-41") -> TrackerTask:
@@ -108,9 +109,26 @@ def test_two_done_when_sections_use_the_first_with_a_warning(caplog):
     assert "card DRIFT-41 has 2 'Done when' sections; only the first one is read" in caplog.text
 
 
+def test_rule_that_starts_with_a_hash_is_kept_and_its_quote_is_found():
+    task = make_task(
+        heading(2, "Done when"),
+        paragraph("Cap is 10."),
+        paragraph("# of retries is at most 3."),
+        paragraph("Staff never get the discount."),
+    )
+
+    snapshot = build_task_snapshot(task)
+
+    assert "Staff never get the discount." in snapshot.markdown
+    # A model quotes the rule without the backslash; the quote is still found in its line.
+    anchor = find_anchor_for_quote(snapshot, "# of retries is at most 3.")
+    assert anchor is not None
+    assert anchor.heading_path == ("Done when",)
+
+
 def test_hebrew_and_cyrillic_requirements_reach_the_snapshot():
-    hebrew = "הנחה ללקוחות"
-    cyrillic = "Скидка от 100"
+    hebrew = "\u05d4\u05e0\u05d7\u05d4 \u05dc\u05dc\u05e7\u05d5\u05d7\u05d5\u05ea"
+    cyrillic = "\u0421\u043a\u0438\u0434\u043a\u0430 \u043e\u0442 100"
     task = make_task(heading(2, "Done when"), paragraph(hebrew), paragraph(cyrillic))
 
     snapshot = build_task_snapshot(task)
@@ -124,7 +142,8 @@ def test_good_jira_keys_pass(key):
 
 
 @pytest.mark.parametrize(
-    "key", ["drift-41", "DRIFT", "DRIFT-0", "D-1", "1DRIFT-4", "DRIFT-41/../x", "DRIFT-41 "]
+    "key",
+    ["drift-41", "DRIFT", "DRIFT-0", "D-1", "1DRIFT-4", "DRIFT-41/../x", "DRIFT-41 ", "DRIFT-41\n"],
 )
 def test_bad_jira_keys_are_refused(key):
     with pytest.raises(ValueError, match="a Jira key looks like DRIFT-41"):

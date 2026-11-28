@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 from prdrift.application.snapshot_store import DocumentKey
-from prdrift.application.task_documents import TrackerError, TrackerTask
+from prdrift.application.task_documents import TaskNotFoundError, TrackerError, TrackerTask
 from prdrift.domain.pull_request_comment import TASK_SOURCE_NOTE
 from tests.fakes import FakeLLMClient
 from tests.unit.test_process_pull_request_event import (
@@ -17,6 +17,7 @@ from tests.unit.test_process_pull_request_event import (
     FULL_ANSWER,
     PRD_PATH,
     DecisionStore,
+    RecordingRunHistory,
     make_code_change,
     make_comment_event,
     make_file_storage,
@@ -98,8 +99,13 @@ def test_branch_with_a_key_checks_the_pr_against_its_card_only(tmp_path, llm_cli
     assert "#### Jira card: DRIFT-41" in body
     assert TASK_SOURCE_NOTE in body
     assert "| REQ-001 | DONE | The discount is applied." in body
-    # The prd: entry is the fallback for a branch without a key: not read, not checked.
+    # The prd: entry is the fallback for a branch without a key: not read, not checked, but
+    # named, so a reviewer sees that a key in the branch switched it off (R-17).
     assert "#### PRD:" not in body
+    assert (
+        "Not checked in this pull request, because the branch links Jira card DRIFT-41: "
+        f"{PRD_PATH} (linked by paths in .prdrift.yml)"
+    ) in body
     assert [path for _, path, _ in github.file_requests] == [CONFIG_PATH]
     assert task_reader.keys == [CARD_KEY]
     # One extraction of the card and one check.
@@ -125,7 +131,7 @@ def test_card_is_stored_as_the_document_jira_key_with_its_version(tmp_path, llm_
     body = github.published[0][2]
     # The reviewer sees which card and which version were used (R-17).
     assert "#### Jira card: DRIFT-41, version 1" in body
-    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "Not checked: no requirement of this document is accepted yet." in body
     assert "**/drift approve jira:DRIFT-41**" in body
     # Only the extraction: nothing is accepted, so nothing is checked.
     assert llm_client.call_count == 1
@@ -223,7 +229,38 @@ def test_config_with_only_jira_checks_a_branch_with_a_key(tmp_path, llm_client):
 
     run_event(github, llm_client, tmp_path, read_tracker_task=FakeTaskReader())
 
-    assert "#### Jira card: DRIFT-41" in github.published[0][2]
+    body = github.published[0][2]
+    assert "#### Jira card: DRIFT-41" in body
+    # No documents entry, so nothing was left out.
+    assert "Not checked in this pull request" not in body
+
+
+def test_documents_whose_paths_the_pr_does_not_touch_are_not_named(tmp_path, llm_client):
+    config_text = f"documents:\n  - prd: {PRD_PATH}\n    paths: ['docs/**']\n{JIRA_LINE}"
+    github = make_branch_github(config_text=config_text)
+
+    run_event(github, llm_client, tmp_path, read_tracker_task=FakeTaskReader())
+
+    # The PR changes src/ only: the PRD would not be checked without the card either.
+    assert "Not checked in this pull request" not in github.published[0][2]
+
+
+def test_drift_check_comment_on_a_card_branch_checks_the_card(tmp_path, llm_client):
+    github = make_branch_github()
+    task_reader = FakeTaskReader()
+
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        event=make_comment_event(body="/drift check"),
+        read_tracker_task=task_reader,
+    )
+
+    body = github.published[0][2]
+    assert "#### Jira card: DRIFT-41" in body
+    assert "#### PRD:" not in body
+    assert task_reader.keys == [CARD_KEY]
 
 
 def test_config_with_only_jira_and_a_branch_without_a_key_publishes_nothing(tmp_path, llm_client):
@@ -240,7 +277,9 @@ def test_config_with_only_jira_and_a_branch_without_a_key_publishes_nothing(tmp_
 def test_card_not_found_is_said_in_the_pr_with_no_llm_call(tmp_path, llm_client):
     github = make_branch_github()
     task_reader = FakeTaskReader(
-        error=TrackerError("card DRIFT-41 not found in Jira (404), or the account cannot see it")
+        error=TaskNotFoundError(
+            "card DRIFT-41 not found in Jira (404), or the account cannot see it"
+        )
     )
 
     run_event(github, llm_client, tmp_path, read_tracker_task=task_reader)
@@ -249,6 +288,62 @@ def test_card_not_found_is_said_in_the_pr_with_no_llm_call(tmp_path, llm_client)
     assert "check not run" in body
     assert "card DRIFT-41 not found in Jira (404)" in body
     assert llm_client.call_count == 0
+
+
+def test_jira_failure_keeps_the_last_comment_and_fails_the_run(tmp_path, llm_client):
+    github = make_branch_github()
+    run_history = RecordingRunHistory()
+    storage = replace(make_file_storage(tmp_path), run_history=run_history)
+    run_event(github, llm_client, tmp_path, storage=storage, read_tracker_task=FakeTaskReader())
+    first_comment = github.published[0][2]
+    # A new push while Jira does not answer.
+    github.code_change = github.code_change.model_copy(update={"head_sha": "c" * 40})
+    calls_after_first_run = llm_client.call_count
+    task_reader = FakeTaskReader(
+        error=TrackerError("Jira did not answer in 20 s for card DRIFT-41; try again later")
+    )
+
+    run_event(github, llm_client, tmp_path, storage=storage, read_tracker_task=task_reader)
+
+    # Jira being down is not the PR's fault: the good comment stays and nothing is added to it.
+    assert len(github.published) == 1
+    assert github.published[0][2] == first_comment
+    assert github.created_comment_count == 1
+    assert llm_client.call_count == calls_after_first_run
+    # "failed", not "problem_comment": the delivery can be sent again once Jira answers.
+    assert [run.outcome for _, run in run_history.runs] == ["published", "failed"]
+    assert run_history.runs[1][1].error_type == "TrackerError"
+
+
+def test_decision_while_jira_is_down_is_answered_without_jira_text(tmp_path, llm_client):
+    github = make_branch_github()
+    store, storage = make_decision_storage(tmp_path)
+    run_event(github, llm_client, tmp_path, storage=storage, read_tracker_task=FakeTaskReader())
+    calls_after_first_run = llm_client.call_count
+    task_reader = FakeTaskReader(
+        error=TrackerError(
+            "cannot reach Jira at https://example.atlassian.net (ConnectError): check the network"
+        )
+    )
+
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+        event=make_comment_event(body=f"/drift approve {CARD_DOCUMENT}"),
+        read_tracker_task=task_reader,
+    )
+
+    # The decision is stored before the card is read, so the person must hear that it counts.
+    assert [decision[2] for decision in store.saved_decisions] == ["accepted", "accepted"]
+    body = github.published[-1][2]
+    assert "check not run" in body
+    assert "Accepted REQ-001, REQ-002 of jira:DRIFT-41" in body
+    assert "the Jira card of this branch could not be read (Jira did not answer)" in body
+    # Our own text only: Jira's message may name the site address.
+    assert "atlassian.net" not in body
+    assert llm_client.call_count == calls_after_first_run
 
 
 def test_card_without_done_when_is_said_in_the_pr_with_no_llm_call(tmp_path, llm_client):

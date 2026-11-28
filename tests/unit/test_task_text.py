@@ -146,8 +146,8 @@ def test_missing_or_empty_description_gives_empty_text():
 
 def test_hebrew_and_cyrillic_text_is_kept_as_it_is():
     # "Discount for customers" in Hebrew, "Discount from 100" in Russian.
-    hebrew = "הנחה ללקוחות"
-    cyrillic = "Скидка от 100"
+    hebrew = "\u05d4\u05e0\u05d7\u05d4 \u05dc\u05dc\u05e7\u05d5\u05d7\u05d5\u05ea"
+    cyrillic = "\u0421\u043a\u0438\u0434\u043a\u0430 \u043e\u0442 100"
     adf = document(bullet_list([paragraph(text(hebrew))], [paragraph(text(cyrillic))]))
 
     assert convert_adf_to_markdown(adf) == f"- {hebrew}\n- {cyrillic}\n"
@@ -211,6 +211,86 @@ def test_hash_line_inside_a_code_block_is_not_a_heading():
     markdown = "## Done when\n\n```\n# Process\n```\n\n- Rule.\n\n## Process\n\n- Not this.\n"
 
     assert find_done_when_sections(markdown) == ["## Done when\n\n```\n# Process\n```\n\n- Rule.\n"]
+
+
+def test_paragraph_that_starts_like_a_heading_keeps_the_rules_after_it():
+    adf = document(
+        heading(2, "Done when"),
+        paragraph(text("Cap is 10.")),
+        paragraph(text("# of retries is at most 3.")),
+        paragraph(text("Staff never get the discount.")),
+        heading(2, "Process"),
+        paragraph(text("Not this.")),
+    )
+
+    sections = find_done_when_sections(convert_adf_to_markdown(adf))
+
+    # The backslash keeps the line a paragraph, as in Markdown itself.
+    expected_section = (
+        "## Done when\n\nCap is 10.\n\n\\# of retries is at most 3.\n\n"
+        "Staff never get the discount.\n"
+    )
+    assert sections == [expected_section]
+
+
+def test_every_line_that_starts_like_a_heading_or_fence_is_escaped():
+    hard_break = {"type": "hardBreak"}
+    panel = {"type": "panel", "content": [paragraph(text("# in a panel"))]}
+    adf = document(
+        heading(2, "Done when"),
+        bullet_list([paragraph(text("First line"), hard_break, text("## Not a heading"))]),
+        paragraph(text("```not a fence")),
+        panel,
+        paragraph(text("Last rule.")),
+        heading(2, "Process"),
+    )
+
+    markdown = convert_adf_to_markdown(adf)
+
+    assert markdown == (
+        "## Done when\n\n- First line\n  \\## Not a heading\n\n\\```not a fence\n\n"
+        "\\# in a panel\n\nLast rule.\n\n## Process\n"
+    )
+    assert find_done_when_sections(markdown)[0].endswith("Last rule.\n")
+
+
+def test_line_after_a_rare_line_separator_is_escaped_too():
+    # U+2028 comes with text pasted from Word; splitlines() starts a new line after it.
+    adf = document(heading(2, "Done when"), paragraph(text("Cap is 10.\u2028# of retries")))
+
+    markdown = convert_adf_to_markdown(adf)
+
+    assert markdown == "## Done when\n\nCap is 10.\u2028\\# of retries\n"
+    # The cut joins its lines with "\n", so the section holds an ordinary line break there.
+    assert find_done_when_sections(markdown) == ["## Done when\n\nCap is 10.\n\\# of retries\n"]
+
+
+def test_text_that_does_not_read_as_markdown_structure_is_kept_as_it_is():
+    adf = document(paragraph(text("#tag and C# code")), paragraph(text("``two`` backticks")))
+
+    assert convert_adf_to_markdown(adf) == "#tag and C# code\n\n``two`` backticks\n"
+
+
+def test_backtick_fence_inside_a_code_block_does_not_end_it():
+    code_block = {
+        "type": "codeBlock",
+        "attrs": {"language": "markdown"},
+        "content": [text("```md\n## Process\n```")],
+    }
+    adf = document(
+        heading(2, "Done when"),
+        code_block,
+        paragraph(text("Rule after the code.")),
+        heading(2, "Process"),
+        paragraph(text("Not this.")),
+    )
+
+    sections = find_done_when_sections(convert_adf_to_markdown(adf))
+
+    # The fence is one backtick longer than the longest run inside the code.
+    assert sections == [
+        "## Done when\n\n````markdown\n```md\n## Process\n```\n````\n\nRule after the code.\n"
+    ]
 
 
 def test_text_without_done_when_gives_no_section():

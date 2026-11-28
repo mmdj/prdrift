@@ -4,8 +4,13 @@ Jira Cloud sends a card's description as ADF, a JSON tree of nodes: a "doc" hold
 (paragraph, heading, lists, code block), and blocks hold inline "text" nodes with marks (bold,
 code, link). Pure functions, no I/O. A node this module does not know becomes its plain text:
 the description is written by people, and one new kind of node must not stop a check.
+
+The section is cut from the Markdown, so text written by people must never read as Markdown
+structure there: a line of text that starts like a heading or a code fence gets a backslash, and
+a code block gets a fence longer than any run of backticks inside it.
 """
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -72,6 +77,33 @@ def collect_plain_text(node: Mapping[str, Any]) -> str:
     return plain_text
 
 
+def starts_like_markdown_structure(line: str) -> bool:
+    """True for a line that find_done_when_sections() would read as a heading or a code fence."""
+    stripped_line = line.strip()
+    if get_markdown_heading_level(stripped_line) is not None:
+        return True
+    return stripped_line.startswith(CODE_FENCE)
+
+
+def escape_line_starts(text: str) -> str:
+    """Return the text with a backslash before each line start that reads as a heading or fence.
+
+    A paragraph like "# of retries is at most 3." would otherwise end the "Done when" section and
+    drop the rules after it. Markdown shows "\\#" as "#", and a quote of the line without the
+    backslash is still found in it, so grounding is not affected.
+    """
+    escaped_lines = []
+    # splitlines() like find_done_when_sections(), so a rare separator such as U+2028 in pasted
+    # text cannot start a line that is not escaped; keepends=True keeps every separator as it was.
+    for line in text.splitlines(keepends=True):
+        if starts_like_markdown_structure(line):
+            indent_length = len(line) - len(line.lstrip())
+            escaped_lines.append(line[:indent_length] + "\\" + line[indent_length:])
+        else:
+            escaped_lines.append(line)
+    return "".join(escaped_lines)
+
+
 def render_text_node(node: Mapping[str, Any]) -> str:
     """Return one text node as Markdown, with its bold, code and link marks."""
     text = get_node_text(node)
@@ -94,7 +126,7 @@ def render_text_node(node: Mapping[str, Any]) -> str:
 
 
 def render_inline(nodes: list[Mapping[str, Any]]) -> str:
-    """Return the inline children of a paragraph or heading as one Markdown line."""
+    """Return the inline children of a paragraph or heading as Markdown text, one line per break."""
     pieces = []
     for node in nodes:
         node_type = node.get("type")
@@ -104,7 +136,8 @@ def render_inline(nodes: list[Mapping[str, Any]]) -> str:
             pieces.append("\n")
         else:
             pieces.append(collect_plain_text(node))
-    return "".join(pieces)
+    # A line break inside a paragraph starts a new line, so each line is escaped, not only the first.
+    return escape_line_starts("".join(pieces))
 
 
 def indent_following_lines(text: str, indent: str) -> str:
@@ -148,12 +181,22 @@ def render_heading(node: Mapping[str, Any]) -> str:
     return "#" * level + " " + text
 
 
+def choose_code_fence(code: str) -> str:
+    """Return a fence of backticks longer than any run of backticks in the code, 3 at least."""
+    # Markdown closes a code block only with a fence at least as long as the one that opened it,
+    # so a "```" line inside the code (a Markdown example) cannot close it.
+    longest_run = max((len(run) for run in re.findall("`+", code)), default=0)
+    return "`" * max(len(CODE_FENCE), longest_run + 1)
+
+
 def render_code_block(node: Mapping[str, Any]) -> str:
     """Return a code block between fences, with its language when the card names one."""
     language = get_attributes(node).get("language")
     if not isinstance(language, str):
         language = ""
-    return f"{CODE_FENCE}{language}\n{collect_plain_text(node)}\n{CODE_FENCE}"
+    code = collect_plain_text(node)
+    fence = choose_code_fence(code)
+    return f"{fence}{language}\n{code}\n{fence}"
 
 
 def render_block(node: Mapping[str, Any]) -> str:
@@ -171,7 +214,7 @@ def render_block(node: Mapping[str, Any]) -> str:
         return render_code_block(node)
     if node_type == "rule":
         return "---"
-    return collect_plain_text(node).strip()
+    return escape_line_starts(collect_plain_text(node).strip())
 
 
 def convert_adf_to_markdown(document: Mapping[str, Any] | None) -> str:
@@ -183,6 +226,14 @@ def convert_adf_to_markdown(document: Mapping[str, Any] | None) -> str:
     if not markdown:
         return ""
     return markdown + "\n"
+
+
+def get_fence_length(stripped_line: str) -> int:
+    """Return the number of backticks a code fence line starts with, or 0 for any other line."""
+    fence_length = len(stripped_line) - len(stripped_line.lstrip("`"))
+    if fence_length >= len(CODE_FENCE):
+        return fence_length
+    return 0
 
 
 def is_done_when_heading(heading_line: str) -> bool:
@@ -200,14 +251,20 @@ def find_done_when_sections(markdown: str) -> list[str]:
     sections: list[str] = []
     section_lines: list[str] | None = None
     section_level = 0
-    is_in_code_block = False
+    # The length of the fence that opened the code block we are in; 0 outside a code block.
+    open_fence_length = 0
     for line in markdown.splitlines():
         stripped_line = line.strip()
+        fence_length = get_fence_length(stripped_line)
         heading_level = None
-        if stripped_line.startswith(CODE_FENCE):
-            is_in_code_block = not is_in_code_block
-        elif not is_in_code_block:
-            heading_level = get_markdown_heading_level(stripped_line)
+        if open_fence_length == 0:
+            if fence_length > 0:
+                open_fence_length = fence_length
+            else:
+                heading_level = get_markdown_heading_level(stripped_line)
+        elif fence_length >= open_fence_length and not stripped_line.strip("`"):
+            # Only a line of backticks as long as the opening fence or longer closes the block.
+            open_fence_length = 0
 
         if heading_level is not None:
             is_done_when = is_done_when_heading(stripped_line)

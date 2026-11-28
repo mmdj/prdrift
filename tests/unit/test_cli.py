@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -343,6 +344,17 @@ def test_bad_name_is_a_usage_error(tmp_path, monkeypatch, capsys):
     assert "--name must not start or end with a space" in capsys.readouterr().err
 
 
+def test_name_of_a_jira_card_cannot_be_taken_by_a_file(tmp_path, monkeypatch, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["ingest", str(prd_path), "--name", "jira:DRIFT-41"])
+
+    assert exit_info.value.code == 2
+    assert "--name must not start with 'jira:', which names Jira cards" in capsys.readouterr().err
+
+
 def make_ledger_entry(provider, model, input_tokens, cost_usd, duration_ms, is_ok=True):
     return LedgerEntry(
         timestamp="2026-10-19T10:00:00+00:00",
@@ -660,6 +672,21 @@ def test_approve_asks_only_about_waiting_requirements(monkeypatch, capsys):
         (7, "REQ-003", "not_a_requirement", "pm-bob", "cli"),
     ]
     assert "saved: 1 accepted, 1 not a requirement, 0 still waiting" in output
+    # A PRD written by people carries no AI-extracted note.
+    assert "AI-extracted" not in output
+
+
+def test_approve_of_a_jira_card_says_its_requirements_are_ai_extracted(monkeypatch, capsys):
+    review_state = make_review_state([GIFT_CARDS])
+    card_snapshot = review_state.newest.snapshot.model_copy(
+        update={"source_kind": "jira", "source_name": "DRIFT-41"}
+    )
+    newest = review_state.newest.model_copy(update={"snapshot": card_snapshot})
+    use_decision_store(monkeypatch, review_state.model_copy(update={"newest": newest}), ["s"])
+
+    assert cli.main(["approve", "pricing"]) == 0
+
+    assert cli.JIRA_SOURCE_NOTE.format(key="DRIFT-41") in capsys.readouterr().out
 
 
 def test_all_lists_the_accepted_requirements_too(monkeypatch, capsys):
@@ -986,7 +1013,7 @@ def test_card_without_done_when_fails_with_exit_code_1_and_no_llm_call(monkeypat
     assert exit_code == 1
     assert error_lines == [
         (
-            "error: MissingDoneWhenError: card DRIFT-41 has no 'Done when' section: PRDrift reads "
+            "error: card DRIFT-41 has no 'Done when' section: PRDrift reads "
             "the requirements of a card only from it"
         )
     ]
@@ -1002,20 +1029,40 @@ def test_card_without_done_when_fails_with_exit_code_1_and_no_llm_call(monkeypat
     ],
 )
 def test_jira_error_is_one_line_without_traceback_or_token(
-    monkeypatch, capsys, status_code, expected_error
+    monkeypatch, capsys, caplog, status_code, expected_error
 ):
     monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(config, "SHOW_TRACEBACK", False)
     use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
     use_fake_jira(monkeypatch, answer_jira_with(status_code, {"errorMessages": ["no"]}))
 
-    exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+    with caplog.at_level(logging.DEBUG):
+        exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
 
     error_output = capsys.readouterr().err
     assert exit_code == 1
     assert error_output.startswith(expected_error)
     assert len(error_output.strip().splitlines()) == 1
-    assert "Traceback" not in error_output
     assert JIRA_TOKEN not in error_output
+    # The log handler writes to the real stderr, which capsys does not see: so no log record may
+    # carry a traceback, even at DEBUG (the level of the development mode).
+    assert all(record.exc_info is None for record in caplog.records)
+    assert JIRA_TOKEN not in caplog.text
+
+
+def test_traceback_of_an_expected_error_only_when_asked_for(monkeypatch, caplog):
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(config, "SHOW_TRACEBACK", True)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    use_fake_jira(monkeypatch, answer_jira_with(404, {"errorMessages": ["no"]}))
+
+    with caplog.at_level(logging.DEBUG):
+        exit_code = cli.main(["ingest", "--jira", "DRIFT-41"])
+
+    assert exit_code == 1
+    [record] = [record for record in caplog.records if record.exc_info is not None]
+    assert record.getMessage() == "ingest failed"
+    assert JIRA_TOKEN not in caplog.text
 
 
 def test_jira_timeout_is_one_line(monkeypatch, capsys):
@@ -1056,7 +1103,7 @@ def test_missing_jira_settings_fail_with_exit_code_1(monkeypatch, capsys):
             ["ingest", "--jira", "DRIFT-41", "--name", "pricing"],
             "--name cannot be used with it",
         ),
-        (["ingest", "--jira", "DRIFT"], "--jira: a Jira key looks like DRIFT-41"),
+        (["ingest", "--jira", "DRIFT"], "argument --jira: a Jira key looks like DRIFT-41"),
         (["ingest"], "give a PRD file or --jira {KEY}"),
     ],
 )

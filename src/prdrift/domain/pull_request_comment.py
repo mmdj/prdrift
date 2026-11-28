@@ -41,8 +41,16 @@ NOT_APPROVED_NOTE = (
     "Checked against a requirement list that nobody approved: this PRDrift server keeps no "
     "approvals (PRDRIFT\\_STORAGE=files)."
 )
-NOTHING_ACCEPTED_NOTE = "Not checked: no requirement of this PRD is accepted yet."
-ALL_REJECTED_NOTE = "Not checked: every requirement of this PRD is marked as not a requirement."
+NOTHING_ACCEPTED_NOTE = "Not checked: no requirement of this document is accepted yet."
+ALL_REJECTED_NOTE = (
+    "Not checked: every requirement of this document is marked as not a requirement."
+)
+# Above the sections when the branch links a Jira card: the documents linked by paths are not
+# checked then, and a reviewer must see it (the branch name is written by the PR author, R-17).
+SKIPPED_DOCUMENTS_NOTE = (
+    "Not checked in this pull request, because the branch links Jira card {key}: {names} "
+    "(linked by paths in .prdrift.yml). A branch without the card key is checked against them."
+)
 # Under the heading of a Jira card's section (PRD F-05): a person reads the list before it counts.
 TASK_SOURCE_NOTE = (
     "Requirements AI-extracted from the 'Done when' section of the card, not written by a human."
@@ -363,16 +371,25 @@ def render_pull_request_comment(
     model: str,
     cost_usd: float | None,
     decision_message: str | None = None,
+    task_key: str | None = None,
+    skipped_document_names: Sequence[str] = (),
 ) -> str:
     """Return the Markdown body of the PR comment: marker, one section per PRD, footer.
 
     decision_message is the answer to /drift approve or /drift reject, shown above the sections.
+    skipped_document_names are the documents linked by paths that the Jira card task_key replaced.
     """
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
     heading = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n"
     if decision_message is not None:
         # The message holds a document name from the comment, so it is made safe.
         heading += f"{make_list_item(decision_message)}\n\n"
+    if task_key is not None and skipped_document_names:
+        # The key comes from the branch name and the names from .prdrift.yml: made safe too.
+        skipped_note = SKIPPED_DOCUMENTS_NOTE.format(
+            key=task_key, names=", ".join(skipped_document_names)
+        )
+        heading += f"{make_list_item(skipped_note)}\n\n"
     main_part = f"{heading}{sections}"
     # The commit tells a reader when a newer push has made this comment out of date. head_sha,
     # run_id, provider and model are ours, not the model's, so they go in as they are.

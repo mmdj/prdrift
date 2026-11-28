@@ -35,6 +35,10 @@ if RUN_MODE == "development":
 else:
     LOG_LEVEL = "WARNING"
 
+# 1 = the command line also prints the traceback of an expected error (a missing card, a database
+# that is down). Off by default in both modes: the user gets one line, a developer asks for more.
+SHOW_TRACEBACK = os.environ.get("PRDRIFT_SHOW_TRACEBACK") == "1"
+
 # LLM provider for the command-line entry points. Not checked here: the provider list lives in
 # adapters/llm/factory.py, and make_llm_client() rejects an unknown name before any LLM call.
 # Checking at import time would break every program that imports config and never uses this
@@ -220,6 +224,9 @@ MAX_GLOB_RECURSIVE_SEGMENTS = 2
 MAX_REPOSITORY_PATTERNS = 100
 # A registered document name is a short label like "pricing"; a long one is a mistake.
 MAX_DOCUMENT_NAME_CHARACTERS = 200
+# Jira cards are registered as "jira:{KEY}" ("prdrift ingest --jira", the PR's branch key), so no
+# other document may take a name with this start.
+JIRA_DOCUMENT_PREFIX = "jira:"
 # A Jira project key: a capital letter, then capitals, digits or "_" ("DRIFT"). Jira allows up to
 # 255 characters, but its default limit is 10.
 JIRA_PROJECT_KEY_PATTERN = r"^[A-Z][A-Z0-9_]+$"
@@ -273,6 +280,13 @@ def check_document_name(name: str) -> str:
     # Refused, not trimmed: " pricing" would silently name another document than "pricing".
     if name != name.strip():
         raise ValueError(f"must not start or end with a space, got {name!r}")
+    # A file under "jira:DRIFT-41" would become one more version of that card, and its approvals
+    # would mix with the card's. casefold(): "Jira:DRIFT-41" reads as the same name to people.
+    if name.casefold().startswith(JIRA_DOCUMENT_PREFIX):
+        raise ValueError(
+            f"must not start with '{JIRA_DOCUMENT_PREFIX}', which names Jira cards "
+            f"('prdrift ingest --jira {{KEY}}'), got {name!r}"
+        )
     if len(name) > MAX_DOCUMENT_NAME_CHARACTERS:
         raise ValueError(f"must be at most {MAX_DOCUMENT_NAME_CHARACTERS} characters long")
     return name

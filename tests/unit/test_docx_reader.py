@@ -263,16 +263,16 @@ def test_picture_becomes_a_placeholder_with_its_alt_text(tmp_path):
     document.add_picture(io.BytesIO(ONE_PIXEL_PNG))
     picture_properties = next(document.paragraphs[-1]._p.iter(qn("wp:docPr")))
     picture_properties.set("name", "image3.png")
-    picture_properties.set("descr", "Рис. 1")
-    document.add_paragraph("Рис. 1")
+    picture_properties.set("descr", "\u0420\u0438\u0441. 1")
+    document.add_paragraph("\u0420\u0438\u0441. 1")
     path = tmp_path / "figure.docx"
     document.save(str(path))
     assert read_docx_snapshot(path).markdown.splitlines() == [
         "The system talks to these services:",
         "",
-        "[Figure: Рис. 1 (image3.png) — not transcribed]",
+        "[Figure: \u0420\u0438\u0441. 1 (image3.png) — not transcribed]",
         "",
-        "Рис. 1",
+        "\u0420\u0438\u0441. 1",
     ]
 
 

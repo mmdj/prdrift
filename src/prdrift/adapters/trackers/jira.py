@@ -10,7 +10,12 @@ from typing import Any, Self
 
 import httpx
 
-from prdrift.application.task_documents import TrackerError, TrackerTask, check_jira_issue_key
+from prdrift.application.task_documents import (
+    TaskNotFoundError,
+    TrackerError,
+    TrackerTask,
+    check_jira_issue_key,
+)
 from prdrift.config import JiraSettings
 
 logger = logging.getLogger(__name__)
@@ -51,7 +56,7 @@ def raise_for_error_status(response: httpx.Response, key: str) -> None:
         raise TrackerError(f"Jira refused access to card {key} (403): check the account's access")
     if status_code == 404:
         # Jira answers 404, not 403, for a card the account cannot see.
-        raise TrackerError(f"card {key} not found in Jira (404), or the account cannot see it")
+        raise TaskNotFoundError(f"card {key} not found in Jira (404), or the account cannot see it")
     if status_code == 429 or status_code >= 500:
         raise TrackerError(f"Jira failed on card {key} (HTTP {status_code}); try again later")
     raise TrackerError(f"Jira answered HTTP {status_code} for card {key}")

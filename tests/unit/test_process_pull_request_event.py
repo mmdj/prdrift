@@ -1079,7 +1079,7 @@ def test_document_with_nothing_accepted_is_not_checked(tmp_path, llm_client):
     run_event(github, llm_client, tmp_path, storage=storage)
 
     body = github.published[0][2]
-    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "Not checked: no requirement of this document is accepted yet." in body
     assert "Version 1: 2 requirements waiting for a decision" in body
     assert "- New REQ-001: Orders of 100 get 10% off." in body
     assert "**/drift approve pricing**" in body
@@ -1139,7 +1139,7 @@ def test_first_prd_file_is_extracted_but_not_checked(tmp_path, llm_client):
     run_event(github, llm_client, tmp_path, storage=storage)
 
     body = github.published[0][2]
-    assert "Not checked: no requirement of this PRD is accepted yet." in body
+    assert "Not checked: no requirement of this document is accepted yet." in body
     assert "**/drift approve docs/pricing.md**" in body
     assert llm_client.call_count == 1
 

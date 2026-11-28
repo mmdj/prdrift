@@ -269,6 +269,9 @@ def test_document_with_neither_a_name_nor_a_file_fails(tmp_path):
         ("''", "must not be empty"),
         ("' pricing'", "must not start or end with a space"),
         ("x" * 201, "must be at most 200 characters long"),
+        # The names of Jira cards: a file under one would become a version of the card.
+        ("'jira:DRIFT-41'", "must not start with 'jira:', which names Jira cards"),
+        ("'Jira:DRIFT-41'", "must not start with 'jira:', which names Jira cards"),
     ],
 )
 def test_bad_document_name_fails(tmp_path, bad_name, expected_problem):

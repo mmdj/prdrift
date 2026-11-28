@@ -395,15 +395,19 @@ moves a card or changes a field. Comments, subtasks and free task text are not r
 
 4. Start the branch name with the card key: `DRIFT-41` or `DRIFT-41-add-cap`. On a PR event and on
    `/drift check` the server reads the card again, and the PR is checked against the card's
-   accepted requirements only, instead of the `documents` entries. Accept them in the PR with
+   accepted requirements only, instead of the `documents` entries; the comment names the entries
+   whose paths the PR touches as not checked. Accept them in the PR with
    `/drift approve jira:DRIFT-41` (this works only on the PR whose branch links that card). The
    comment section is headed "Jira card: DRIFT-41, version N".
 
 A key of another project, a key later in the name (`feature/DRIFT-41`) or a key glued to more
 text (`DRIFT-41x`) links nothing: the branch name is written by the PR author, so only cards of the
 configured project count. Without `jira:` in the config, Jira is never called. A card that is not
-found, a card without "Done when", Jira not answering and a server without a Jira login each give
-one line in the PR comment and no LLM call.
+found, a card without "Done when" and a server without a Jira login each give one line in the PR
+comment and no LLM call. Jira not answering or refusing the login is the server's problem: it is
+logged, the PR keeps its last comment, and the delivery can be sent again from GitHub; a
+`/drift approve` or `/drift reject` written then is stored and answered with a line that the check
+did not run.
 
 ## Repository config
 

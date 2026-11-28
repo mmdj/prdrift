@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from prdrift.config import JIRA_DOCUMENT_PREFIX
 from prdrift.domain.models import Snapshot
 from prdrift.domain.snapshot import build_markdown_anchors, compute_sha256
 from prdrift.domain.task_text import convert_adf_to_markdown, find_done_when_sections
@@ -20,9 +21,7 @@ from prdrift.domain.task_text import convert_adf_to_markdown, find_done_when_sec
 logger = logging.getLogger(__name__)
 
 # A Jira issue key: the project key (a capital letter, then capitals, digits or "_") and a number.
-JIRA_ISSUE_KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]+-[1-9][0-9]*$")
-# A card is registered as document "jira:DRIFT-41", for "/drift approve jira:DRIFT-41".
-JIRA_DOCUMENT_PREFIX = "jira:"
+JIRA_ISSUE_KEY_PATTERN = re.compile(r"[A-Z][A-Z0-9_]+-[1-9][0-9]*")
 
 
 class TrackerTask(BaseModel):
@@ -40,6 +39,14 @@ class TrackerError(Exception):
     """The tracker could not give the task: one line for the user, never with the token in it."""
 
 
+class TaskNotFoundError(TrackerError):
+    """The tracker has no task with this key, or the account cannot see it.
+
+    The only tracker error said in the PR: a wrong key is the PR's business. A login that fails,
+    a timeout or a tracker that is down is not, so those stay in the server log.
+    """
+
+
 class MissingDoneWhenError(ValueError):
     """The task has no "Done when" section, or it is empty: nothing to check a PR against."""
 
@@ -51,8 +58,9 @@ TaskReader = Callable[[str], TrackerTask]
 
 def check_jira_issue_key(key: str) -> str:
     """Return the key unchanged if it looks like "DRIFT-41"; raise ValueError otherwise."""
-    # The key goes into the URL path of the Jira request, so nothing else may pass.
-    if not JIRA_ISSUE_KEY_PATTERN.match(key):
+    # The key goes into the URL path of the Jira request, so nothing else may pass. fullmatch(),
+    # not match() with "$": "$" also matches before a final "\n", so "DRIFT-41\n" would pass.
+    if not JIRA_ISSUE_KEY_PATTERN.fullmatch(key):
         raise ValueError(f"a Jira key looks like DRIFT-41, got {key!r}")
     return key
 

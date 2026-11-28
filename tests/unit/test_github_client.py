@@ -348,7 +348,9 @@ def test_a_timeout_is_a_temporary_error():
         client.get_pull_request_change(REPOSITORY, 1)
 
 
-@pytest.mark.parametrize("repository", ["octo-sandbox", "owner/..", "owner/repo/../x", "a b/c"])
+@pytest.mark.parametrize(
+    "repository", ["octo-sandbox", "owner/..", "owner/repo/../x", "a b/c", "owner/repo\n"]
+)
 def test_a_bad_repository_name_is_refused_before_any_request(repository):
     handler = serve_pull_request()
     with make_client(handler) as client, pytest.raises(ValueError, match="owner/repo"):

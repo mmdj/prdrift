@@ -66,13 +66,14 @@ MINIMIZE_COMMENT_MUTATION = (
 MAX_FILE_BYTES = 1_000_000
 # The repository goes into the URL path, so only the characters GitHub allows in names pass;
 # "." and ".." as the repository name are refused below, they would change the path.
-REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
+REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 
 
 def check_repository(repository: str) -> None:
     """Raise ValueError unless repository looks like "owner/repo"."""
     repository_name = repository.partition("/")[2]
-    if not REPOSITORY_PATTERN.match(repository) or repository_name in (".", ".."):
+    # fullmatch(), not match() with "$": "$" also matches before a final "\n".
+    if not REPOSITORY_PATTERN.fullmatch(repository) or repository_name in (".", ".."):
         raise ValueError(f"repository must look like owner/repo, got {repository!r}")
 
 
