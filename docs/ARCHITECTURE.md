@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.13.0 · **Date:** 2026-11-26 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.16.0 (what and why) ·
+**Version:** 2.14.0 · **Date:** 2026-11-28 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.17.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, May 2027)**
@@ -211,7 +211,7 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 local files, Postgres (M2; snapshots and requirement sets); `CheckCache` and `Ledger` — local
 files, Postgres (M2; the exact cache and the LLM ledger); `PullRequestLock` — a lock per PR
 in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `PullRequestCommentStore` — local files, Postgres (M2, ADR-0020: our comment of each PR by id); `SourceDocumentStore` —
-Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira; `DiffSource` — local git,
+Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira (until the second tracker, Jira's one read of a card is a plain `TrackerTask` and a reader function passed in by the entry point, ADR-0021); `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
 and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
 fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
@@ -360,7 +360,7 @@ repository stay files in `data/sources/` either way. Every other table above wai
 ## 8. Cross-cutting concerns
 
 **Security** — webhook HMAC; OAuth with least-privilege scopes for Asana, Google (`drive.file` +
-Picker, ADR-0007), Jira (week 16+); OAuth refresh tokens stored encrypted;
+Picker, ADR-0007), Jira (week 16+); OAuth refresh tokens stored encrypted; until then Jira is read only, with an API token from the environment for one GET per card (ADR-0021: an account that sees only the checked projects, or a token with the read scope only);
 GitHub App installation tokens in production, fine-grained PAT only on the sandbox repo before
 week 23; JWT for the API; secrets from env / Secrets Manager; repositories never cloned; client
 code never executed on our infrastructure (AP-13); OWASP API Top 10 review at week 16.
@@ -447,7 +447,7 @@ recorded the merge. The current flow file by file: [`FLOW.md`](FLOW.md).
 | 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/s3_files.py`; Postgres Row-Level Security on every tenant table + a non-owner app role; `adapters/documents/docx_writer.py` (tracked changes); Google Docs comment write-back |
 | 21 | M7 | `entrypoints/lambda_ingress.py`, `adapters/queue/sqs.py`, EventBridge scheduler; interim dashboard in Streamlit; `domain/report.py` + `adapters/export/report_markdown.py` |
 | 22 | M7 | `adapters/llm/bedrock.py`; MCP server on AWS; CD |
-| 23 | M7 | GitHub App; `adapters/trackers/jira.py` |
+| 23 | M7 | GitHub App; `adapters/trackers/jira.py` grows to the full adapter (comments, subtasks, writes; reading one card's "Done when" built 2026-11-28, ADR-0021) |
 | 24–30 | M8 | `web/`; `demo/` removed |
 
 ---

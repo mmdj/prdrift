@@ -356,12 +356,61 @@ stay for the audit.
 The default file storage keeps no decisions: there a check uses the newest list, and the comment
 says that nobody approved it.
 
+## Check a PR against its Jira card
+
+A Jira card can be the requirements of its pull request, with no PRD file
+([ADR-0021](docs/adr/0021-jira-card-as-first-tracker-source.md)). This is meant for cards written
+to one template: only the section under the heading "Done when" is read (up to the next heading of
+the same level), so "Process" or "Implementation notes" never become requirements. A card without
+that section fails with one line and no LLM call. PRDrift only reads Jira: it never comments,
+moves a card or changes a field. Comments, subtasks and free task text are not read yet.
+
+1. Put the Jira login into `.env` (see `.env.example`):
+
+   ```bash
+   PRDRIFT_JIRA_BASE_URL=https://{site}.atlassian.net
+   PRDRIFT_JIRA_EMAIL={email of the account PRDrift reads with}
+   PRDRIFT_JIRA_API_TOKEN={API token of that account}
+   ```
+
+   Create the token at <https://id.atlassian.com/manage-profile/security/api-tokens>. A classic
+   token can do everything its account can, so use an account that sees only the projects you
+   check. The token never goes into `.prdrift.yml`, logs or error lines.
+2. Register a card by hand, if you want to see its requirements first (needs
+   `PRDRIFT_STORAGE=postgres`):
+
+   ```bash
+   uv run --env-file .env prdrift ingest --jira DRIFT-41
+   uv run --env-file .env prdrift approve jira:DRIFT-41
+   ```
+
+   The card becomes the document `jira:DRIFT-41`. Its requirements are marked as AI-extracted from
+   task text. A changed card is a new version; decisions on unchanged sentences stay.
+3. Name the Jira project in `.prdrift.yml` on the base branch:
+
+   ```yaml
+   jira:
+     project: DRIFT
+   ```
+
+4. Start the branch name with the card key: `DRIFT-41` or `DRIFT-41-add-cap`. On a PR event and on
+   `/drift check` the server reads the card again, and the PR is checked against the card's
+   accepted requirements only, instead of the `documents` entries. Accept them in the PR with
+   `/drift approve jira:DRIFT-41` (this works only on the PR whose branch links that card). The
+   comment section is headed "Jira card: DRIFT-41, version N".
+
+A key of another project, a key later in the name (`feature/DRIFT-41`) or a key glued to more
+text (`DRIFT-41x`) links nothing: the branch name is written by the PR author, so only cards of the
+configured project count. Without `jira:` in the config, Jira is never called. A card that is not
+found, a card without "Done when", Jira not answering and a server without a Jira login each give
+one line in the PR comment and no LLM call.
+
 ## Repository config
 
 A repository keeps its settings in `.prdrift.yml`: which PRD covers which code, ignored paths,
 critical categories, the budget per PR check and the triggers (PRD F-13). Every field is optional;
 [`cases/prdrift.yml`](cases/prdrift.yml) is a commented example. Today the webhook uses `documents`,
-`ignored_paths` and `triggers`; `critical_categories` and `budget_usd_per_pr` are checked but not
+`ignored_paths`, `triggers` and `jira` (see "Check a PR against its Jira card"); `critical_categories` and `budget_usd_per_pr` are checked but not
 used yet.
 
 ```bash
@@ -390,22 +439,25 @@ code 1.
 
 ### PRDrift checks its own PRs
 
-This repository has its own [`.prdrift.yml`](.prdrift.yml): one entry `document: current-task` for
-`src/**` and `tests/**`, and `triggers.on_pull_request: false`, so only a `/drift check` comment
-starts a check. A chosen task goes through a pull request like this:
+This repository has its own [`.prdrift.yml`](.prdrift.yml): `jira: {project: DRIFT}`, one entry
+`document: current-task` for `src/**` and `tests/**`, and `triggers.on_pull_request: false`, so only
+a `/drift check` comment starts a check. A chosen task goes through a pull request like this:
 
-1. Write the task's requirements as numbered plain English sentences (like
-   [`cases/criteria.md`](cases/criteria.md)) in a Markdown file outside the repository, and
-   register them: `uv run --env-file .env prdrift ingest {file} --name current-task`. Each task
-   is a new version of the same document.
-2. Code on a branch, open a pull request to `main`.
-3. In the pull request, accept the requirements with `/drift approve current-task`; the check runs
-   right after. Later pushes are checked again with `/drift check`.
-4. Squash merge.
+1. Code on a branch named after the Jira card, `DRIFT-N-{slug}`, and open a pull request to `main`.
+2. In the pull request, comment `/drift check`: the server reads the card and extracts the
+   requirements of its "Done when" section. Accept them with `/drift approve jira:DRIFT-N`; the
+   check runs right after. Later pushes are checked again with `/drift check`.
+3. Squash merge.
+
+Work without a card uses the fallback `current-task`: write the requirements as numbered plain
+English sentences (like [`cases/criteria.md`](cases/criteria.md)) in a Markdown file outside the
+repository, register them with `uv run --env-file .env prdrift ingest {file} --name current-task`,
+use a branch without a card key, and accept them with `/drift approve current-task`.
 
 No requirements file is committed: PRDrift reads the config from the base branch on purpose, and
-the requirements come from the registered document. The webhook needs this repository in the
-GitHub token and a webhook with the same secret (see "GitHub webhook").
+the requirements come from the card or the registered document. The webhook needs this repository
+in the GitHub token, a webhook with the same secret (see "GitHub webhook") and the Jira login in
+the server's `.env`.
 
 ## Security
 

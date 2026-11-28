@@ -35,5 +35,11 @@ triggers:
   on_pull_request: true   # every opened or updated PR
   comment_command: true   # the "/drift check" comment in a PR
 
+# Optional: the Jira project of this repository's cards. A branch named "DRIFT-41-{slug}" is then
+# checked against the "Done when" section of card DRIFT-41 instead of the documents above.
+# Keys of other projects are ignored. The Jira login comes from the server's .env.
+jira:
+  project: DRIFT
+
 # No secrets here (API keys, tokens): this file is committed and readable by everyone with access
 # to the repository. Secrets go to the environment (.env).

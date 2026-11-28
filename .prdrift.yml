@@ -1,7 +1,10 @@
 # PRDrift checks its own pull requests (see "PRDrift checks its own PRs" in README.md).
-# The requirements of the task in progress are registered as the document "current-task"
+# A branch named "DRIFT-N-{slug}" is checked against Jira card DRIFT-N (its "Done when" section).
+# A branch without a card key falls back to the document "current-task"
 # ("prdrift ingest {file} --name current-task"); no requirements file lives in this repository.
 version: 1
+jira:
+  project: DRIFT
 documents:
   - document: current-task
     paths:
