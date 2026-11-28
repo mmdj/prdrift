@@ -1,7 +1,7 @@
 # ADR-0007 — Platform limits: Google Docs write-back and scopes, AWS account timing
 
 **Date:** 2026-09-24 · **Status:** accepted · **Amends:** ADR-0004 decision 5 · **PRD:** 2.2.0 ·
-**Amended:** 2026-11-26 (decision 1: revision check on the edit)
+**Amended:** 2026-11-26, 2026-11-28 (decision 1: revision check on the edit)
 
 ## Context
 
@@ -25,10 +25,13 @@ A pre-mortem on 2026-09-24 checked platform facts that the PRD 2.0 design depend
    approves the exact change in the dashboard; the edited range is highlighted and labelled
    "AI edit, approved by <PM>"; revert is possible from version history. Fallback: a document-level
    comment quoting the passage with a heading link. docx tracked changes remain the full write-back
-   path. **Amendment 2026-11-26:** the edit is sent with
-   `writeControl.requiredRevisionId` set to the document revision the PM's decision was made on.
-   If the document changed since then, the Docs API rejects the whole batch; PRDrift does not
-   retry it automatically (a retry would apply the edit to text the PM never saw) but creates a new
+   path. **Amendment 2026-11-26, corrected 2026-11-28:** the decision keeps a hash of the passage
+   the PM saw, not a revision id: Google guarantees a returned revision id for 24 hours only and
+   for the user who read it, and a PM may decide days later. Right before the edit PRDrift reads
+   the document again with the PM's token. The passage unchanged → the edit is sent with
+   `writeControl.requiredRevisionId` set to that fresh revision, so a change between the read and
+   the write makes the Docs API reject the whole batch. The passage changed, or the batch is
+   rejected → no automatic retry (a retry would apply the edit to text the PM never saw), but a new
    clarification request that shows the changed passage and asks again.
 2. **Google access** uses the `drive.file` scope with Google Picker (the user selects each file), not
    the restricted `drive` scope. The OAuth app is published (not left in Testing) before any demo.
@@ -42,7 +45,8 @@ A pre-mortem on 2026-09-24 checked platform facts that the PRD 2.0 design depend
 
 - Google Docs write-back is less elegant than Word tracked changes but honest and approved.
 - A document edited by someone between the decision and the write gets no blind edit; the PM
-  answers once more instead (amendment 2026-11-26).
+  answers once more instead (amendment 2026-11-26). A decision taken days after the read still
+  works, because no stale revision id is sent (correction 2026-11-28).
 - Using `drive.file` means the product sees only files explicitly picked — also a privacy selling
   point.
 - The demo's hosting after the free plan is an explicit decision, not a surprise account closure.
@@ -50,5 +54,6 @@ A pre-mortem on 2026-09-24 checked platform facts that the PRD 2.0 design depend
 ## Sources
 
 developers.google.com/workspace/drive/api/guides/manage-comments;
-developers.google.com/workspace/docs/api/reference/rest/v1/documents/batchUpdate (`WriteControl`); aws.amazon.com "AWS Free Tier now
+developers.google.com/workspace/docs/api/reference/rest/v1/documents/batchUpdate (`WriteControl`);
+developers.google.com/workspace/docs/api/reference/rest/v1/documents (`revisionId`: valid 24 hours, one user); aws.amazon.com "AWS Free Tier now
 offers $200 in credits and 6-month free plan" (July 2025).

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from prdrift.adapters.storage import local_files
-from prdrift.adapters.storage.delivery_status import STALE_DELIVERY_AFTER
+from prdrift.adapters.storage.delivery_status import DELIVERY_HEARTBEAT, STALE_DELIVERY_AFTER
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FileDeliveryLog,
@@ -23,6 +23,7 @@ from prdrift.adapters.storage.local_files import (
     load_cached_check_result,
     load_requirements,
     read_seen_deliveries,
+    refresh_delivery,
     remember_delivery,
     save_cached_check_result,
     save_requirements,
@@ -429,6 +430,56 @@ def test_file_delivery_log_turns_a_failed_write_into_the_storage_error(tmp_path)
 
     with pytest.raises(StorageWriteError, match="cannot mark the delivery delivery-1 done"):
         FileDeliveryLog(tmp_path).finish_delivery("local", delivery_id="delivery-1", status="done")
+
+
+def test_file_delivery_log_turns_a_failed_claim_into_the_storage_error(tmp_path):
+    # The route answers 503 for this error; a bare OSError would be a 500 with a traceback.
+    (tmp_path / local_files.DELIVERIES_FILE_NAME).mkdir()
+
+    with pytest.raises(StorageWriteError, match="cannot claim the delivery delivery-1"):
+        FileDeliveryLog(tmp_path).remember_delivery(
+            "local", delivery_id="delivery-1", event="pull_request", action="opened"
+        )
+
+
+def test_a_delivery_time_without_a_time_zone_is_a_broken_line(tmp_path, caplog):
+    # A line edited by hand: without the check the claim compared naive and aware times and
+    # raised TypeError on every redelivery of this id.
+    naive_time = (datetime.now(UTC) - timedelta(hours=1)).replace(tzinfo=None)
+    line = {"delivery_id": "delivery-1", "status": "received", "updated_at": naive_time.isoformat()}
+    (tmp_path / local_files.DELIVERIES_FILE_NAME).write_text(
+        json.dumps(line) + "\n", encoding="utf-8"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        is_claimed = remember_delivery("delivery-1", tmp_path)
+
+    assert is_claimed is True
+    assert "line 1 is broken, skipped" in caplog.text
+
+
+def test_a_refreshed_received_delivery_is_not_stale(tmp_path):
+    # A live run waiting for a lock: its heartbeat keeps a redelivery from running it twice.
+    write_delivery_line(tmp_path, "received", STALE_DELIVERY_AFTER + timedelta(minutes=1))
+
+    refresh_delivery("delivery-1", tmp_path)
+
+    assert remember_delivery("delivery-1", tmp_path) is False
+    assert read_delivery_statuses(tmp_path) == {"delivery-1": "received"}
+
+
+def test_a_refresh_keeps_a_finished_delivery_as_it_is(tmp_path):
+    write_delivery_line(tmp_path, "failed", timedelta(minutes=1))
+
+    refresh_delivery("delivery-1", tmp_path)
+    refresh_delivery("unknown-delivery", tmp_path)
+
+    assert read_delivery_statuses(tmp_path) == {"delivery-1": "failed"}
+
+
+def test_the_heartbeat_comes_several_times_before_a_delivery_goes_stale():
+    # A single late refresh must not make a live run look dead.
+    assert DELIVERY_HEARTBEAT * 2 < STALE_DELIVERY_AFTER
 
 
 def test_a_stored_source_document_is_not_written_again(tmp_path, monkeypatch):

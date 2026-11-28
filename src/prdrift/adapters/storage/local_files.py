@@ -223,11 +223,12 @@ def read_seen_delivery(line: str) -> SeenDelivery:
     status = record["status"]
     if status not in DELIVERY_STATUSES:
         raise ValueError(f"unknown delivery status {status!r}")
-    return SeenDelivery(
-        delivery_id=record["delivery_id"],
-        status=status,
-        updated_at=datetime.fromisoformat(record["updated_at"]),
-    )
+    updated_at = datetime.fromisoformat(record["updated_at"])
+    # This file writes UTC times only. A time without a zone (a line edited by hand) cannot be
+    # compared with "now" in UTC, so the line counts as broken instead of failing the claim.
+    if updated_at.tzinfo is None:
+        raise ValueError("delivery time without a time zone")
+    return SeenDelivery(delivery_id=record["delivery_id"], status=status, updated_at=updated_at)
 
 
 def read_seen_deliveries(deliveries_path: Path) -> dict[str, SeenDelivery]:
@@ -306,6 +307,17 @@ def remember_delivery(delivery_id: str, data_dir: Path) -> bool:
             return False
         save_delivery_status(deliveries, delivery_id, "received", data_dir)
         return True
+
+
+def refresh_delivery(delivery_id: str, data_dir: Path) -> None:
+    """Set the time of a "received" delivery to now, so it does not go stale while its run lives."""
+    with DELIVERIES_FILE_LOCK:
+        deliveries = read_seen_deliveries(data_dir / DELIVERIES_FILE_NAME)
+        seen_delivery = deliveries.get(delivery_id)
+        # A finished delivery keeps its status and time; a missing one was trimmed or is unknown.
+        if seen_delivery is None or seen_delivery.status != "received":
+            return
+        save_delivery_status(deliveries, delivery_id, "received", data_dir)
 
 
 def finish_delivery(delivery_id: str, status: FinishedDeliveryStatus, data_dir: Path) -> None:
@@ -469,10 +481,22 @@ class FileDeliveryLog:
     ) -> bool:
         """Claim the delivery for a run; return False when it is a duplicate (AP-7).
 
-        The file keeps the id and the state of its run: event and action are for the table.
+        The file keeps the id and the state of its run: event and action are for the table. A
+        file that cannot be read or written raises StorageWriteError.
         """
         refuse_other_tenant(tenant_id)
-        return remember_delivery(delivery_id, self.data_dir)
+        try:
+            return remember_delivery(delivery_id, self.data_dir)
+        except OSError as error:
+            raise StorageWriteError(f"cannot claim the delivery {delivery_id}") from error
+
+    def refresh_delivery(self, tenant_id: str, *, delivery_id: str) -> None:
+        """Keep a "received" delivery fresh; a failed write raises StorageWriteError."""
+        refuse_other_tenant(tenant_id)
+        try:
+            refresh_delivery(delivery_id, self.data_dir)
+        except OSError as error:
+            raise StorageWriteError(f"cannot refresh the delivery {delivery_id}") from error
 
     def finish_delivery(
         self, tenant_id: str, *, delivery_id: str, status: FinishedDeliveryStatus

@@ -64,14 +64,20 @@ cannot hang forever.
 
 - One PR is billed once per head and has one comment, also with several server processes on one
   database. Runs of different PRs do not wait for each other.
-- Each run that holds or waits for a lock opens one more database connection for its whole
-  time, outside the stores' pool. PostgreSQL allows 100 connections by default: enough for one
+- Each lock a run holds or waits for opens one more database connection, outside the stores'
+  pool: a webhook run that ingests a PRD holds up to three at once (its PR, the document, the
+  source bytes), each for as long as it is held. PostgreSQL allows 100 connections by default: enough for one
   server; a queue with many workers counts them again.
-- Different PRs do not wait for each other, also when they link one PRD. Their runs may both
-  extract the same new PRD version (paid twice), and with **file storage** on Windows one of them
-  can still fail while the other replaces a snapshot file (`data/snapshots/`). The PRD copy, a
-  file in both storages, is created once and never replaced (`write_text_once()`), so the
-  Postgres storage is not affected. A lock per document comes with the queue if this shows up.
+- Different PRs do not wait for each other, also when they link one PRD; only their ingests of
+  that PRD do. **Amendment (DRIFT-40):** the same port also holds a document (`DocumentLockKey`)
+  during its ingest and, inside it, the source bytes (`SourceLockKey`, the hash of the bytes), so
+  the same new PRD version is extracted once even when it comes under two documents (a `prd:` file
+  and a registered name, one file in two repositories), and two file storage ingests no longer
+  replace one snapshot file at the same moment. The order is always PR → document → source, and
+  nothing is taken inside the source lock, so runs never wait in a circle. The PRD copy, a file in
+  both storages, is created once and never replaced (`write_text_once()`).
+- A live webhook run refreshes its delivery row every 5 minutes, also while it waits here, so a
+  redelivery takes it for dead only after 15 minutes without a refresh (DRIFT-40).
 - One more GitHub request per published comment (the PR JSON).
 - **Revisit with the job queue and several workers:** replace the Postgres adapter with a claim
   row with an expiry. A hung worker then frees its PR after the expiry, and PgBouncer in

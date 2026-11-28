@@ -2,6 +2,9 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import logging
+import time
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -490,6 +493,7 @@ class RecordingDeliveryLog:
     def __init__(self):
         self.calls = []
         self.finished = []
+        self.refreshed = []
         self.clean_up_count = 0
 
     def remember_delivery(self, tenant_id, *, delivery_id, event, action):
@@ -498,6 +502,9 @@ class RecordingDeliveryLog:
 
     def finish_delivery(self, tenant_id, *, delivery_id, status):
         self.finished.append((tenant_id, delivery_id, status))
+
+    def refresh_delivery(self, tenant_id, *, delivery_id):
+        self.refreshed.append((tenant_id, delivery_id))
 
     def delete_old_deliveries(self):
         self.clean_up_count += 1
@@ -588,6 +595,79 @@ def test_database_that_is_down_gives_503_and_starts_no_check(client, github_clie
     assert response.json() == {"detail": "storage is not available"}
     assert llm_client.call_count == 0
     assert github_client.published == []
+
+
+class UnwritableDeliveryFile(RecordingDeliveryLog):
+    """A file delivery log whose file cannot be written (a full disk, a file held on Windows)."""
+
+    def remember_delivery(self, tenant_id, *, delivery_id, event, action):
+        raise StorageWriteError(f"cannot claim the delivery {delivery_id}")
+
+
+def test_delivery_file_that_cannot_be_written_gives_503_and_starts_no_check(
+    client, github_client, llm_client
+):
+    app.dependency_overrides[get_delivery_log] = lambda: UnwritableDeliveryFile()
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "storage is not available"}
+    assert llm_client.call_count == 0
+
+
+def test_a_long_run_keeps_its_delivery_fresh_and_stops_when_it_ends(monkeypatch):
+    # A run waiting for a lock outlives STALE_DELIVERY_AFTER; the heartbeat keeps its row fresh.
+    monkeypatch.setattr(webhooks, "DELIVERY_HEARTBEAT", timedelta(milliseconds=10))
+    delivery_log = RecordingDeliveryLog()
+
+    with webhooks.keep_delivery_fresh(delivery_log, DELIVERY_ID):
+        time.sleep(0.2)
+    refreshed_count = len(delivery_log.refreshed)
+    time.sleep(0.05)
+
+    assert refreshed_count >= 2
+    assert delivery_log.refreshed[0] == ("local", DELIVERY_ID)
+    # The heartbeat thread ends with the run: no refresh comes after the with-block.
+    assert len(delivery_log.refreshed) == refreshed_count
+
+
+def test_the_background_run_refreshes_its_delivery_while_it_works(client, monkeypatch):
+    # Without the heartbeat around the run, a run waiting for a lock would go stale.
+    monkeypatch.setattr(webhooks, "DELIVERY_HEARTBEAT", timedelta(milliseconds=10))
+
+    def slow_run(*arguments, **options):
+        time.sleep(0.1)
+        return "published"
+
+    monkeypatch.setattr(webhooks, "process_pull_request_event", slow_run)
+    delivery_log = RecordingDeliveryLog()
+    app.dependency_overrides[get_delivery_log] = lambda: delivery_log
+
+    post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert delivery_log.refreshed
+    assert delivery_log.finished == [("local", DELIVERY_ID, "done")]
+
+
+class UnrefreshableDeliveryLog(RecordingDeliveryLog):
+    """A delivery log that cannot refresh a delivery."""
+
+    def refresh_delivery(self, tenant_id, *, delivery_id):
+        raise StorageWriteError("cannot refresh the delivery")
+
+
+def test_a_failed_refresh_is_logged_and_the_run_goes_on(monkeypatch, caplog):
+    monkeypatch.setattr(webhooks, "DELIVERY_HEARTBEAT", timedelta(milliseconds=10))
+
+    # The with-block ends normally: the refresh error stays in the heartbeat thread.
+    with (
+        caplog.at_level(logging.WARNING),
+        webhooks.keep_delivery_fresh(UnrefreshableDeliveryLog(), DELIVERY_ID),
+    ):
+        time.sleep(0.05)
+
+    assert f"webhook {DELIVERY_ID}: could not refresh the delivery" in caplog.text
 
 
 def test_server_start_deletes_old_deliveries(monkeypatch):

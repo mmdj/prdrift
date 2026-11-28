@@ -11,7 +11,11 @@ document name) race in the same way: both pay for the extraction, and the second
 first one's rows. The same port holds the document, with a key of its own, around the whole
 ingest: the second ingest waits, then finds the stored snapshot and requirements and makes no LLM
 call. A prd: file of a repository and a document the CLI registered by name are two documents
-(ADR-0017), so their ingests never wait for each other.
+(ADR-0017), and one PRD file can sit in two repositories; with the same bytes they would still
+both pay. So inside the document's lock an ingest also holds the source itself (SourceLockKey,
+the hash of its bytes): the second ingest of the same bytes waits and reuses the first one's
+extraction. The source lock is always the inner one and nothing is taken inside it, so two
+ingests never wait for each other in a circle.
 
 The storage adapters implement the port: a threading.Lock per key for the file storage (one
 server process), and a session-level PostgreSQL advisory lock for the database (ADR-0019). A claim
@@ -76,12 +80,29 @@ class DocumentLockKey:
             return f"document {self.document.name} of repository {repository.full_name}"
 
 
-# What a run can hold. The adapters only need the two methods both keys have.
-LockKey = PullRequestLockKey | DocumentLockKey
+@dataclass(frozen=True)
+class SourceLockKey:
+    """The source bytes an ingest holds, inside its tenant, whatever document they belong to."""
+
+    tenant_id: str
+    # The sha256 of the source bytes, as Snapshot.source_hash.
+    source_hash: str
+
+    def make_lock_text(self) -> str:
+        """Return the text that names this lock; it never matches a PR or a document lock."""
+        return f"source:{self.tenant_id}:{self.source_hash}"
+
+    def describe(self) -> str:
+        """Return the lock's subject for log lines and errors."""
+        return f"source text {self.source_hash[:12]}"
+
+
+# What a run can hold. The adapters only need the two methods every key has.
+LockKey = PullRequestLockKey | DocumentLockKey | SourceLockKey
 
 
 class PullRequestLock(Protocol):
-    """Anything that lets only one run work on a pull request, or ingest a document, at a time."""
+    """Anything that lets only one run work on a pull request, or ingest a source, at a time."""
 
     @abstractmethod
     def hold(self, key: LockKey) -> AbstractContextManager[None]:

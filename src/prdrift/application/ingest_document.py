@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from prdrift.application.accounting import Ledger, LedgerEntry, new_run_id
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient
-from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLock
+from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLock, SourceLockKey
 from prdrift.application.snapshot_store import (
     DocumentKey,
     ExtractionKey,
@@ -74,8 +74,9 @@ def ingest_document(
     to snapshot_store.
     run_id and run_entries group a new extraction with the rest of a run, so the run's cost
     includes it; reused requirements add nothing to run_entries.
-    ingest_lock is the lock of PR runs, here keyed by the document: one ingest of a document at a
-    time, so two runs never both pay for one extraction.
+    ingest_lock is the lock of PR runs, here keyed by the document and then by the source bytes:
+    one ingest of a document, and of the same bytes, at a time, so two runs never both pay for one
+    extraction.
     """
     # Fail fast, before any work and before the wait, on a format we cannot read.
     read_snapshot = snapshot_readers.get(path.suffix.lower())
@@ -89,19 +90,23 @@ def ingest_document(
     with ingest_lock.hold(DocumentLockKey(tenant_id=tenant_id, document=document)):
         # Read inside the lock: the file may change while this ingest waits.
         source_hash = compute_sha256(path.read_bytes())
-        return build_ingest_result(
-            source_hash,
-            path.name,
-            partial(read_snapshot, path),
-            llm_client,
-            prompt_version,
-            run_id,
-            ledger=ledger,
-            document=document,
-            snapshot_store=snapshot_store,
-            tenant_id=tenant_id,
-            run_entries=run_entries,
-        )
+        # The same bytes may be ingested under another document at this moment (a prd: file and
+        # a registered name, one PRD in two repositories): this ingest then waits for it and
+        # reuses its extraction. Always inside the document lock, never the other way round.
+        with ingest_lock.hold(SourceLockKey(tenant_id=tenant_id, source_hash=source_hash)):
+            return build_ingest_result(
+                source_hash,
+                path.name,
+                partial(read_snapshot, path),
+                llm_client,
+                prompt_version,
+                run_id,
+                ledger=ledger,
+                document=document,
+                snapshot_store=snapshot_store,
+                tenant_id=tenant_id,
+                run_entries=run_entries,
+            )
 
 
 def ingest_snapshot(
@@ -121,7 +126,10 @@ def ingest_snapshot(
 
     The same steps, reuse and lock as ingest_document(); only the source is already read.
     """
-    with ingest_lock.hold(DocumentLockKey(tenant_id=tenant_id, document=document)):
+    document_key = DocumentLockKey(tenant_id=tenant_id, document=document)
+    source_key = SourceLockKey(tenant_id=tenant_id, source_hash=snapshot.source_hash)
+    # The document first, then the source, as in ingest_document().
+    with ingest_lock.hold(document_key), ingest_lock.hold(source_key):
         return build_ingest_result(
             snapshot.source_hash,
             snapshot.source_name,
@@ -151,7 +159,7 @@ def build_ingest_result(
     tenant_id: str,
     run_entries: list[LedgerEntry],
 ) -> IngestResult:
-    """Make or reuse the snapshot and the requirements, store them; the caller holds the lock.
+    """Make or reuse the snapshot and the requirements, store them; the caller holds the locks.
 
     source_hash and source_name describe the source; make_snapshot is called only when no stored
     snapshot has that source_hash.

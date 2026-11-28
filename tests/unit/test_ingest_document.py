@@ -17,7 +17,11 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.ingest_document import ingest_document, ingest_snapshot
 from prdrift.application.llm_client import LLMProviderError
-from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLockKey
+from prdrift.application.pull_request_lock import (
+    DocumentLockKey,
+    PullRequestLockKey,
+    SourceLockKey,
+)
 from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from prdrift.application.task_documents import TrackerTask, build_task_snapshot
 from prdrift.domain.requirements import make_quote_key
@@ -443,6 +447,41 @@ def test_document_lock_text_is_unique_per_tenant_repository_and_name():
     # A renamed repository keeps the lock of its documents: the host id names it.
     assert renamed_key.make_lock_text() == keys[2].make_lock_text()
     assert keys[2].describe() == "document prd.md of repository octo-org/shop"
+    source_keys = [
+        SourceLockKey(tenant_id="local", source_hash="a" * 64),
+        SourceLockKey(tenant_id="other-company", source_hash="a" * 64),
+    ]
+    source_texts = [key.make_lock_text() for key in source_keys]
+    assert len(set(source_texts)) == 2
+    assert not set(source_texts) & {*lock_texts, pull_request_key.make_lock_text()}
+    assert source_keys[0].describe() == "source text aaaaaaaaaaaa"
+
+
+def test_two_documents_with_the_same_bytes_in_parallel_pay_once(tmp_path):
+    # A prd: file of a repository and the same file registered by name are two documents with two
+    # document locks; the source lock makes the second wait and reuse the first extraction.
+    path = write_prd(tmp_path)
+    data_dir = tmp_path / "data"
+    slow_client = SlowFakeLLMClient(delay_seconds=0.2)
+    ingest_lock = InProcessPullRequestLock()
+    shop = RepositoryKey(host="github", external_id=1296269, full_name="octo-org/shop")
+    documents = [DocumentKey(name="docs/prd.md", repository=shop), DocumentKey(name="pricing")]
+    results = []
+
+    def run_ingest(document):
+        results.append(ingest_with_lock(path, slow_client, data_dir, ingest_lock, document))
+
+    threads = [threading.Thread(target=run_ingest, args=(document,)) for document in documents]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    # Two results: neither thread failed (on Windows file storage one used to crash on the
+    # snapshot file the other was replacing).
+    assert len(results) == 2
+    assert slow_client.call_count == 1
+    assert sorted(result.reused_requirements for result in results) == [False, True]
 
 
 def test_ingest_snapshot_stores_a_card_and_reuses_it_unchanged(tmp_path):

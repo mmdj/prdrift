@@ -55,7 +55,15 @@ class DeliveryLog(Protocol):
     def remember_delivery(
         self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
     ) -> bool:
-        """Claim the delivery for a run; return False when it is a duplicate."""
+        """Claim the delivery for a run; return False when it is a duplicate.
+
+        A storage that is not available raises SQLAlchemyError (table) or StorageWriteError (file).
+        """
+        ...
+
+    @abstractmethod
+    def refresh_delivery(self, tenant_id: str, *, delivery_id: str) -> None:
+        """Set the time of a "received" delivery to now; a failed write raises StorageWriteError."""
         ...
 
     @abstractmethod

@@ -326,12 +326,16 @@ class PostgresDeliveryLog:
             status="received",
             updated_at=now,
         )
-        # WebhookDeliveryRow.status here is the stored row, not the one we tried to insert.
-        is_claimable = or_(
-            WebhookDeliveryRow.status == "failed",
-            and_(
-                WebhookDeliveryRow.status == "received",
-                WebhookDeliveryRow.updated_at < stale_before,
+        # WebhookDeliveryRow here is the stored row, not the one we tried to insert. The id is
+        # global, so the tenant is checked too: a row of another tenant is never taken over.
+        is_claimable = and_(
+            WebhookDeliveryRow.tenant_id == tenant_id,
+            or_(
+                WebhookDeliveryRow.status == "failed",
+                and_(
+                    WebhookDeliveryRow.status == "received",
+                    WebhookDeliveryRow.updated_at < stale_before,
+                ),
             ),
         )
         statement = new_row.on_conflict_do_update(
@@ -358,9 +362,31 @@ class PostgresDeliveryLog:
         )
         try:
             with open_session(self.bind) as session, session.begin():
-                session.execute(statement)
+                updated_count = session.execute(statement).rowcount
         except SQLAlchemyError as error:
             raise StorageWriteError(f"cannot mark the delivery {delivery_id} {status}") from error
+        if updated_count == 0:
+            # No row of this tenant: deleted by age, or never stored. Nothing to mark, but a
+            # silent no-op would hide a delivery that stays "received" somewhere else.
+            logger.warning("delivery %s: no row to mark %s", delivery_id, status)
+
+    def refresh_delivery(self, tenant_id: str, *, delivery_id: str) -> None:
+        """Set the time of a "received" row to now, so it does not go stale while its run lives."""
+        # Only a "received" row: a run that was already marked keeps its status and time.
+        statement = (
+            update(WebhookDeliveryRow)
+            .where(
+                WebhookDeliveryRow.tenant_id == tenant_id,
+                WebhookDeliveryRow.delivery_id == delivery_id,
+                WebhookDeliveryRow.status == "received",
+            )
+            .values(updated_at=datetime.now(UTC))
+        )
+        try:
+            with open_session(self.bind) as session, session.begin():
+                session.execute(statement)
+        except SQLAlchemyError as error:
+            raise StorageWriteError(f"cannot refresh the delivery {delivery_id}") from error
 
     def delete_old_deliveries(self) -> int:
         """Delete the deliveries older than DELIVERY_RETENTION and return how many went."""

@@ -8,6 +8,7 @@ import json
 import logging
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import Connection, delete, func, insert, select
@@ -972,3 +973,28 @@ def test_a_conflict_that_comes_again_is_raised(connection, monkeypatch):
         store.save_ingest_result(
             LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
         )
+
+
+def test_a_refusal_that_no_retry_can_fix_is_raised_at_once(connection, monkeypatch, caplog):
+    # A CHECK or a foreign key is a bug, not a parallel save: no retry, no "parallel save" log.
+    store = PostgresSnapshotStore(connection)
+    snapshot = make_snapshot()
+    save_count = 0
+
+    def refuse_the_rows(*arguments):
+        nonlocal save_count
+        save_count += 1
+        # Stands in for psycopg's error: only diag.constraint_name is read.
+        refused_row = SimpleNamespace(
+            diag=SimpleNamespace(constraint_name="ck_snapshots_source_kind_known")
+        )
+        raise IntegrityError("INSERT INTO snapshots", {}, refused_row)
+
+    monkeypatch.setattr(PostgresSnapshotStore, "save_ingest_rows", refuse_the_rows)
+    with caplog.at_level(logging.WARNING), pytest.raises(IntegrityError):
+        store.save_ingest_result(
+            LOCAL_TENANT_ID, DOCUMENT, snapshot, make_requirement_set(snapshot)
+        )
+
+    assert save_count == 1
+    assert "parallel save" not in caplog.text

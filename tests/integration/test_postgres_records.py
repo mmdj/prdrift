@@ -254,6 +254,53 @@ def test_repeat_of_a_failed_delivery_runs_again(connection):
     assert read_delivery_row(connection, "delivery-1").status == "received"
 
 
+def test_refreshed_received_delivery_is_not_claimed_as_stale(connection):
+    # A live run waiting for a lock: its heartbeat renews the time, so a redelivery is a duplicate.
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+    make_delivery_stale(connection, "delivery-1", STALE_DELIVERY_AFTER + timedelta(minutes=1))
+
+    delivery_log.refresh_delivery(LOCAL_TENANT_ID, delivery_id="delivery-1")
+
+    assert remember(delivery_log, "delivery-1") is False
+
+
+def test_refresh_keeps_a_finished_delivery_as_it_is(connection):
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+    delivery_log.finish_delivery(LOCAL_TENANT_ID, delivery_id="delivery-1", status="failed")
+    updated_at = read_delivery_row(connection, "delivery-1").updated_at
+
+    delivery_log.refresh_delivery(LOCAL_TENANT_ID, delivery_id="delivery-1")
+
+    row = read_delivery_row(connection, "delivery-1")
+    assert (row.status, row.updated_at) == ("failed", updated_at)
+
+
+def test_failed_delivery_of_another_tenant_is_not_claimed(connection):
+    # The delivery id is global; the claim must never take over another tenant's row.
+    delivery_log = PostgresDeliveryLog(connection)
+    remember(delivery_log, "delivery-1")
+    delivery_log.finish_delivery(LOCAL_TENANT_ID, delivery_id="delivery-1", status="failed")
+
+    is_claimed = delivery_log.remember_delivery(
+        OTHER_TENANT_ID, delivery_id="delivery-1", event="pull_request", action="opened"
+    )
+
+    assert is_claimed is False
+    row = read_delivery_row(connection, "delivery-1")
+    assert (row.tenant_id, row.status) == (LOCAL_TENANT_ID, "failed")
+
+
+def test_finish_of_a_missing_delivery_is_logged(connection, caplog):
+    delivery_log = PostgresDeliveryLog(connection)
+
+    with caplog.at_level(logging.WARNING):
+        delivery_log.finish_delivery(LOCAL_TENANT_ID, delivery_id="delivery-9", status="done")
+
+    assert "delivery delivery-9: no row to mark done" in caplog.text
+
+
 def test_stale_delivery_is_claimed_by_exactly_one_of_two_threads(migrated_database: Engine):
     # Two redeliveries at the same moment, each on a connection of its own; the rows must be
     # committed for that, so this test deletes its own row at the end.

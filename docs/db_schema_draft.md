@@ -274,7 +274,7 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
 - `INDEX (tenant_id, called_at)` — query: *totals per provider and model over a period*
   (`prdrift ledger`; later the budget per tenant and month, NFR-13).
 
-### 2.11 `webhook_deliveries` — INSERT, then deleted by age
+### 2.11 `webhook_deliveries` — claimed, status updated, deleted by age
 
 | Column | Type | Notes |
 |---|---|---|
@@ -282,10 +282,14 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
 | `tenant_id` | `text NOT NULL` | Known from the repository before the row is written |
 | `repository_id` | `bigint NULL`, FK | |
 | `event`, `action` | `text NOT NULL` / `NULL` | |
-| `received_at` | `timestamptz NOT NULL` | |
+| `received_at` | `timestamptz NOT NULL` | First arrival; a new claim keeps it |
+| `status` | `text NOT NULL`, CHECK `received` / `done` / `failed` | Built in revision `0006`; older rows became `done` |
+| `updated_at` | `timestamptz NOT NULL` | Last claim, refresh by the live run (every 5 minutes) or finish |
 
-- PK — query: *seen before?* as one atomic step: `INSERT ... ON CONFLICT (delivery_id) DO NOTHING
-  RETURNING delivery_id`; no row back = duplicate (AP-7). Replaces the file and its lock.
+- PK — query: *may this delivery run?* as one atomic step: `INSERT ... ON CONFLICT (delivery_id) DO
+  UPDATE ... WHERE tenant_id = :tenant AND (status = 'failed' OR (status = 'received' AND
+  updated_at < now - 15 minutes)) RETURNING delivery_id`; no row back = duplicate (AP-7). A `done`
+  row and a fresh `received` one are duplicates. The run sets `done` or `failed` at its end.
 - `INDEX (received_at)` — query: *delete deliveries older than 30 days* (replaces
   `MAX_SEEN_DELIVERIES`).
 - The PK is not tenant-first on purpose: the id is global, and the dedupe must work before anything

@@ -5,6 +5,9 @@ A pull_request delivery of a merged PR is only recorded, for the feature state (
 
 import json
 import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -12,7 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from prdrift.adapters.storage.delivery_status import FinishedDeliveryStatus
+from prdrift.adapters.storage.delivery_status import DELIVERY_HEARTBEAT, FinishedDeliveryStatus
 from prdrift.adapters.storage.factory import DeliveryLog
 from prdrift.application.accounting import LOCAL_TENANT_ID, new_run_id
 from prdrift.application.ingest_webhook import (
@@ -100,6 +103,38 @@ def record_merge(event: PullRequestEvent, storage: WebhookStorage) -> JSONRespon
     return JSONResponse(status_code=202, content={"status": "merge recorded"})
 
 
+@contextmanager
+def keep_delivery_fresh(delivery_log: DeliveryLog, delivery_id: str) -> Iterator[None]:
+    """Refresh the delivery's time every DELIVERY_HEARTBEAT while the with-block runs.
+
+    A run can wait half an hour for a lock, longer than STALE_DELIVERY_AFTER: without the refresh
+    a redelivery would take a live run for a dead one and start a second run of the same event.
+    """
+    is_finished = threading.Event()
+
+    def refresh_until_finished() -> None:
+        # wait() returns True as soon as the run ends, so the loop stops at once.
+        while not is_finished.wait(DELIVERY_HEARTBEAT.total_seconds()):
+            try:
+                delivery_log.refresh_delivery(LOCAL_TENANT_ID, delivery_id=delivery_id)
+            except StorageWriteError:
+                # The run goes on; at worst its row goes stale and a redelivery runs it twice.
+                logger.warning(
+                    "webhook %s: could not refresh the delivery", delivery_id, exc_info=True
+                )
+
+    # A daemon thread: a server that stops does not wait for it.
+    heartbeat = threading.Thread(
+        target=refresh_until_finished, name=f"delivery-{delivery_id}", daemon=True
+    )
+    heartbeat.start()
+    try:
+        yield
+    finally:
+        is_finished.set()
+        heartbeat.join()
+
+
 def run_check_in_background(
     event: PullRequestEvent | IssueCommentEvent,
     delivery_id: str,
@@ -119,7 +154,10 @@ def run_check_in_background(
     delivery_status: FinishedDeliveryStatus
     try:
         llm_client = make_llm_client(llm_provider, None)
-        with make_github_client(github_token) as github_client:
+        with (
+            keep_delivery_fresh(delivery_log, delivery_id),
+            make_github_client(github_token) as github_client,
+        ):
             outcome = process_pull_request_event(
                 event,
                 github_client,
@@ -140,7 +178,8 @@ def run_check_in_background(
         logger.exception("webhook %s: run %s could not start", delivery_id, run_id)
         delivery_status = "failed"
     # Only now is a repeat of this delivery a duplicate. If the server dies before this line, the
-    # row stays "received", and a redelivery after STALE_DELIVERY_AFTER runs the check again.
+    # row stays "received" and is no longer refreshed, so a redelivery after STALE_DELIVERY_AFTER
+    # runs the check again.
     try:
         delivery_log.finish_delivery(
             LOCAL_TENANT_ID, delivery_id=delivery_id, status=delivery_status
@@ -272,7 +311,8 @@ async def receive_github_webhook(
         return JSONResponse(status_code=400, content={"detail": "bad X-GitHub-Delivery header"})
 
     # The claim: a new delivery, a failed one or one whose run died with its server (a "received"
-    # row older than STALE_DELIVERY_AFTER) may run; the background run marks it done or failed.
+    # row not refreshed for STALE_DELIVERY_AFTER) may run; the background run keeps its row fresh
+    # and marks it done or failed at the end.
     # Called directly, without a worker thread and with no await around it: the server handles one
     # such step at a time, and the file version also holds a lock against the worker threads that
     # mark their deliveries. The table's INSERT ... ON CONFLICT DO UPDATE ... WHERE is atomic even
@@ -284,10 +324,12 @@ async def receive_github_webhook(
         is_new_delivery = delivery_log.remember_delivery(
             LOCAL_TENANT_ID, delivery_id=delivery_id, event=event, action=checked_event.action
         )
-    except SQLAlchemyError:
+    # SQLAlchemyError: the table's database is down. StorageWriteError: the delivery file cannot
+    # be read or written (a full disk, a file held by another program on Windows).
+    except SQLAlchemyError, StorageWriteError:
         # The server's setup, not the sender's mistake: 503 says "not available here", as for a
         # missing secret. The delivery is not recorded, so it can be sent again later.
-        logger.warning("webhook %s: the database is not available", delivery_id, exc_info=True)
+        logger.warning("webhook %s: the storage is not available", delivery_id, exc_info=True)
         return JSONResponse(status_code=503, content={"detail": "storage is not available"})
     if not is_new_delivery:
         logger.info("webhook %s: duplicate %s", delivery_id, event)

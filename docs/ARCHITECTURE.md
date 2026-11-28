@@ -1,6 +1,6 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.14.0 · **Date:** 2026-11-28 · **Status:** accepted (target architecture)
+**Version:** 2.14.1 · **Date:** 2026-11-28 · **Status:** accepted (target architecture)
 **Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.17.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
@@ -62,7 +62,7 @@ flowchart TB
     gh["GitHub"] -->|webhook| apigw["API Gateway"]
     drive["Google Drive<br/>change notifications"] --> apigw
     apigw --> ingress["ingress (Lambda)<br/>verify, enqueue"]
-    ingress --> ddb[("DynamoDB<br/>repeat filter, TTL")]
+    ingress --> ddb[("DynamoDB<br/>burst filter, TTL")]
     ingress --> sqs[["SQS jobs + DLQ"]]
     sched["scheduler (EventBridge)<br/>poll document revisions,<br/>reminders for blocked items"] --> sqs
     sqs --> worker["worker (ECS Fargate / App Runner)<br/>document, PR, decision, test flows<br/>+ LangGraph"]
@@ -84,7 +84,7 @@ flowchart TB
 | `cli` | Local analysis, document ingestion, evals, local test generation and report | Python (`argparse`) | week 3–4 |
 | `api` | REST for dashboard and MCP; webhook endpoint until week 21; PM answers from dashboard | FastAPI, Pydantic | week 5 |
 | `worker` | Runs the four flows (§6) | Python; in-process tasks → SQS consumer; LangGraph from week 14 | week 6 → 21 |
-| `ingress` | Verify signature, enqueue, answer < 2 s; a cheap repeat filter at most, never the duplicate decision | Lambda + API Gateway (SAM) | week 21 |
+| `ingress` | Verify signature, enqueue, answer < 2 s; at most a filter of copies seconds apart, never the duplicate decision | Lambda + API Gateway (SAM) | week 21 |
 | `scheduler` | Poll document revisions where push is unavailable; reminders for `NEEDS_DECISION` | APScheduler locally → EventBridge | week 14 → 21 |
 | `db` | System of record, vectors, cache, ledger, decisions | PostgreSQL 17 + pgvector | week 7 |
 | `object store` | Original files and snapshots per tenant | local folder → S3 | week 4 → 20 |
@@ -97,8 +97,11 @@ cannot know whether the worker finished a job. So the duplicate decision moves t
 an idempotent consumer that claims the delivery id in `webhook_deliveries` (`received` → `done` /
 `failed`; a new id is inserted, and a `failed` row or a stale `received` row is claimed again, by
 one atomic `INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING`), the same rule the
-in-process run uses since M2. The ingress only verifies the signature and enqueues; a DynamoDB
-record there may drop obvious repeats early, but never decides that a delivery is done.
+in-process run uses since M2; a live run refreshes its `received` row every few minutes, so only a
+dead run goes stale. The ingress only verifies the signature and enqueues. It keeps no filter by
+delivery id alone: the redelivery of a failed or dead run has the same id, and it must reach the
+worker to run again. A DynamoDB record there may drop only a copy that comes within seconds of the
+first (a burst of the same delivery), never a later one.
 
 ---
 
@@ -139,7 +142,7 @@ prdrift/
 │   │   ├── snapshot_store.py       #   port: SnapshotStore + ExtractionKey, RequirementSet (M2)
 │   │   ├── check_cache.py          #   port: CheckCache + CheckCacheKey, make_check_cache_key() (M2)
 │   │   ├── storage_errors.py       #   StorageWriteError: a write a paid run can live without
-│   │   ├── pull_request_lock.py    #   port: PullRequestLock, one run per PR at a time (ADR-0019)
+│   │   ├── pull_request_lock.py    #   port: PullRequestLock, one run per PR, one ingest per document and source (ADR-0019)
 │   │   ├── publisher.py            #   ports: Publisher + PullRequestCommentStore, PullRequestComment
 │   │   │                           #   (one visible PR comment, stored by id; ADR-0020)
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
@@ -294,11 +297,14 @@ flowchart TD
    evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, scheduler reminds;
    `CHANGE_PRD` → `docx_writer` tracked change authored "PRDrift (AI)", or for Google Docs a
    visible Docs API edit after dashboard approval, highlighted and labelled as an approved AI edit
-   (ADR-0007; the APIs cannot create suggestions or anchored comments). The Docs API edit is sent
-   with `writeControl.requiredRevisionId` = the document revision the decision was made on, so a
-   document changed by someone in the meantime rejects the edit instead of merging it into text
-   the PM never saw. On such a conflict there is no automatic retry: a new `ClarificationRequest`
-   shows the PM the changed passage and asks again. The resulting document change re-enters flow A.
+   (ADR-0007; the APIs cannot create suggestions or anchored comments). The decision stores a
+   hash of the passage the PM saw. A Docs revision id cannot be kept for later: Google guarantees it
+   for 24 hours only and for the user who read it. So right before the edit the worker reads the
+   document again with the PM's token: the passage unchanged → the edit is sent with
+   `writeControl.requiredRevisionId` = that fresh revision, so a change in the seconds between the
+   read and the write rejects it; the passage changed, or the write is rejected → no automatic
+   retry, a new `ClarificationRequest` shows the PM the changed passage and asks again. The
+   resulting document change re-enters flow A.
 4. Later checks read the decision log first — the same question is never asked twice.
 
 ### D. Tests (`application/tests_*.py`)
@@ -391,11 +397,13 @@ security (ADR-0006).
 jobs; a failed run publishes nothing. **Writes to external systems are idempotent actions.** Each
 action (subtask, tracker comment, document edit) gets a deterministic idempotency key, a hash of
 the decision id, the action kind and the target, and a row in `actions` with the state `pending`
-before the call. A successful call sets `done` with the external id; a timeout or crash leaves the
-outcome `unknown`. Before any retry of a `pending` or `unknown` action the target system is checked
-first: if it has a native idempotency key, the call carries it; otherwise every write carries a
-hidden correlation marker with the key (an HTML comment in a GitHub or tracker comment, a custom
-field or description line in a subtask), and the retry searches the target for that marker. Found
+before the call. A successful call sets `done` with the external id; a timeout sets `unknown`, and a
+crash leaves the row `pending`. Before any retry of a `pending` or `unknown` action the target system
+is checked first: if it has a native idempotency key, the call carries it; otherwise every write
+carries a hidden correlation marker with the key (an HTML comment in a GitHub or tracker comment, a
+custom field or description line in a subtask), and the retry looks for that marker by a direct
+read of the place it was written to (the parent task's subtasks, the PR's or task's comments), not
+through a search API, whose index may not show a write made a second ago. Found
 → the action is `done` with the found id; not found → the call is made again. So a crash after a
 successful call never creates a second subtask or comment. Writing "before and after the call"
 alone is not enough, because the crash can fall between the call and the second write.

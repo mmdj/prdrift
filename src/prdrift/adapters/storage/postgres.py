@@ -796,6 +796,17 @@ def save_repository_row(session: Session, tenant_id: str, repository: Repository
     return repository_id
 
 
+# The unique constraints a parallel save of the same ingest can meet: the second transaction finds
+# the first one's rows on a retry. Any other refusal (a CHECK, a foreign key) is a bug that a retry
+# cannot fix, so it is raised at once.
+PARALLEL_SAVE_CONSTRAINTS = frozenset(
+    {
+        "uq_requirement_sets_extraction_key",
+        "uq_snapshots_tenant_id_source_document_id_version_number",
+    }
+)
+
+
 def find_constraint_name(error: IntegrityError) -> str:
     """Return the name of the constraint that refused the row, or "unknown constraint"."""
     # psycopg puts the server's error details on the original exception; another driver may not.
@@ -1010,16 +1021,20 @@ class PostgresSnapshotStore:
         The ingest of one document runs under a lock (DocumentLockKey), so a second save of the
         same rows should never come. If one still does (a writer that holds no lock, a bug), the
         unique constraint refuses it, and the save is tried once more: that transaction finds
-        the stored rows and returns them, so the run goes on instead of failing.
+        the stored rows and returns them, so the run goes on instead of failing. Only the two
+        constraints of PARALLEL_SAVE_CONSTRAINTS are retried; any other refusal is raised.
         """
         try:
             return self.save_ingest_rows(tenant_id, document, snapshot, requirement_set)
         except IntegrityError as error:
+            constraint_name = find_constraint_name(error)
+            if constraint_name not in PARALLEL_SAVE_CONSTRAINTS:
+                raise
             # The constraint name says which rows were already there, for the log.
             logger.warning(
                 "%s: rows stored by a parallel save (%s); reading the stored ones",
                 document.name,
-                find_constraint_name(error),
+                constraint_name,
             )
             return self.save_ingest_rows(tenant_id, document, snapshot, requirement_set)
 
