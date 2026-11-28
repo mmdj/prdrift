@@ -9,6 +9,7 @@ from sqlalchemy.exc import OperationalError
 
 from prdrift.application.ingest_webhook import verify_github_signature
 from prdrift.application.storage_errors import StorageWriteError
+from prdrift.application.task_documents import TrackerTask
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.models import CodeChange
 from prdrift.entrypoints.api import app as api_app_module
@@ -19,6 +20,7 @@ from prdrift.entrypoints.api.dependencies import (
     get_github_client_factory,
     get_llm_client_factory,
     get_settings,
+    get_tracker_task_reader,
     get_webhook_storage,
 )
 from tests.fakes import FakeGitHubClient, FakeLLMClient
@@ -343,6 +345,38 @@ def test_body_of_exactly_the_limit_is_read(client):
     response = post_delivery(client, "pull_request", body=body)
 
     assert response.status_code == 400
+
+
+def test_branch_with_a_jira_key_is_checked_against_the_card_the_reader_gives(
+    client, github_client, llm_client
+):
+    github_client.files[(".prdrift.yml", BASE_SHA)] = "jira:\n  project: DRIFT\n"
+    github_client.code_change = github_client.code_change.model_copy(
+        update={"head_ref": "DRIFT-41-rule"}
+    )
+    read_keys = []
+
+    def read_tracker_task(key):
+        read_keys.append(key)
+        done_when = [
+            {
+                "type": "heading",
+                "attrs": {"level": 2},
+                "content": [{"type": "text", "text": "Done when"}],
+            },
+            {"type": "paragraph", "content": [{"type": "text", "text": "Rule."}]},
+        ]
+        return TrackerTask(
+            key=key, summary="Rule", description={"type": "doc", "version": 1, "content": done_when}
+        )
+
+    app.dependency_overrides[get_tracker_task_reader] = lambda: read_tracker_task
+
+    response = post_delivery(client, "pull_request", make_pull_request_payload())
+
+    assert response.status_code == 202
+    assert read_keys == ["DRIFT-41"]
+    assert "#### Jira card: DRIFT-41" in github_client.published[0][2]
 
 
 def test_accepted_delivery_runs_the_check_and_publishes_one_comment(

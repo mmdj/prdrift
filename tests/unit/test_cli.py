@@ -7,6 +7,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from prdrift import config
 from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
+from prdrift.adapters.trackers import jira
 from prdrift.application import accounting
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
@@ -901,12 +902,12 @@ def use_fake_jira(monkeypatch, handler):
     monkeypatch.setattr(config, "JIRA_BASE_URL", "https://example.atlassian.net")
     monkeypatch.setattr(config, "JIRA_EMAIL", "owner@example.com")
     monkeypatch.setattr(config, "JIRA_API_TOKEN", JIRA_TOKEN)
-    real_client = cli.JiraClient
+    real_client = jira.JiraClient
 
     def make_fake_jira_client(base_url, email, api_token):
         return real_client(base_url, email, api_token, transport=httpx.MockTransport(handler))
 
-    monkeypatch.setattr(cli, "JiraClient", make_fake_jira_client)
+    monkeypatch.setattr(jira, "JiraClient", make_fake_jira_client)
 
 
 def answer_jira_with(status_code, body):

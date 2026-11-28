@@ -1,6 +1,10 @@
 from prdrift import config
 from prdrift.adapters.vcs.github import GitHubClient
-from prdrift.entrypoints.api.dependencies import get_github_client_factory, get_settings
+from prdrift.entrypoints.api.dependencies import (
+    get_github_client_factory,
+    get_settings,
+    get_tracker_task_reader,
+)
 
 
 def test_settings_are_read_from_config_once_and_reused(monkeypatch):
@@ -33,3 +37,21 @@ def test_github_client_factory_builds_a_client_that_a_with_block_closes():
         assert not github_client.http_client.is_closed
 
     assert github_client.http_client.is_closed
+
+
+def test_without_a_jira_login_there_is_no_task_reader():
+    assert get_tracker_task_reader() is None
+
+
+def test_with_a_jira_login_the_task_reader_uses_it(monkeypatch):
+    monkeypatch.setattr(config, "JIRA_BASE_URL", "https://example.atlassian.net")
+    monkeypatch.setattr(config, "JIRA_EMAIL", "owner@example.com")
+    monkeypatch.setattr(config, "JIRA_API_TOKEN", "token-1")
+
+    read_tracker_task = get_tracker_task_reader()
+
+    assert read_tracker_task is not None
+    # A functools.partial: the settings are bound, the key comes with each call.
+    [jira_settings] = read_tracker_task.args
+    assert jira_settings.base_url == "https://example.atlassian.net"
+    assert "token-1" not in repr(read_tracker_task)

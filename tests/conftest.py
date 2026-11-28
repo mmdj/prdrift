@@ -34,6 +34,17 @@ def hide_the_developers_provider_settings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def hide_the_developers_jira_login(monkeypatch):
+    """Remove the PRDRIFT_JIRA_* settings (autouse): no test may reach the real Jira.
+
+    With "uv run --env-file .env" they hold the owner's real login. A test of Jira sets fake
+    values itself and fakes the HTTP answers.
+    """
+    for name in ("JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN"):
+        monkeypatch.setattr(config, name, None)
+
+
+@pytest.fixture(autouse=True)
 def use_file_storage(monkeypatch):
     """Use the file storage, whatever .env says (autouse).
 

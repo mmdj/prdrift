@@ -22,6 +22,7 @@ from prdrift.application.ingest_webhook import (
     verify_github_signature,
 )
 from prdrift.application.storage_errors import StorageWriteError
+from prdrift.application.task_documents import TaskReader
 from prdrift.application.triggers import PULL_REQUEST_ACTIONS, read_comment_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.entrypoints.api.dependencies import (
@@ -32,6 +33,7 @@ from prdrift.entrypoints.api.dependencies import (
     get_github_client_factory,
     get_llm_client_factory,
     get_settings,
+    get_tracker_task_reader,
     get_webhook_storage,
 )
 
@@ -107,6 +109,7 @@ def run_check_in_background(
     delivery_log: DeliveryLog,
     make_github_client: GitHubClientFactory,
     make_llm_client: LLMClientFactory,
+    read_tracker_task: TaskReader | None = None,
 ) -> None:
     """Build the clients, run the check and mark the delivery; called after the 202 was sent."""
     # A plain "def": Starlette runs it in a worker thread, so the slow GitHub and LLM calls do not
@@ -126,6 +129,7 @@ def run_check_in_background(
                 storage,
                 run_id=run_id,
                 delivery_id=delivery_id,
+                read_tracker_task=read_tracker_task,
             )
         if outcome == "failed":
             delivery_status = "failed"
@@ -182,6 +186,7 @@ async def receive_github_webhook(
     delivery_log: Annotated[DeliveryLog, Depends(get_delivery_log)],
     make_github_client: Annotated[GitHubClientFactory, Depends(get_github_client_factory)],
     make_llm_client: Annotated[LLMClientFactory, Depends(get_llm_client_factory)],
+    read_tracker_task: Annotated[TaskReader | None, Depends(get_tracker_task_reader)],
 ) -> JSONResponse:
     """Check a GitHub delivery, drop repeats, and start the check in the background (F-12, NFR-1)."""
     secret = settings.github_webhook_secret
@@ -300,6 +305,7 @@ async def receive_github_webhook(
         delivery_log,
         make_github_client,
         make_llm_client,
+        read_tracker_task,
     )
     logger.info("webhook %s: accepted %s", delivery_id, event)
     return JSONResponse(status_code=202, content={"status": "accepted", "delivery_id": delivery_id})

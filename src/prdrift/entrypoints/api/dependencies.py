@@ -6,7 +6,7 @@ any of them through app.dependency_overrides, without patching module names.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Annotated
 
@@ -26,12 +26,14 @@ from prdrift.adapters.storage.factory import (
     make_snapshot_store,
 )
 from prdrift.adapters.storage.local_files import LocalFileStore
+from prdrift.adapters.trackers.jira import read_jira_task
 from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.application.accounting import Ledger
 from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.pull_request_lock import PullRequestLock
 from prdrift.application.snapshot_store import SnapshotStore
+from prdrift.application.task_documents import TaskReader
 
 # The shape of make_llm_client(): a provider name and an optional model give a ready client.
 LLMClientFactory = Callable[[str, str | None], LLMClient]
@@ -89,6 +91,16 @@ def get_delivery_log(settings: Annotated[ApiSettings, Depends(get_settings)]) ->
 def get_llm_client_factory() -> LLMClientFactory:
     """Return the function that builds an LLM client for a provider name."""
     return make_llm_client
+
+
+def get_tracker_task_reader() -> TaskReader | None:
+    """Return the function that reads a Jira card, or None when no Jira login is set up."""
+    # Read here and not in get_settings(): only a PR whose branch links a card needs Jira. One or
+    # two of the three settings set is a mistake and fails the delivery loudly (ValueError).
+    jira_settings = config.read_optional_jira_settings()
+    if jira_settings is None:
+        return None
+    return partial(read_jira_task, jira_settings)
 
 
 def get_github_client_factory() -> GitHubClientFactory:

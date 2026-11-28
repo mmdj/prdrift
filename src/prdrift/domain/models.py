@@ -151,7 +151,8 @@ class RequirementReview(BaseModel):
 class DocumentCheckResult(BaseModel):
     """The check of a PR against one source PRD: one section of the PR comment."""
 
-    # The name from .prdrift.yml: a registered name, or the path of a prd: file.
+    # The name from .prdrift.yml (a registered name, or the path of a prd: file), or "jira:{key}"
+    # for the Jira card the PR's branch links to.
     document_name: str
     # None when no requirement of the document is accepted yet: then it is not checked.
     check_result: CheckResult | None
@@ -161,6 +162,8 @@ class DocumentCheckResult(BaseModel):
     review: RequirementReview | None = None
     # False with file storage, which keeps no decisions: the check used every requirement.
     is_approval_kept: bool = True
+    # The Jira key when the document is the PR's card ("jira:DRIFT-41"); None for a PRD.
+    task_key: str | None = None
 
 
 class CodeChange(BaseModel):

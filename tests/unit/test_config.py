@@ -621,3 +621,55 @@ def test_jira_address_without_https_or_with_a_login_is_refused(monkeypatch, base
         error_info.value
     )
     assert "token-1" not in str(error_info.value)
+
+
+def test_jira_project_is_read_from_the_repository_config():
+    repository_config = config.parse_repository_config("jira:\n  project: DRIFT\n", ".prdrift.yml")
+
+    assert repository_config.jira is not None
+    assert repository_config.jira.project == "DRIFT"
+
+
+def test_repository_config_without_jira_links_no_card():
+    assert config.parse_repository_config("version: 1\n", ".prdrift.yml").jira is None
+
+
+@pytest.mark.parametrize(
+    "jira_text",
+    [
+        "jira:\n  project: drift\n",
+        "jira:\n  project: DRIFT-41\n",
+        "jira:\n  project: D\n",
+        "jira:\n  project: 123\n",
+        "jira:\n  project: ''\n",
+        "jira:\n  project: DRIFT\n  token: abc\n",
+        "jira: DRIFT\n",
+    ],
+)
+def test_wrong_jira_project_is_refused(jira_text):
+    with pytest.raises(config.RepositoryConfigError) as error_info:
+        config.parse_repository_config(jira_text, ".prdrift.yml")
+
+    assert "jira" in str(error_info.value)
+
+
+def test_no_jira_settings_mean_jira_is_not_used(monkeypatch):
+    set_jira_settings(monkeypatch, base_url=None, email=None, api_token=None)
+
+    assert config.read_optional_jira_settings() is None
+
+
+def test_some_jira_settings_without_the_rest_are_a_mistake(monkeypatch):
+    set_jira_settings(monkeypatch, api_token=None)
+
+    with pytest.raises(ValueError, match="PRDRIFT_JIRA_API_TOKEN missing"):
+        config.read_optional_jira_settings()
+
+
+def test_all_jira_settings_give_the_settings(monkeypatch):
+    set_jira_settings(monkeypatch)
+
+    jira_settings = config.read_optional_jira_settings()
+
+    assert jira_settings is not None
+    assert jira_settings.email == "a@b.c"

@@ -43,6 +43,10 @@ NOT_APPROVED_NOTE = (
 )
 NOTHING_ACCEPTED_NOTE = "Not checked: no requirement of this PRD is accepted yet."
 ALL_REJECTED_NOTE = "Not checked: every requirement of this PRD is marked as not a requirement."
+# Under the heading of a Jira card's section (PRD F-05): a person reads the list before it counts.
+TASK_SOURCE_NOTE = (
+    "Requirements AI-extracted from the 'Done when' section of the card, not written by a human."
+)
 # The short form of a commit id that GitHub itself shows and turns into a link.
 SHORT_COMMIT_SHA_CHARACTERS = 7
 # GitHub refuses a comment longer than 65 536 characters; the rest is room for safety.
@@ -300,10 +304,22 @@ def render_review_lines(document_check: DocumentCheckResult) -> list[str]:
     return render_waiting_requirements(document_check.document_name, version_number, review)
 
 
+def render_section_heading(document_check: DocumentCheckResult) -> list[str]:
+    """Return the heading of one section: the PRD, or the Jira card with its version (R-17)."""
+    if document_check.task_key is None:
+        # The path comes from a config file in the repository, so it is made safe like model text.
+        return [f"#### PRD: {make_list_item(document_check.document_name)}", ""]
+    # The key comes from the branch name, which the PR author writes: made safe too. The reviewer
+    # sees which card and which version were used, so a wrong key in a branch is noticed.
+    heading = f"#### Jira card: {make_list_item(document_check.task_key)}"
+    if document_check.version_number is not None:
+        heading += f", version {document_check.version_number}"
+    return [heading, "", TASK_SOURCE_NOTE, ""]
+
+
 def render_document_section(document_check: DocumentCheckResult) -> str:
     """Return one PRD's part of the comment: status table, undocumented behaviour, MISSING items."""
-    # The path comes from a config file in the repository, so it is made safe like model text.
-    lines = [f"#### PRD: {make_list_item(document_check.document_name)}", ""]
+    lines = render_section_heading(document_check)
     requirement_source = describe_requirement_source(document_check)
     if requirement_source is not None:
         lines.extend([requirement_source, ""])

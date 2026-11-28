@@ -1,6 +1,6 @@
 import pytest
 
-from prdrift.application.link_pull_request import find_linked_documents
+from prdrift.application.link_pull_request import find_linked_documents, find_task_key
 from prdrift.config import RepositoryConfig
 
 PRICING_DOCUMENT = {"prd": "docs/pricing.md", "paths": ["src/pricing/**/*.py"]}
@@ -91,3 +91,51 @@ def test_a_hebrew_file_name_is_matched():
     assert linked_prds(repository_config, ["src/checkout/\u05e2\u05d2\u05dc\u05d4.py"]) == [
         "docs/checkout.md"
     ]
+
+
+def make_jira_config(project="DRIFT") -> RepositoryConfig:
+    """Return a repository config that names a Jira project."""
+    return RepositoryConfig.model_validate({"jira": {"project": project}})
+
+
+@pytest.mark.parametrize(
+    ("branch_name", "task_key"),
+    [
+        ("DRIFT-41-check-pr-against-card", "DRIFT-41"),
+        ("DRIFT-41", "DRIFT-41"),
+        ("DRIFT-7-a-b-c", "DRIFT-7"),
+    ],
+)
+def test_branch_that_starts_with_a_key_of_the_project_links_its_card(branch_name, task_key):
+    assert find_task_key(make_jira_config(), branch_name) == task_key
+
+
+@pytest.mark.parametrize(
+    "branch_name",
+    [
+        # Another project: the PR author writes the branch name (R-17).
+        "OTHER-5-fix",
+        # A project whose name only starts like ours.
+        "DRIFTER-5-fix",
+        "DRIFT-41x-fix",
+        "DRIFT-041-fix",
+        "DRIFT-0",
+        "DRIFT--41",
+        "drift-41-lower-case",
+        "feature/DRIFT-41-later-in-the-name",
+        "fix-DRIFT-41",
+        "main",
+        "",
+    ],
+)
+def test_branch_without_a_key_of_the_project_links_no_card(branch_name):
+    assert find_task_key(make_jira_config(), branch_name) is None
+
+
+def test_without_jira_in_the_config_no_branch_links_a_card():
+    assert find_task_key(RepositoryConfig(), "DRIFT-41-check") is None
+
+
+def test_project_with_an_underscore_is_matched_as_a_whole():
+    assert find_task_key(make_jira_config("MY_APP"), "MY_APP-3-login") == "MY_APP-3"
+    assert find_task_key(make_jira_config("MY_APP"), "MY-3-login") is None

@@ -8,6 +8,7 @@ a stopgap for those cards only: free-form task text and comments are read by the
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -41,6 +42,11 @@ class TrackerError(Exception):
 
 class MissingDoneWhenError(ValueError):
     """The task has no "Done when" section, or it is empty: nothing to check a PR against."""
+
+
+# Reads one task by its key; raises TrackerError when the tracker cannot give it. A plain function
+# type, not a port: Jira is the only tracker so far (AP-3).
+TaskReader = Callable[[str], TrackerTask]
 
 
 def check_jira_issue_key(key: str) -> str:

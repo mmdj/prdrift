@@ -38,7 +38,7 @@ from prdrift.adapters.storage.factory import (
     make_snapshot_store,
 )
 from prdrift.adapters.storage.postgres_records import PostgresLedger
-from prdrift.adapters.trackers.jira import JiraClient
+from prdrift.adapters.trackers.jira import read_jira_task
 from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
@@ -327,11 +327,7 @@ def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> Ing
 
 def ingest_jira_card(key: str, llm_client: LLMClient) -> IngestResult:
     """Read the card's "Done when" section and ingest it as document "jira:{key}"."""
-    jira_settings = config.read_jira_settings()
-    with JiraClient(
-        jira_settings.base_url, jira_settings.email, jira_settings.api_token.get_secret_value()
-    ) as jira_client:
-        task = jira_client.read_task(key)
+    task = read_jira_task(config.read_jira_settings(), key)
     # Raises before the lock and before any LLM call when the card has no "Done when" section.
     snapshot = build_task_snapshot(task)
     # The same storage and lock as ingest_prd(): a card is one more kind of document.

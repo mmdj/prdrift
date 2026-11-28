@@ -6,8 +6,10 @@ import logging
 import httpx
 import pytest
 
-from prdrift.adapters.trackers.jira import JiraClient
+from prdrift.adapters.trackers import jira
+from prdrift.adapters.trackers.jira import JiraClient, read_jira_task
 from prdrift.application.task_documents import TrackerError
+from prdrift.config import JiraSettings
 
 BASE_URL = "https://example.atlassian.net"
 EMAIL = "owner@example.com"
@@ -140,3 +142,23 @@ def test_bad_key_is_refused_before_any_request():
 def test_client_needs_all_three_settings():
     with pytest.raises(ValueError, match="Jira needs PRDRIFT_JIRA_BASE_URL"):
         JiraClient(BASE_URL, EMAIL, "")
+
+
+def test_read_jira_task_reads_one_card_and_closes_its_client(monkeypatch):
+    clients = []
+
+    def make_fake_client(base_url, email, api_token):
+        body = {"key": "DRIFT-41", "fields": {"summary": "Title", "description": DESCRIPTION}}
+        client = JiraClient(
+            base_url, email, api_token, transport=httpx.MockTransport(answer_with(200, body))
+        )
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(jira, "JiraClient", make_fake_client)
+    settings = JiraSettings(base_url=BASE_URL, email=EMAIL, api_token=TOKEN)
+
+    task = read_jira_task(settings, "DRIFT-41")
+
+    assert task.summary == "Title"
+    assert clients[0].http_client.is_closed

@@ -11,6 +11,7 @@ from typing import Any, Self
 import httpx
 
 from prdrift.application.task_documents import TrackerError, TrackerTask, check_jira_issue_key
+from prdrift.config import JiraSettings
 
 logger = logging.getLogger(__name__)
 
@@ -121,3 +122,13 @@ class JiraClient:
             # A proxy or a login page can answer with HTML instead of JSON.
             raise TrackerError(f"Jira sent no JSON for card {key}") from None
         return read_task_fields(issue, key)
+
+
+def read_jira_task(settings: JiraSettings, key: str) -> TrackerTask:
+    """Read one card with a client of its own, closed right after; TrackerError on failure."""
+    # A client per card, not one for the server's life: a PR run reads one card, and a run in a
+    # worker thread must not share connections with another run.
+    with JiraClient(
+        settings.base_url, settings.email, settings.api_token.get_secret_value()
+    ) as jira_client:
+        return jira_client.read_task(key)

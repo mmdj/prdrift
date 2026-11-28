@@ -15,6 +15,11 @@ The whole run of one PR happens under the PullRequestLock (ADR-0019): a second d
 same PR waits, then takes the check from the cache or checks the newer head. Before publishing,
 the run reads the PR head again and publishes nothing if a push came during the check.
 
+A branch named "DRIFT-41-{slug}" links the PR to Jira card DRIFT-41 when .prdrift.yml names the
+project DRIFT (F-05, F-06): the "Done when" section of the card is read on every run, ingested as
+the document "jira:DRIFT-41" and the PR is checked against its accepted requirements only, instead
+of the documents linked by paths. Nothing is ever written to Jira.
+
 The PR's comment is stored by id (ADR-0020): the same result updates it in place, a changed one
 minimizes it as outdated and adds a new comment at the bottom of the conversation.
 
@@ -27,7 +32,7 @@ import hashlib
 import hmac
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -43,8 +48,13 @@ from prdrift.application.check_cache import CheckCache, make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
 from prdrift.application.diff_source import DiffSource, DiffTooLargeError, UnusableFileError
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
-from prdrift.application.ingest_document import SnapshotReader, ingest_document
-from prdrift.application.link_pull_request import find_linked_documents
+from prdrift.application.ingest_document import (
+    IngestResult,
+    SnapshotReader,
+    ingest_document,
+    ingest_snapshot,
+)
+from prdrift.application.link_pull_request import find_linked_documents, find_task_key
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher, PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLock, PullRequestLockKey
@@ -69,6 +79,13 @@ from prdrift.application.snapshot_store import (
     SnapshotStore,
 )
 from prdrift.application.storage_errors import StorageWriteError
+from prdrift.application.task_documents import (
+    MissingDoneWhenError,
+    TaskReader,
+    TrackerError,
+    build_task_snapshot,
+    make_jira_document_name,
+)
 from prdrift.application.triggers import Trigger, decide_trigger, read_comment_trigger
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.config import (
@@ -84,6 +101,7 @@ from prdrift.domain.models import (
     DocumentCheckResult,
     Requirement,
     RequirementReview,
+    Snapshot,
 )
 from prdrift.domain.pull_request_comment import (
     SHORT_COMMIT_SHA_CHARACTERS,
@@ -142,6 +160,8 @@ class DocumentRequirements:
     review: RequirementReview | None = None
     # False with file storage: the requirements are the newest list, approved by nobody.
     is_approval_kept: bool = True
+    # The Jira key when the document is the PR's card, for the comment's heading.
+    task_key: str | None = None
 
     @property
     def has_accepted_requirements(self) -> bool:
@@ -287,6 +307,22 @@ def load_registered_documents(
     return registered_documents
 
 
+def load_task_snapshot(task_key: str, read_tracker_task: TaskReader | None) -> Snapshot:
+    """Read the PR's Jira card and return the snapshot of its "Done when" section.
+
+    Raises LinkedDocumentError when this server has no Jira login, TrackerError when Jira cannot
+    give the card and MissingDoneWhenError when it has no "Done when" section. It runs before any
+    LLM call, like load_registered_documents().
+    """
+    if read_tracker_task is None:
+        raise LinkedDocumentError(
+            f"the branch links Jira card {task_key}, but this PRDrift server has no Jira login "
+            "(PRDRIFT_JIRA_BASE_URL, PRDRIFT_JIRA_EMAIL, PRDRIFT_JIRA_API_TOKEN)"
+        )
+    task = read_tracker_task(task_key)
+    return build_task_snapshot(task)
+
+
 def choose_requirements_for_check(
     document_name: str, review_state: DocumentReviewState, keeps_approvals: bool
 ) -> DocumentRequirements:
@@ -349,18 +385,68 @@ def ingest_repository_document(
         # time, so two runs never wait for each other in a circle.
         ingest_lock=storage.pull_request_lock,
     )
-    if not storage.snapshot_store.keeps_approvals:
+    return choose_ingested_requirements(
+        repository_path, document, ingest_result, storage.snapshot_store, tenant_id
+    )
+
+
+def ingest_task_document(
+    *,
+    task_key: str,
+    task_snapshot: Snapshot,
+    llm_client: LLMClient,
+    storage: WebhookStorage,
+    tenant_id: str,
+    run_id: str,
+    progress: RunProgress,
+) -> DocumentRequirements:
+    """Ingest the PR's Jira card as the document "jira:{key}" and return what to check.
+
+    The same document as "prdrift ingest --jira": a card changed since the last run becomes a
+    new version, and the decisions carry over by the quote of each requirement (ADR-0018).
+    """
+    document_name = make_jira_document_name(task_key)
+    # Named without a repository, like a registered document: a card belongs to the tenant, and
+    # "prdrift approve jira:{key}" on the command line finds the same versions.
+    document = DocumentKey(name=document_name)
+    ingest_result = ingest_snapshot(
+        task_snapshot,
+        llm_client,
+        prompt_version=EXTRACTION_PROMPT_VERSION,
+        run_id=run_id,
+        ledger=storage.ledger,
+        document=document,
+        snapshot_store=storage.snapshot_store,
+        tenant_id=tenant_id,
+        run_entries=progress.llm_entries,
+        ingest_lock=storage.pull_request_lock,
+    )
+    document_requirements = choose_ingested_requirements(
+        document_name, document, ingest_result, storage.snapshot_store, tenant_id
+    )
+    return replace(document_requirements, task_key=task_key)
+
+
+def choose_ingested_requirements(
+    document_name: str,
+    document: DocumentKey,
+    ingest_result: IngestResult,
+    snapshot_store: SnapshotStore,
+    tenant_id: str,
+) -> DocumentRequirements:
+    """Return what to check after an ingest: the accepted requirements, or all of them on files."""
+    if not snapshot_store.keeps_approvals:
         return DocumentRequirements(
-            document_name=repository_path,
+            document_name=document_name,
             content_hash=ingest_result.snapshot.content_hash,
             requirements=ingest_result.requirements,
             is_approval_kept=False,
         )
-    review_state = storage.snapshot_store.load_document_review(tenant_id, document)
+    review_state = snapshot_store.load_document_review(tenant_id, document)
     if review_state is None:
         # The ingest has just stored a set, so this means the store lost it.
-        raise LookupError(f"{repository_path}: the requirement list just stored is not found")
-    return choose_requirements_for_check(repository_path, review_state, keeps_approvals=True)
+        raise LookupError(f"{document_name}: the requirement list just stored is not found")
+    return choose_requirements_for_check(document_name, review_state, keeps_approvals=True)
 
 
 def check_document(
@@ -444,6 +530,7 @@ def make_document_check_result(
         version_number=document_requirements.version_number,
         review=document_requirements.review,
         is_approval_kept=document_requirements.is_approval_kept,
+        task_key=document_requirements.task_key,
     )
 
 
@@ -471,10 +558,15 @@ def build_checks_comment(
     run_id: str,
     progress: RunProgress,
     decision_message: str | None = None,
+    task_key: str | None = None,
+    read_tracker_task: TaskReader | None = None,
 ) -> str:
-    """Check the diff against every linked PRD and return one comment with a section per PRD."""
-    # All registered names and all prd: files first: a bad one must stop the run before any
-    # paid call.
+    """Check the diff against the PR's card and every linked PRD; one comment, a section each."""
+    # The card, all registered names and all prd: files first: a bad one must stop the run before
+    # any paid call.
+    task_snapshot = None
+    if task_key is not None:
+        task_snapshot = load_task_snapshot(task_key, read_tracker_task)
     registered_documents = load_registered_documents(
         linked_documents, storage.snapshot_store, tenant_id
     )
@@ -485,7 +577,19 @@ def build_checks_comment(
         read_file_text,
         storage.save_source_document,
     )
-    document_checks = []
+    documents_to_check = []
+    if task_key is not None and task_snapshot is not None:
+        documents_to_check.append(
+            ingest_task_document(
+                task_key=task_key,
+                task_snapshot=task_snapshot,
+                llm_client=llm_client,
+                storage=storage,
+                tenant_id=tenant_id,
+                run_id=run_id,
+                progress=progress,
+            )
+        )
     for document in linked_documents:
         if document.document is not None:
             document_requirements = choose_requirements_for_check(
@@ -505,18 +609,20 @@ def build_checks_comment(
                 run_id=run_id,
                 progress=progress,
             )
-        document_checks.append(
-            check_document(
-                document_requirements=document_requirements,
-                diff=code_change.diff,
-                llm_client=llm_client,
-                storage=storage,
-                tenant_id=tenant_id,
-                check_prompt_version=check_prompt_version,
-                run_id=run_id,
-                progress=progress,
-            )
+        documents_to_check.append(document_requirements)
+    document_checks = [
+        check_document(
+            document_requirements=document_requirements,
+            diff=code_change.diff,
+            llm_client=llm_client,
+            storage=storage,
+            tenant_id=tenant_id,
+            check_prompt_version=check_prompt_version,
+            run_id=run_id,
+            progress=progress,
         )
+        for document_requirements in documents_to_check
+    ]
     return render_pull_request_comment(
         document_checks,
         head_sha=code_change.head_sha,
@@ -537,10 +643,12 @@ def build_comment_for_event(
     check_prompt_version: str,
     run_id: str,
     progress: RunProgress,
+    read_tracker_task: TaskReader | None = None,
 ) -> PlannedComment | None:
     """Return the PR comment for this event, or None when it must publish nothing.
 
     What the run learns on the way (commits, diff size, LLM calls, checks) goes into progress.
+    read_tracker_task reads the PR's Jira card; None when this server has no Jira login.
     """
     # The default settings have every switch on, so this asks only what needs no file from GitHub:
     # a draft, or a comment from a stranger, stops here even if the repository's config is broken.
@@ -574,8 +682,14 @@ def build_comment_for_event(
         trigger = decide_trigger(event, repository_config)
         if trigger is None:
             return None
-        # Before the check, so the check that follows already uses the new decisions.
+        # Before the check, so the check that follows already uses the new decisions. A comment
+        # event has read the PR already, so its branch tells whether "jira:{key}" may be decided.
         if trigger is Trigger.DECISION_COMMAND and isinstance(event, IssueCommentEvent):
+            task_document_name = None
+            if code_change is not None:
+                task_key = find_task_key(repository_config, code_change.head_ref)
+                if task_key is not None:
+                    task_document_name = make_jira_document_name(task_key)
             try:
                 decision_message = decide_from_comment(
                     event,
@@ -584,12 +698,13 @@ def build_comment_for_event(
                     storage.snapshot_store,
                     tenant_id,
                     run_id,
+                    task_document_name=task_document_name,
                 )
             except DecisionError as error:
                 # A typo in a command is said on top of the check, never instead of it: the
                 # check the PR already shows must not disappear (review of DRIFT-15).
                 decision_message = f"Nothing decided: {error}"
-        if not repository_config.documents:
+        if not repository_config.documents and repository_config.jira is None:
             logger.info("run %s: %s#%d: no documents in the config", run_id, repository, number)
             if decision_message is not None:
                 # The answer to a command checks no diff, so a new head cannot make it stale.
@@ -601,8 +716,19 @@ def build_comment_for_event(
         if code_change is None:
             code_change = diff_source.get_pull_request_change(repository, number)
             progress.note_code_change(code_change)
-        linked_documents = find_linked_documents(repository_config, code_change.changed_files)
-        if not linked_documents:
+        # Without "jira:" in the config this is always None, and Jira is never called.
+        task_key = find_task_key(repository_config, code_change.head_ref)
+        if task_key is not None:
+            # The card is this PR's task, so the PR is checked against the card only: the
+            # documents linked by paths (such as "current-task") are the fallback for a branch
+            # without a key.
+            logger.info(
+                "run %s: %s#%d: the branch links Jira card %s", run_id, repository, number, task_key
+            )
+            linked_documents = []
+        else:
+            linked_documents = find_linked_documents(repository_config, code_change.changed_files)
+        if task_key is None and not linked_documents:
             logger.info("run %s: %s#%d: no linked document", run_id, repository, number)
             # The person who decided still gets an answer, though this PR is checked against
             # no PRD.
@@ -635,6 +761,8 @@ def build_comment_for_event(
             run_id=run_id,
             progress=progress,
             decision_message=decision_message,
+            task_key=task_key,
+            read_tracker_task=read_tracker_task,
         )
         return PlannedComment(body=checks_comment, head_sha=code_change.head_sha)
     # Problems that people in the repository can fix or need to know: said in the PR, no check.
@@ -646,6 +774,11 @@ def build_comment_for_event(
         UnusableFileError,
         DiffTooLargeError,
         DiffOverLimitError,
+        # The card of the branch: not found, no "Done when" section, or Jira did not answer.
+        # Said in the PR, because "/drift check" would otherwise end in silence; each message is
+        # one line and never holds the token.
+        TrackerError,
+        MissingDoneWhenError,
     ) as error:
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
         return PlannedComment(
@@ -784,6 +917,7 @@ def check_and_publish(
     check_prompt_version: str,
     run_id: str,
     progress: RunProgress,
+    read_tracker_task: TaskReader | None = None,
 ) -> RunOutcome | None:
     """Build the comment under the PR's lock and publish it; return how the run ended.
 
@@ -809,6 +943,7 @@ def check_and_publish(
             check_prompt_version,
             run_id,
             progress,
+            read_tracker_task=read_tracker_task,
         )
         if planned_comment is None:
             return None
@@ -842,13 +977,15 @@ def process_pull_request_event(
     check_prompt_version: str = PROMPT_VERSION,
     run_id: str | None = None,
     delivery_id: str | None = None,
+    read_tracker_task: TaskReader | None = None,
 ) -> RunOutcome | None:
     """Run the whole check for one event and publish one PR comment; never raises (PRD F-12, F-14).
 
     Every dependency is a parameter, so the function does not know whether a FastAPI background
     task, a queue worker or a test called it. The whole run holds the PR's lock (ADR-0019). When
     the run ends, one record of it goes to the run history. Returns how the run ended, so the
-    caller can mark its delivery; None when the event asked for no check.
+    caller can mark its delivery; None when the event asked for no check. read_tracker_task
+    reads the Jira card a branch links to; None when this server has no Jira login.
     """
     if run_id is None:
         run_id = new_run_id()
@@ -867,6 +1004,7 @@ def process_pull_request_event(
             check_prompt_version,
             run_id,
             progress,
+            read_tracker_task=read_tracker_task,
         )
     # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
     except Exception as error:

@@ -129,34 +129,58 @@ def describe_decision(
 
 
 def load_review_state_to_decide(
-    document: DocumentMapping,
-    name: str,
-    repository: RepositoryKey,
+    document_key: DocumentKey,
+    missing_message: str,
     snapshot_store: SnapshotStore,
     tenant_id: str,
 ) -> DocumentReviewState:
-    """Return the newest set and the decisions of the named document; DecisionError if none."""
+    """Return the newest set and the decisions of a document; DecisionError if it has none."""
     if not snapshot_store.keeps_approvals:
         raise DecisionError(
             "approval needs PRDRIFT_STORAGE=postgres on the PRDrift server: file storage keeps "
             "no approvals"
         )
-    if document.document is not None:
-        document_key = DocumentKey(name=name)
-    else:
-        document_key = DocumentKey(name=name, repository=repository)
     review_state = snapshot_store.load_document_review(tenant_id, document_key)
-    if review_state is None and document.document is not None:
+    if review_state is None:
+        raise DecisionError(missing_message)
+    return review_state
+
+
+def find_document_to_decide(
+    name: str,
+    repository_config: RepositoryConfig,
+    repository: RepositoryKey,
+    task_document_name: str | None,
+) -> tuple[DocumentKey, str]:
+    """Return the key of the document a command names and what to say if nothing is stored yet.
+
+    Raises DecisionError for a name that neither .prdrift.yml nor the PR's branch links.
+    """
+    if task_document_name is not None and name == task_document_name:
+        # A Jira card belongs to the tenant, like a registered document.
+        missing_message = (
+            f"{name}: the card is not read yet; '/drift check' reads it and lists its "
+            "requirements first"
+        )
+        return DocumentKey(name=name), missing_message
+    document = find_document_entry(repository_config, name)
+    if document is None:
         raise DecisionError(
+            f"{name}: no documents entry of {REPOSITORY_CONFIG_FILE_NAME} names it, and it is not "
+            "the Jira card of this branch, so it cannot be approved in this pull request"
+        )
+    if document.document is not None:
+        missing_message = (
             f"{name}: no document is registered under this name; register it with "
             f"'prdrift ingest {{file}} --name {name}' first"
         )
-    if review_state is None:
-        raise DecisionError(
-            f"{name}: no requirement list is stored yet; a check of a pull request that changes "
-            "its paths extracts it first"
-        )
-    return review_state
+        return DocumentKey(name=name), missing_message
+    # A prd: file belongs to this repository.
+    missing_message = (
+        f"{name}: no requirement list is stored yet; a check of a pull request that changes "
+        "its paths extracts it first"
+    )
+    return DocumentKey(name=name, repository=repository), missing_message
 
 
 def decide_from_comment(
@@ -166,24 +190,23 @@ def decide_from_comment(
     snapshot_store: SnapshotStore,
     tenant_id: str,
     run_id: str,
+    task_document_name: str | None = None,
 ) -> str:
     """Store the decisions of "/drift approve" or "/drift reject"; return what happened.
 
     Raises DecisionError when the command cannot be done here. Only names in .prdrift.yml of the
-    base commit count, so a comment can never decide on a document this repository does not use.
+    base commit count, and task_document_name ("jira:DRIFT-41"), the card this PR's branch links
+    to: a comment can never decide on a document this repository or this PR does not use.
     """
     command = read_decision_command(event.comment.body)
     if command is None:
         raise ValueError("the comment is not a decision command")
     name = command.document_name
-    document = find_document_entry(repository_config, name)
-    if document is None:
-        raise DecisionError(
-            f"{name}: no documents entry of {REPOSITORY_CONFIG_FILE_NAME} names it, so it cannot "
-            "be approved in this repository"
-        )
+    document_key, missing_message = find_document_to_decide(
+        name, repository_config, repository, task_document_name
+    )
     review_state = load_review_state_to_decide(
-        document, name, repository, snapshot_store, tenant_id
+        document_key, missing_message, snapshot_store, tenant_id
     )
 
     newest = review_state.newest

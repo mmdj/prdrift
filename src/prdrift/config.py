@@ -178,6 +178,14 @@ def read_jira_settings() -> JiraSettings:
     )
 
 
+def read_optional_jira_settings() -> JiraSettings | None:
+    """Return the Jira settings, or None when none of the three is set (Jira is not used)."""
+    if JIRA_BASE_URL is None and JIRA_EMAIL is None and JIRA_API_TOKEN is None:
+        return None
+    # One or two of the three set is a mistake, not "no Jira": read_jira_settings() names it.
+    return read_jira_settings()
+
+
 def configure_logging() -> None:
     """Send log lines to stderr; verbose only for our own 'prdrift' package, not for libraries."""
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -212,6 +220,10 @@ MAX_GLOB_RECURSIVE_SEGMENTS = 2
 MAX_REPOSITORY_PATTERNS = 100
 # A registered document name is a short label like "pricing"; a long one is a mistake.
 MAX_DOCUMENT_NAME_CHARACTERS = 200
+# A Jira project key: a capital letter, then capitals, digits or "_" ("DRIFT"). Jira allows up to
+# 255 characters, but its default limit is 10.
+JIRA_PROJECT_KEY_PATTERN = r"^[A-Z][A-Z0-9_]+$"
+MAX_JIRA_PROJECT_KEY_CHARACTERS = 255
 
 
 class RepositoryConfigError(ValueError):
@@ -305,6 +317,17 @@ class DocumentMapping(BaseModel):
         return self
 
 
+class JiraLink(BaseModel):
+    """The Jira project whose cards a branch name may link a PR to (PRD F-06, R-17)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # strict: YAML reads an unquoted key like 123 as a number; a key is always text.
+    project: str = Field(
+        pattern=JIRA_PROJECT_KEY_PATTERN, max_length=MAX_JIRA_PROJECT_KEY_CHARACTERS, strict=True
+    )
+
+
 class Triggers(BaseModel):
     """When a check starts (PRD F-05)."""
 
@@ -321,8 +344,8 @@ class RepositoryConfig(BaseModel):
 
     There is no field for secrets (API keys, tokens), on purpose: this file is committed to the
     repository, where everyone with read access sees it. Secrets come from the environment (.env).
-    There is no "tracker" field yet: until then the field is unknown and fails, so a
-    config written for a later version is not silently ignored.
+    Only Jira is a tracker so far: any other tracker field is unknown and fails, so a config
+    written for a later version is not silently ignored.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -340,6 +363,8 @@ class RepositoryConfig(BaseModel):
     # strict: YAML reads "yes" as True, and without strict pydantic would turn True into $1.0.
     budget_usd_per_pr: float = Field(default=0.05, gt=0, le=5, strict=True)
     triggers: Triggers = Field(default_factory=Triggers)
+    # The Jira project of this repository's cards; None: a branch name never links a card.
+    jira: JiraLink | None = None
 
     @model_validator(mode="after")
     def refuse_too_many_patterns(self) -> Self:
