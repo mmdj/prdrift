@@ -429,6 +429,12 @@ class LocalFileStore:
         )
         return None
 
+    def load_document_version(
+        self, tenant_id: str, document: DocumentKey, version_number: int
+    ) -> DocumentReviewState | None:
+        """Return None: files keep no documents, so no version of one is stored here."""
+        return self.load_document_review(tenant_id, document)
+
     def save_requirement_decisions(
         self,
         tenant_id: str,

@@ -387,6 +387,36 @@ def test_a_run_that_checked_a_set_of_another_tenant_is_refused(connection, other
     assert stored_run is None
 
 
+def test_the_latest_statuses_of_the_same_document_come_only_from_the_tenants_own_runs(
+    connection, other_tenant_set_id
+):
+    # "other" has a DONE for REQ-001 of "pricing" version 1; "local" stores the same document.
+    store = PostgresSnapshotStore(connection)
+    run_history = PostgresRunHistory(connection)
+    local_set_id = save_document(store, LOCAL_TENANT_ID, DOCUMENT)
+
+    assert run_history.load_latest_statuses(LOCAL_TENANT_ID, DOCUMENT, up_to_version=1) == []
+
+    document_check = DocumentCheckRecord(
+        requirement_set_id=local_set_id,
+        cache_key=CACHE_KEY.cache_key,
+        from_cache=False,
+        check_result=make_check_result("checked for local"),
+    )
+    run_history.save_run(LOCAL_TENANT_ID, make_run(LOCAL_REPOSITORY, [document_check]))
+
+    statuses = run_history.load_latest_statuses(LOCAL_TENANT_ID, DOCUMENT, up_to_version=1)
+    assert [judged.status.reason for judged in statuses] == ["checked for local"]
+    other_statuses = run_history.load_latest_statuses(OTHER_TENANT_ID, DOCUMENT, up_to_version=1)
+    assert [judged.status.reason for judged in other_statuses] == ["checked for other"]
+
+
+def test_a_document_version_of_another_tenant_is_not_found(connection, other_tenant_set_id):
+    store = PostgresSnapshotStore(connection)
+
+    assert store.load_document_version(LOCAL_TENANT_ID, DOCUMENT, 1) is None
+
+
 def test_delivery_ids_are_global_on_purpose(connection, other_tenant_set_id):
     # Draft §2.11: a GitHub delivery id is unique across GitHub, and the dedupe runs before the
     # tenant is trusted. A repeat is a repeat whichever tenant it is recorded under.

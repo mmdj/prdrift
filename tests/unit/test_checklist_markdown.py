@@ -18,6 +18,7 @@ def make_judged_status(
     req_id: str = "REQ-001",
     diff_quote: str | None = None,
     finished_at: datetime = FINISHED_AT,
+    is_merged: bool = True,
 ) -> JudgedStatus:
     """Return a DONE status from PR 12."""
     return JudgedStatus(
@@ -25,6 +26,7 @@ def make_judged_status(
             req_id=req_id, status="DONE", reason="Because.", diff_quote=diff_quote
         ),
         pull_request_number=12,
+        is_merged=is_merged,
         run_id="run-a",
         finished_at=finished_at,
     )
@@ -68,6 +70,17 @@ def test_header_has_name_version_and_counts_then_rows_sorted_by_id():
     assert rows[1].startswith("| REQ-010 |")
     assert "| DONE |" in rows[1]
     assert "PR #12, 2026-11-29 14:05 UTC" in rows[1]
+
+
+def test_a_status_from_a_pull_request_not_merged_says_so():
+    requirement = make_requirement("REQ-001")
+    judged_status = make_judged_status("REQ-001", is_merged=False)
+
+    markdown = render_checklist_markdown(
+        build_checklist("pricing", 1, [requirement], [judged_status])
+    )
+
+    assert "| PR #12 (not merged), 2026-11-29 14:05 UTC |" in find_rows(markdown)[0]
 
 
 def test_flags_are_shown_in_their_own_cell():

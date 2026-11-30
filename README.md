@@ -356,6 +356,35 @@ stay for the audit.
 The default file storage keeps no decisions: there a check uses the newest list, and the comment
 says that nobody approved it.
 
+## Requirements checklist
+
+The living checklist of a document is its approved requirements with the latest status of each
+(PRD F-45, [ADR-0010](docs/adr/0010-living-requirements-checklist.md)). It is built again on every
+request from the stored list and the history of PR checks, and nobody edits it by hand. Like the
+approval, it needs `PRDRIFT_STORAGE=postgres`.
+
+```bash
+uv run --env-file .env prdrift checklist discounts
+uv run --env-file .env prdrift checklist discounts --out checklist.md
+uv run --env-file .env prdrift checklist discounts --version 1
+```
+
+The first prints Markdown: a header with the document, its version and the counts per status, then
+one table sorted by `REQ-ID` with the requirement, a short quote, the `critical` / `ambiguous` flags,
+the status with its evidence, and the PR and time it came from. `--out` writes the same text to a
+file as UTF-8, and `--version N` builds it for an older version (default: the newest).
+
+The status shown is the latest `DONE` or `CONTRADICTED`, because only these two say what the code
+does: a later PR that does not touch a requirement (`NOT_IN_THIS_PR`) does not hide that it was
+done. A requirement with no `DONE` or `CONTRADICTED` shows its latest other status, and one that no
+check has judged shows `NOT CHECKED`. Every published check of every PR counts, open PRs too, and
+the Source cell says "PR #12 (not merged)" for a PR that is not merged yet: its code is not in the
+product, so its status is a claim about a branch.
+
+A version nobody decided on prints one line, "No approved requirements for {name}." An unknown
+name, a version the document does not have, or a version asked for with `--version` that was never
+approved is one line on stderr and exit code 1.
+
 ## Check a PR against its Jira card
 
 A Jira card can be the requirements of its pull request, with no PRD file

@@ -32,11 +32,17 @@ def describe_item_flags(item: ChecklistItem) -> str:
 
 
 def describe_source(source: StatusSource | None) -> str:
-    """Return "PR #12, 2026-11-29 14:05 UTC", or an empty text when no run judged the item."""
+    """Return "PR #12, 2026-11-29 14:05 UTC", or an empty text when no run judged the item.
+
+    A PR that is not merged says so: its status may never reach the product (ADR-0016).
+    """
     if source is None:
         return ""
     finished_at = source.finished_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
-    return f"PR #{source.pull_request_number}, {finished_at} UTC"
+    pull_request = f"PR #{source.pull_request_number}"
+    if not source.is_merged:
+        pull_request += " (not merged)"
+    return f"{pull_request}, {finished_at} UTC"
 
 
 def render_checklist_row(item: ChecklistItem) -> str:

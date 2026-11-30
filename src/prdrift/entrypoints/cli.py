@@ -8,6 +8,8 @@ Usage:
     prdrift approve discounts --all
     prdrift approve discounts REQ-003 REQ-004
     prdrift reject discounts REQ-006 --reason "a goal, not a rule"
+    prdrift checklist discounts
+    prdrift checklist discounts --version 1 --out checklist.md
     prdrift check cases/criteria.md --diff cases/case3.diff
     prdrift check cases/criteria.md --repo ../drift-sandbox --base main --head case4-wrong-rate
     prdrift ledger
@@ -30,11 +32,13 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
+from prdrift.adapters.export.checklist_markdown import render_checklist_markdown
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
 from prdrift.adapters.storage.factory import (
     connect_to_database,
     make_ledger,
     make_pull_request_lock,
+    make_run_history,
     make_snapshot_store,
 )
 from prdrift.adapters.storage.postgres_records import PostgresLedger
@@ -51,6 +55,7 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.check_pr import check_pr
 from prdrift.application.ingest_document import IngestResult, ingest_document, ingest_snapshot
+from prdrift.application.living_checklist import ChecklistError, load_checklist
 from prdrift.application.llm_client import (
     LLMClient,
     LLMProviderError,
@@ -94,8 +99,10 @@ logger = logging.getLogger(__name__)
 # TimeoutError: another run held the document's lock longer than the wait limit.
 # TrackerError: Jira refused the login, has no such card or did not answer.
 # MissingDoneWhenError (a ValueError): the card has no "Done when" section.
+# ChecklistError: "prdrift checklist" of an unknown document or version, or a file it cannot write.
 EXPECTED_ERRORS = (
     TrackerError,
+    ChecklistError,
     GitCommandError,
     OperationalError,
     ProgrammingError,
@@ -161,6 +168,21 @@ def build_parser() -> argparse.ArgumentParser:
     reject_parser.add_argument("req_ids", nargs="+", metavar="REQ-ID", help="the requirements")
     reject_parser.add_argument(
         "--reason", help="why it is not a requirement, for whoever asks later"
+    )
+
+    checklist_parser = subcommands.add_parser(
+        "checklist",
+        help="print the living requirements checklist of a registered document as Markdown",
+    )
+    checklist_parser.add_argument("name", help="the name the document was registered under")
+    checklist_parser.add_argument(
+        "--out", type=Path, help="write the Markdown to this file (UTF-8) instead of printing it"
+    )
+    checklist_parser.add_argument(
+        "--version",
+        type=read_version_argument,
+        metavar="N",
+        help="build it for an older approved version (default: the newest version)",
     )
 
     check_parser = subcommands.add_parser(
@@ -246,6 +268,14 @@ def read_jira_key_argument(text: str) -> str:
         return check_jira_issue_key(key)
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def read_version_argument(text: str) -> int:
+    """Return the --version value as a number from 1; argparse exits with code 2 on another one."""
+    # Only ASCII digits: int() also reads a sign, spaces and the digits of other scripts.
+    if not (text.isascii() and text.isdecimal()) or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"a version is a number from 1, not {text!r}")
+    return int(text)
 
 
 def check_jira_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
@@ -545,6 +575,31 @@ def run_approve(arguments: argparse.Namespace) -> None:
     )
 
 
+def run_checklist(arguments: argparse.Namespace) -> None:
+    """Print the living checklist of a document as Markdown, or write it to --out (F-45)."""
+    run_history = make_run_history(config.STORAGE)
+    if run_history is None:
+        # main() allows the command only with Postgres; this keeps the type honest.
+        raise ChecklistError("checklist needs PRDRIFT_STORAGE=postgres: file storage keeps no runs")
+    checklist = load_checklist(
+        DocumentKey(name=arguments.name),
+        snapshot_store=make_snapshot_store(config.STORAGE, config.DATA_DIR),
+        run_history=run_history,
+        tenant_id=LOCAL_TENANT_ID,
+        version_number=arguments.version,
+    )
+    markdown = render_checklist_markdown(checklist)
+    if arguments.out is None:
+        print(markdown)
+        return
+    try:
+        # newline="\n": the same file on Windows and Linux, as git keeps it.
+        arguments.out.write_text(markdown + "\n", encoding="utf-8", newline="\n")
+    except OSError as error:
+        raise ChecklistError(f"cannot write {arguments.out}: {error.strerror}") from error
+    print(f"checklist of {arguments.name} written to {arguments.out}")
+
+
 def read_diff(arguments: argparse.Namespace) -> str:
     """Return the diff from --diff, or from git with --repo, --base and --head."""
     if arguments.diff is not None:
@@ -689,8 +744,8 @@ def describe_error(error: Exception) -> str:
     if isinstance(error, (TrackerError, MissingDoneWhenError)):
         # Already one line that names the card; the token is never in it.
         return str(error)
-    if isinstance(error, DecisionError):
-        # Already one line that names the document and the id.
+    if isinstance(error, (DecisionError, ChecklistError)):
+        # Already one line that names the document and the id or version.
         return str(error)
     if isinstance(error, config.RepositoryConfigError):
         # Already says the file and the line or field; one line per problem, kept as it is.
@@ -724,6 +779,7 @@ COMMANDS = {
     "ingest": run_ingest,
     "approve": run_approve,
     "reject": run_reject,
+    "checklist": run_checklist,
     "check": run_check,
     "ledger": run_ledger,
     "import-ledger": run_import_ledger,
@@ -748,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
     # Only ingest and check take a PRD file to check before the work starts.
     if arguments.command in ("ingest", "check"):
         check_arguments(parser, arguments)
-    if arguments.command in ("approve", "reject") and config.STORAGE != "postgres":
+    if arguments.command in ("approve", "reject", "checklist") and config.STORAGE != "postgres":
         parser.error(
             f"{arguments.command} needs PRDRIFT_STORAGE=postgres: file storage keeps no approvals"
         )

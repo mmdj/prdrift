@@ -8,8 +8,10 @@ The status shown is chosen as the feature state is (ADR-0016): a DONE or CONTRAD
 over the other statuses, because only these two say what the code does. A later PR that does not
 touch a requirement (NOT_IN_THIS_PR) must not hide that it was done. Inside each of the two groups
 the newest finished run across all PRs of the document wins, and two runs that finished at the same
-time are ordered by run id, so the same data always gives the same checklist. Which PRs count
-(merged ones only, ADR-0016) is decided by the caller when it loads the statuses.
+time are ordered by run id, so the same data always gives the same checklist. Which runs count
+is decided by the caller when it loads the statuses: today every published run of every PR, open
+ones too, so a PR sees its own check in the checklist at once. ADR-0016 counts only merged PRs for
+the feature state, so each status says whether its PR is merged, and the checklist shows it.
 """
 
 from collections.abc import Iterable, Sequence
@@ -47,6 +49,8 @@ class JudgedStatus:
 
     status: RequirementStatus
     pull_request_number: int
+    # True when the PR is merged into its base branch now; False for an open or abandoned PR.
+    is_merged: bool
     run_id: str
     finished_at: datetime
 
@@ -56,6 +60,7 @@ class StatusSource:
     """Where the latest status of a requirement came from: which PR, which run, and when."""
 
     pull_request_number: int
+    is_merged: bool
     run_id: str
     finished_at: datetime
 
@@ -166,6 +171,7 @@ def build_checklist_item(
             evidence = shorten_quote(judged_status.status.diff_quote)
         source = StatusSource(
             pull_request_number=judged_status.pull_request_number,
+            is_merged=judged_status.is_merged,
             run_id=judged_status.run_id,
             finished_at=judged_status.finished_at,
         )

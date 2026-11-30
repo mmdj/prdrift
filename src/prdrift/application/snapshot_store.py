@@ -137,6 +137,18 @@ class SnapshotStore(Protocol):
         ...
 
     @abstractmethod
+    def load_document_version(
+        self, tenant_id: str, document: DocumentKey, version_number: int
+    ) -> DocumentReviewState | None:
+        """Return the set of one version of a document and the decisions up to it, or None.
+
+        "newest" is the last set stored for that version. The decisions are those made on sets of
+        this version and older ones: a later version's decisions were not seen for this one. None
+        when the document is unknown or has no such version.
+        """
+        ...
+
+    @abstractmethod
     def save_requirement_decisions(
         self,
         tenant_id: str,

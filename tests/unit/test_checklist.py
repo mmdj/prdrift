@@ -28,6 +28,7 @@ def make_judged_status(
     run_id: str = "run-a",
     finished_at: datetime = FIRST_FINISH,
     diff_quote: str | None = None,
+    is_merged: bool = True,
 ) -> JudgedStatus:
     """Return one status of a finished run."""
     return JudgedStatus(
@@ -35,6 +36,7 @@ def make_judged_status(
             req_id=req_id, status=status, reason="Because.", diff_quote=diff_quote
         ),
         pull_request_number=pull_request_number,
+        is_merged=is_merged,
         run_id=run_id,
         finished_at=finished_at,
     )
@@ -84,6 +86,7 @@ def test_an_item_carries_text_quote_flags_status_evidence_and_source():
     assert item.evidence == "return min(discount, 20)"
     assert item.source is not None
     assert item.source.pull_request_number == 12
+    assert item.source.is_merged
     assert item.source.run_id == "run-a"
     assert item.source.finished_at == FIRST_FINISH
 

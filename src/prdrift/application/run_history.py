@@ -10,7 +10,7 @@ the few verbatim diff lines the model quoted as evidence.
 
 The RunHistory port has one implementation, the Postgres tables (adapters/storage/
 postgres_records.py). File storage keeps no history: the webhook then gets None instead of a
-store, and the run writes nothing.
+store, and the run writes nothing, and "prdrift checklist" needs PRDRIFT_STORAGE=postgres.
 """
 
 from abc import abstractmethod
@@ -19,7 +19,8 @@ from datetime import datetime
 from typing import Literal, Protocol
 
 from prdrift.application.accounting import LedgerEntry
-from prdrift.application.snapshot_store import RepositoryKey
+from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
+from prdrift.domain.checklist import JudgedStatus
 from prdrift.domain.models import CheckResult, CodeChange
 from prdrift.domain.snapshot import compute_sha256
 
@@ -142,5 +143,17 @@ class RunHistory(Protocol):
         """Store the merge; return False when this PR's merge was stored before.
 
         Raise StorageWriteError when it cannot be written.
+        """
+        ...
+
+    @abstractmethod
+    def load_latest_statuses(
+        self, tenant_id: str, document: DocumentKey, up_to_version: int
+    ) -> list[JudgedStatus]:
+        """Return what the living checklist needs: at most two statuses per requirement id.
+
+        Per requirement id, the latest DONE or CONTRADICTED and the latest other status, from the
+        published runs of every PR that checked a version of the document up to this one; "latest"
+        is the finish time, then the higher run id. domain/checklist.py chooses which one to show.
         """
         ...

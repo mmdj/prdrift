@@ -38,6 +38,7 @@ from sqlalchemy import (
     Index,
     MetaData,
     Numeric,
+    Select,
     Text,
     UniqueConstraint,
     func,
@@ -818,6 +819,25 @@ def find_constraint_name(error: IntegrityError) -> str:
         return constraint_name
 
 
+def make_document_id_query(tenant_id: str, document: DocumentKey) -> Select[tuple[int]]:
+    """Return the query of the id of the document's row; the run history uses it as a subquery."""
+    query = select(SourceDocumentRow.id).where(
+        SourceDocumentRow.tenant_id == tenant_id, SourceDocumentRow.name == document.name
+    )
+    if document.repository is None:
+        # Only documents registered by name: a prd: file of some repository may have the same
+        # name, and a config must not reach it this way.
+        return query.where(SourceDocumentRow.repository_id.is_(None))
+    return query.join(
+        RepositoryRow,
+        (RepositoryRow.tenant_id == SourceDocumentRow.tenant_id)
+        & (RepositoryRow.id == SourceDocumentRow.repository_id),
+    ).where(
+        RepositoryRow.host == document.repository.host,
+        RepositoryRow.external_id == document.repository.external_id,
+    )
+
+
 class PostgresSnapshotStore:
     """Snapshots and requirement sets in PostgreSQL (the SnapshotStore port).
 
@@ -897,6 +917,39 @@ class PostgresSnapshotStore:
                 decisions=self.load_decisions(session, tenant_id, document_id),
             )
 
+    def load_document_version(
+        self, tenant_id: str, document: DocumentKey, version_number: int
+    ) -> DocumentReviewState | None:
+        """Return the last set of one version and the decisions up to that version, or None."""
+        with self.open_session() as session:
+            document_id = self.find_document_id(session, tenant_id, document)
+            if document_id is None:
+                return None
+            set_query = (
+                select(RequirementSetRow)
+                .join(
+                    SnapshotRow,
+                    (SnapshotRow.tenant_id == RequirementSetRow.tenant_id)
+                    & (SnapshotRow.id == RequirementSetRow.snapshot_id),
+                )
+                .where(
+                    RequirementSetRow.tenant_id == tenant_id,
+                    RequirementSetRow.source_document_id == document_id,
+                    SnapshotRow.version_number == version_number,
+                )
+                .order_by(RequirementSetRow.id.desc())
+                .limit(1)
+            )
+            set_row = session.scalars(set_query).first()
+            if set_row is None:
+                return None
+            return DocumentReviewState(
+                newest=self.convert_set_row(session, tenant_id, set_row),
+                decisions=self.load_decisions(
+                    session, tenant_id, document_id, up_to_version=version_number
+                ),
+            )
+
     def save_requirement_decisions(
         self,
         tenant_id: str,
@@ -934,9 +987,13 @@ class PostgresSnapshotStore:
             session.flush()
 
     def load_decisions(
-        self, session: Session, tenant_id: str, document_id: int
+        self,
+        session: Session,
+        tenant_id: str,
+        document_id: int,
+        up_to_version: int | None = None,
     ) -> list[RequirementDecision]:
-        """Return every decision on the document, oldest first."""
+        """Return the decisions on the document, oldest first: all, or those up to a version."""
         query = (
             select(RequirementDecisionRow)
             .where(
@@ -945,6 +1002,21 @@ class PostgresSnapshotStore:
             )
             .order_by(RequirementDecisionRow.id)
         )
+        if up_to_version is not None:
+            # A decision names the set the person saw; its snapshot gives the version.
+            query = (
+                query.join(
+                    RequirementSetRow,
+                    (RequirementSetRow.tenant_id == RequirementDecisionRow.tenant_id)
+                    & (RequirementSetRow.id == RequirementDecisionRow.requirement_set_id),
+                )
+                .join(
+                    SnapshotRow,
+                    (SnapshotRow.tenant_id == RequirementSetRow.tenant_id)
+                    & (SnapshotRow.id == RequirementSetRow.snapshot_id),
+                )
+                .where(SnapshotRow.version_number <= up_to_version)
+            )
         return [
             RequirementDecision(
                 requirement=validate_stored_requirement(row.requirement),
@@ -958,23 +1030,7 @@ class PostgresSnapshotStore:
         self, session: Session, tenant_id: str, document: DocumentKey
     ) -> int | None:
         """Return the id of the row of the document, or None; never creates a row."""
-        query = select(SourceDocumentRow.id).where(
-            SourceDocumentRow.tenant_id == tenant_id, SourceDocumentRow.name == document.name
-        )
-        if document.repository is None:
-            # Only documents registered by name: a prd: file of some repository may have the
-            # same name, and a config must not reach it this way.
-            query = query.where(SourceDocumentRow.repository_id.is_(None))
-        else:
-            query = query.join(
-                RepositoryRow,
-                (RepositoryRow.tenant_id == SourceDocumentRow.tenant_id)
-                & (RepositoryRow.id == SourceDocumentRow.repository_id),
-            ).where(
-                RepositoryRow.host == document.repository.host,
-                RepositoryRow.external_id == document.repository.external_id,
-            )
-        return session.scalar(query)
+        return session.scalar(make_document_id_query(tenant_id, document))
 
     def find_newest_set_row(
         self, session: Session, tenant_id: str, document_id: int
