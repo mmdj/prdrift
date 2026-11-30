@@ -1,7 +1,9 @@
 """Load the living requirements checklist of a registered document (PRD F-45, ADR-0010).
 
 The steps around the pure builder in domain/checklist.py: the approved list of one version comes
-from the SnapshotStore, the latest statuses from the RunHistory. "prdrift checklist" calls it.
+from the SnapshotStore, the latest statuses from the RunHistory. "prdrift checklist" calls
+load_checklist(); a PR check calls build_run_checklist() with the statuses it has just found, so
+its comment shows this run before the run is stored.
 
 The approved list is what a PR check of that version is sent (RequirementReview.checked): the
 requirements in force, read anew ones with their accepted content, and lost ones. A version is
@@ -9,10 +11,12 @@ approved when a person decided on at least one of its requirements; a list where
 marked "not a requirement" is approved and empty.
 """
 
+from collections.abc import Sequence
+
 from prdrift.application.run_history import RunHistory
 from prdrift.application.snapshot_store import DocumentKey, DocumentReviewState, SnapshotStore
-from prdrift.domain.checklist import Checklist, build_checklist
-from prdrift.domain.models import Requirement
+from prdrift.domain.checklist import Checklist, JudgedStatus, build_checklist
+from prdrift.domain.models import Requirement, RequirementReview
 from prdrift.domain.requirement_review import review_requirements
 
 
@@ -20,15 +24,39 @@ class ChecklistError(Exception):
     """The checklist cannot be built: an unknown document or version; the message is one line."""
 
 
-def list_approved_requirements(review_state: DocumentReviewState) -> list[Requirement] | None:
+def list_approved_requirements(review: RequirementReview) -> list[Requirement] | None:
     """Return the requirements in force of the version, or None when nobody decided on any."""
-    version = review_state.newest
-    review = review_requirements(
-        version.requirements, review_state.decisions, version.snapshot.markdown
-    )
     if not review.checked and not review.not_a_requirement:
         return None
     return review.checked
+
+
+def build_run_checklist(
+    document: DocumentKey,
+    version_number: int,
+    review: RequirementReview,
+    run_history: RunHistory,
+    tenant_id: str,
+    this_run_statuses: Sequence[JudgedStatus],
+) -> Checklist | None:
+    """Return the checklist a PR comment shows for one checked document, or None without a list.
+
+    The run is stored only after its comment is published, and only if it is published at all, so
+    its own statuses come in this_run_statuses: the comment already shows this run, and a run that
+    publishes nothing never reaches the history (ADR-0016).
+    """
+    approved_requirements = list_approved_requirements(review)
+    if approved_requirements is None:
+        return None
+    stored_statuses = run_history.load_latest_statuses(
+        tenant_id, document, up_to_version=version_number
+    )
+    return build_checklist(
+        document.name,
+        version_number,
+        approved_requirements,
+        [*stored_statuses, *this_run_statuses],
+    )
 
 
 def load_review_state(
@@ -71,8 +99,12 @@ def load_checklist(
     person named a version that has nothing to show.
     """
     review_state = load_review_state(document, version_number, snapshot_store, tenant_id)
-    shown_version_number = review_state.newest.version_number
-    approved_requirements = list_approved_requirements(review_state)
+    version = review_state.newest
+    shown_version_number = version.version_number
+    review = review_requirements(
+        version.requirements, review_state.decisions, version.snapshot.markdown
+    )
+    approved_requirements = list_approved_requirements(review)
     if approved_requirements is None:
         if version_number is not None:
             # No hint to run "prdrift approve": it decides on the newest version only.

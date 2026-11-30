@@ -32,7 +32,6 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
-from prdrift.adapters.export.checklist_markdown import render_checklist_markdown
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
 from prdrift.adapters.storage.factory import (
     connect_to_database,
@@ -77,6 +76,7 @@ from prdrift.application.task_documents import (
     make_jira_document_name,
 )
 from prdrift.application.triggers import MAX_REASON_CHARACTERS, DecisionCommand
+from prdrift.domain.checklist_markdown import render_checklist_markdown
 from prdrift.domain.cost import format_cost
 from prdrift.domain.models import (
     CheckResult,

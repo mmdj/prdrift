@@ -21,6 +21,7 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresPullRequestCommentStore,
     PostgresRunHistory,
 )
+from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
 from prdrift.domain.models import CheckResult, RequirementStatus
 from tests.fakes import FakeLLMClient
@@ -267,3 +268,66 @@ def test_a_status_of_a_requirement_outside_the_checked_set_is_left_out(
     assert read_run(connection, run_id)["outcome"] == "published"
     assert [status[0] for status in read_statuses(connection, run_id)] == ["REQ-001"]
     assert "REQ-999 is not in requirement set" in caplog.text
+
+
+def save_run_of_another_pull_request(connection, statuses):
+    """Store a published run of PR 9 that checked the same set, with these statuses."""
+    set_id = connection.execute(text("SELECT MAX(id) FROM requirement_sets")).scalar_one()
+    now = datetime.now(UTC)
+    PostgresRunHistory(connection).save_run(
+        LOCAL_TENANT_ID,
+        RunRecord(
+            run_id=uuid.uuid4().hex,
+            repository=REPOSITORY_KEY,
+            pull_request_number=9,
+            trigger="synchronize",
+            delivery_id=None,
+            base_sha="b" * 40,
+            head_sha="c" * 40,
+            diff_hash="d" * 64,
+            diff_characters=10,
+            check_prompt_version="v5",
+            provider="ollama",
+            model="fake-model",
+            outcome="published",
+            error_type=None,
+            made_llm_call=True,
+            cost_usd=None,
+            started_at=now,
+            finished_at=now,
+            document_checks=[
+                DocumentCheckRecord(
+                    requirement_set_id=set_id,
+                    cache_key="e" * 64,
+                    from_cache=False,
+                    check_result=CheckResult(statuses=statuses, undocumented_behaviour=[]),
+                )
+            ],
+        ),
+    )
+
+
+def test_the_comment_checklist_shows_the_run_itself_and_other_prs_in_place(
+    connection, tmp_path, approved_storage
+):
+    github, storage, _ = approved_storage
+    first_body = github.published[-1][2]
+    # The run that checked after the approval shows its own statuses before it is stored.
+    assert "<details><summary>Requirements checklist (docs/pricing.md v1)</summary>" in first_body
+    assert r"| DONE | return total \* 0.9 | PR #7 (not merged)," in first_body
+    assert "| MISSING |  | PR #7 (not merged)," in first_body
+
+    # A plain check first: the comment above answered the approval, so its text differs anyway.
+    run_and_return_id(github, make_paid_client(), tmp_path, storage, event=make_comment_event())
+    # Another PR then finds REQ-002 done; this PR's next check is a cache hit with the same result.
+    save_run_of_another_pull_request(
+        connection,
+        [RequirementStatus(req_id="REQ-002", status="DONE", reason="Capped.", diff_quote="min(")],
+    )
+    created_before = github.created_comment_count
+    run_and_return_id(github, make_paid_client(), tmp_path, storage, event=make_comment_event())
+
+    second_body = github.published[-1][2]
+    assert "| DONE | min( | PR #9 (not merged)," in second_body
+    # Only the checklist changed, so the comment is updated in place, not posted anew (ADR-0020).
+    assert github.created_comment_count == created_before

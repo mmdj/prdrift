@@ -25,8 +25,17 @@ classic traceability tools, where a human ticks a box and nobody reads the code.
    when, note). A tick without code evidence is shown as "claimed, unverified"; a later run that
    finds `CONTRADICTED` or `MISSING` flags the tick. Ticks never change requirement statuses.
 4. Delivery, reusing existing channels only:
-   - M2: Markdown via `adapters/export/checklist_markdown.py`, from the CLI and linked from the PR
-     comment. Nothing is committed to the client repository (NG-5).
+   - M3 (moved from M2): Markdown via `domain/checklist_markdown.py`, printed by
+     `prdrift checklist {document}` and shown inside the PR comment. Nothing is committed to the
+     client repository (NG-5).
+     *Delivery choice, 2026-11-30 (DRIFT-42):* the PR comment carries the checklist as a collapsed
+     `<details>` section of the existing comment, not as a link: PRDrift has no public page yet to
+     link to, and a file in the client repository is ruled out by NG-5. The section shows every
+     PR of the document (a PR not merged yet is marked "not merged", ADR-0016), so it is left out
+     of the result fingerprint (ADR-0020): a change made only by another PR updates the comment in
+     place instead of moving it. It is the first part cut when the comment is over GitHub's limit,
+     replaced by a line that names `prdrift checklist {document}`. The renderer moved from
+     `adapters/export/` to `domain/`, because the comment, which is domain code, renders it too.
    - M4: a view in the Streamlit demo.
    - M5: MCP tool `get_requirements_checklist` on the existing MCP server (F-37), so AI coding
      agents read the approved requirements before writing code. Read-only.

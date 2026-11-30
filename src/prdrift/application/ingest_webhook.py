@@ -55,6 +55,7 @@ from prdrift.application.ingest_document import (
     ingest_snapshot,
 )
 from prdrift.application.link_pull_request import find_linked_documents, find_task_key
+from prdrift.application.living_checklist import build_run_checklist
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher, PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLock, PullRequestLockKey
@@ -96,6 +97,8 @@ from prdrift.config import (
     RepositoryConfigError,
     parse_repository_config,
 )
+from prdrift.domain.checklist import JudgedStatus
+from prdrift.domain.checklist_markdown import render_checklist_cut_note, render_checklist_details
 from prdrift.domain.models import (
     CheckResult,
     CodeChange,
@@ -106,6 +109,7 @@ from prdrift.domain.models import (
 )
 from prdrift.domain.pull_request_comment import (
     SHORT_COMMIT_SHA_CHARACTERS,
+    ChecklistSection,
     make_result_fingerprint,
     render_decision_comment,
     render_problem_comment,
@@ -163,6 +167,9 @@ class DocumentRequirements:
     is_approval_kept: bool = True
     # The Jira key when the document is the PR's card, for the comment's heading.
     task_key: str | None = None
+    # Which stored document the requirements belong to, for its living checklist; None when the
+    # store keeps no decisions.
+    document_key: DocumentKey | None = None
 
     @property
     def has_accepted_requirements(self) -> bool:
@@ -341,9 +348,10 @@ def load_linked_task(task_key: str, read_tracker_task: TaskReader | None) -> Lin
 
 
 def choose_requirements_for_check(
-    document_name: str, review_state: DocumentReviewState, keeps_approvals: bool
+    document: DocumentKey, review_state: DocumentReviewState, keeps_approvals: bool
 ) -> DocumentRequirements:
     """Return the accepted requirements of the newest version for the check (F-04, ADR-0018)."""
+    document_name = document.name
     newest = review_state.newest
     if not keeps_approvals:
         return DocumentRequirements(
@@ -362,6 +370,7 @@ def choose_requirements_for_check(
         requirement_set_id=newest.set_id,
         version_number=newest.version_number,
         review=review,
+        document_key=document,
     )
 
 
@@ -462,7 +471,7 @@ def choose_ingested_requirements(
     if review_state is None:
         # The ingest has just stored a set, so this means the store lost it.
         raise LookupError(f"{document_name}: the requirement list just stored is not found")
-    return choose_requirements_for_check(document_name, review_state, keeps_approvals=True)
+    return choose_requirements_for_check(document, review_state, keeps_approvals=True)
 
 
 def check_document(
@@ -573,6 +582,7 @@ def build_checks_comment(
     check_prompt_version: str,
     run_id: str,
     progress: RunProgress,
+    pull_request_number: int,
     decision_message: str | None = None,
     task_key: str | None = None,
     read_tracker_task: TaskReader | None = None,
@@ -613,7 +623,7 @@ def build_checks_comment(
     for document in linked_documents:
         if document.document is not None:
             document_requirements = choose_requirements_for_check(
-                document.document,
+                DocumentKey(name=document.document),
                 registered_documents[document.document],
                 keeps_approvals=storage.snapshot_store.keeps_approvals,
             )
@@ -643,6 +653,14 @@ def build_checks_comment(
         )
         for document_requirements in documents_to_check
     ]
+    checklist_sections = build_checklist_sections(
+        documents_to_check,
+        document_checks,
+        run_history=storage.run_history,
+        tenant_id=tenant_id,
+        run_id=run_id,
+        pull_request_number=pull_request_number,
+    )
     return render_pull_request_comment(
         document_checks,
         head_sha=code_change.head_sha,
@@ -653,7 +671,84 @@ def build_checks_comment(
         decision_message=decision_message,
         task_key=task_key,
         skipped_document_names=skipped_document_names,
+        checklist_sections=checklist_sections,
     )
+
+
+def build_checklist_sections(
+    documents_to_check: Sequence[DocumentRequirements],
+    document_checks: Sequence[DocumentCheckResult],
+    *,
+    run_history: RunHistory | None,
+    tenant_id: str,
+    run_id: str,
+    pull_request_number: int,
+) -> list[ChecklistSection]:
+    """Return the living checklist of every checked document that has an approved list (F-45).
+
+    The statuses of this run are added from memory: the run is stored only after its comment is
+    published, and the comment must already show this run. A document named twice in the config
+    gets one section.
+    """
+    if run_history is None:
+        # File storage keeps no history and no approvals: there is no checklist to show.
+        return []
+    # One time for every status of this run: they all come from the same check.
+    finished_at = datetime.now(UTC)
+    sections = []
+    seen_documents: set[DocumentKey] = set()
+    for document_requirements, document_check in zip(
+        documents_to_check, document_checks, strict=True
+    ):
+        document = document_requirements.document_key
+        review = document_requirements.review
+        version_number = document_requirements.version_number
+        if document is None or review is None or version_number is None:
+            continue
+        if document in seen_documents:
+            continue
+        seen_documents.add(document)
+        this_run_statuses = []
+        if document_check.check_result is not None:
+            # The PR is open while it is checked: a merged PR starts no check (ADR-0016).
+            this_run_statuses = [
+                JudgedStatus(
+                    status=requirement_status,
+                    pull_request_number=pull_request_number,
+                    is_merged=False,
+                    run_id=run_id,
+                    finished_at=finished_at,
+                )
+                for requirement_status in document_check.check_result.statuses
+            ]
+        try:
+            checklist = build_run_checklist(
+                document, version_number, review, run_history, tenant_id, this_run_statuses
+            )
+        # Exception on purpose: the checklist is an extra view, and this run's check is already
+        # paid. A database error or a bug in the read must not take the comment away; the port
+        # names no error type of its own, and application/ cannot name SQLAlchemy's.
+        except Exception:
+            logger.warning(
+                "run %s: the checklist of %s could not be built; the comment goes without it",
+                run_id,
+                document.name,
+                exc_info=True,
+            )
+            continue
+        if checklist is None:
+            continue
+        # "prdrift checklist" finds documents registered by name only, not a prd: file.
+        command_name = None
+        if document.repository is None:
+            command_name = document.name
+        sections.append(
+            ChecklistSection(
+                markdown=render_checklist_details(checklist),
+                cut_note=render_checklist_cut_note(checklist, command_name),
+            )
+        )
+    return sections
 
 
 def name_document_mapping(document: DocumentMapping) -> str:
@@ -797,6 +892,7 @@ def build_comment_for_event(
             check_prompt_version=check_prompt_version,
             run_id=run_id,
             progress=progress,
+            pull_request_number=number,
             decision_message=decision_message,
             task_key=task_key,
             read_tracker_task=read_tracker_task,

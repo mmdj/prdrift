@@ -1,10 +1,10 @@
 from datetime import UTC, datetime, timedelta, timezone
 
-from prdrift.adapters.export.checklist_markdown import (
+from prdrift.domain.checklist import JudgedStatus, build_checklist
+from prdrift.domain.checklist_markdown import (
     EMPTY_LIST_NOTE,
     render_checklist_markdown,
 )
-from prdrift.domain.checklist import JudgedStatus, build_checklist
 from prdrift.domain.models import RequirementStatus
 from tests.fakes import make_requirement
 

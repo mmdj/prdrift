@@ -3,6 +3,9 @@
 Requirement text and quotes come from the model and from the document, and evidence comes from the
 PR diff, so all of it is untrusted (rule 4). It goes through the same escaping as the PR comment
 (domain/pull_request_comment.py): one cell stays one cell, no HTML, no mentions, no links.
+
+Pure text work, so it lives in domain/: "prdrift checklist" prints the whole page, and the PR
+comment folds the same body into a <details> section (render_checklist_details()).
 """
 
 from datetime import UTC
@@ -73,15 +76,55 @@ def render_checklist_markdown(checklist: Checklist) -> str:
     safe_name = make_list_item(checklist.document_name)
     if not checklist.has_approved_list:
         return f"No approved requirements for {safe_name}."
-    lines = [
-        f"## Requirements checklist: {safe_name}, version {checklist.version_number}",
-        "",
-        describe_counts(checklist),
-    ]
+    heading = f"## Requirements checklist: {safe_name}, version {checklist.version_number}"
+    return "\n".join([heading, "", *render_checklist_body(checklist)])
+
+
+def render_checklist_body(checklist: Checklist) -> list[str]:
+    """Return the counts line and the table, or the counts and a note for an empty list."""
+    lines = [describe_counts(checklist)]
     if not checklist.items:
         lines.extend(["", EMPTY_LIST_NOTE])
-        return "\n".join(lines)
+        return lines
     lines.append("")
     lines.extend(TABLE_HEADER)
     lines.extend(render_checklist_row(item) for item in checklist.items)
-    return "\n".join(lines)
+    return lines
+
+
+def describe_checklist_title(checklist: Checklist) -> str:
+    """Return "Requirements checklist (pricing v3)", with the document name made safe."""
+    safe_name = make_list_item(checklist.document_name)
+    return f"Requirements checklist ({safe_name} v{checklist.version_number})"
+
+
+def render_checklist_details(checklist: Checklist) -> str:
+    """Return the checklist folded into a <details> section for the PR comment (F-45).
+
+    No "##" heading inside: the comment's own title is "###", and the summary line names the
+    document and the version instead.
+    """
+    return "\n".join(
+        [
+            f"<details><summary>{describe_checklist_title(checklist)}</summary>",
+            "",
+            *render_checklist_body(checklist),
+            "",
+            "</details>",
+        ]
+    )
+
+
+def render_checklist_cut_note(checklist: Checklist, command_name: str | None) -> str:
+    """Return the line that replaces the section when the PR comment is too long.
+
+    command_name is the name "prdrift checklist" takes; None for a prd: file of a repository,
+    which the command cannot open (it finds documents registered by name only).
+    """
+    note = f"{describe_checklist_title(checklist)} left out: the comment is too long."
+    if command_name is None:
+        return note
+    # Inside a code span only a backtick or a line break could end it early. Names have neither
+    # in practice; dropping them keeps the span closed whatever the name is.
+    command = " ".join(f"prdrift checklist {command_name}".replace("`", "").split())
+    return f"{note} Full checklist: `{command}`"

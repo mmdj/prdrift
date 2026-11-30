@@ -14,10 +14,16 @@ text is untrusted (rule 4). Before it goes into the comment it is made harmless:
 
 The result fingerprint tells whether a new comment says something new (F-14, ADR-0020): a changed
 result moves to the bottom of the PR conversation, the same result only updates the comment.
+
+Below the sections, the living checklist of each checked document is folded into a <details>
+section (F-45, ADR-0010). It shows every PR of the document, so it changes when another PR is
+checked: it is left out of the fingerprint, and it is the first thing cut from a comment that is
+too long.
 """
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from prdrift.domain.cost import format_cost
 from prdrift.domain.models import (
@@ -75,6 +81,21 @@ COST_PATTERN = re.compile(r" · cost [^\n]*</sub>")
 # found without them, so the same result is cut at the same place on every run and keeps its
 # fingerprint. Two run ids of 32 characters and the longest cost words take about 90.
 RUN_DETAILS_RESERVE = 200
+# Hidden around the checklist sections, so the fingerprint can leave them out. Untrusted text can
+# never hold them: its "<" becomes "&lt;". Neither contains PULL_REQUEST_COMMENT_MARKER.
+CHECKLIST_START_MARKER = "<!-- prdrift-checklist -->"
+CHECKLIST_END_MARKER = "<!-- /prdrift-checklist -->"
+CHECKLIST_PATTERN = re.compile(
+    re.escape(CHECKLIST_START_MARKER) + ".*?" + re.escape(CHECKLIST_END_MARKER), re.DOTALL
+)
+
+
+@dataclass(frozen=True)
+class ChecklistSection:
+    """The living checklist of one document, rendered, and the line that replaces it when cut."""
+
+    markdown: str
+    cut_note: str
 
 
 def remove_comment_marker(text: str) -> str:
@@ -93,12 +114,15 @@ def remove_run_details(text: str) -> str:
 
 
 def make_result_fingerprint(body: str) -> str:
-    """Return the sha256 of a comment body without its run id and cost (ADR-0020).
+    """Return the sha256 of a comment body without its run id, cost and checklists (ADR-0020).
 
     A new head, status, decision message or waiting list gives a new fingerprint; a cache hit on
-    the same head gives the same one, because only the run id and the cost differ.
+    the same head gives the same one, because only the run id and the cost differ. The checklist
+    sections are left out: a change made only by another PR updates this comment in place and
+    does not move it to the bottom of the conversation.
     """
-    return compute_sha256(remove_run_details(body).encode("utf-8"))
+    stable_text = CHECKLIST_PATTERN.sub("", remove_run_details(body))
+    return compute_sha256(stable_text.encode("utf-8"))
 
 
 def make_safe_text(text: str) -> str:
@@ -131,16 +155,23 @@ def make_list_item(text: str) -> str:
     return NUMBERED_LIST_START.sub(r"\1\\\2", line)
 
 
+def is_within_comment_limit(main_part: str, footer: str) -> bool:
+    """Say whether main part and footer fit in one comment, counted without run id and cost."""
+    room_without_run_details = MAX_COMMENT_CHARACTERS - RUN_DETAILS_RESERVE
+    stable_footer_length = len(remove_run_details(footer))
+    return len(main_part) + len("\n\n") + stable_footer_length <= room_without_run_details
+
+
 def cut_to_comment_limit(main_part: str, footer: str, run_id: str) -> str:
     """Join main part and footer; if too long, cut the main part, never the footer (PRD F-14).
 
     The lengths are counted without the run id and the cost: otherwise a cache hit, whose cost
     words are shorter, would cut the same result at another place and give it a new fingerprint.
     """
+    if is_within_comment_limit(main_part, footer):
+        return f"{main_part}\n\n{footer}"
     room_without_run_details = MAX_COMMENT_CHARACTERS - RUN_DETAILS_RESERVE
     stable_footer_length = len(remove_run_details(footer))
-    if len(main_part) + len("\n\n") + stable_footer_length <= room_without_run_details:
-        return f"{main_part}\n\n{footer}"
     note = f"\n\n_Comment cut to {MAX_COMMENT_CHARACTERS} characters; run `{run_id}` has the rest._"
     room_for_main_part = (
         room_without_run_details
@@ -373,11 +404,13 @@ def render_pull_request_comment(
     decision_message: str | None = None,
     task_key: str | None = None,
     skipped_document_names: Sequence[str] = (),
+    checklist_sections: Sequence[ChecklistSection] = (),
 ) -> str:
     """Return the Markdown body of the PR comment: marker, one section per PRD, footer.
 
     decision_message is the answer to /drift approve or /drift reject, shown above the sections.
     skipped_document_names are the documents linked by paths that the Jira card task_key replaced.
+    checklist_sections come after the sections, one per document with an approved list.
     """
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
     heading = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n"
@@ -397,7 +430,30 @@ def render_pull_request_comment(
         f"<sub>PRDrift · commit `{head_sha[:SHORT_COMMIT_SHA_CHARACTERS]}` · run `{run_id}` · "
         f"{provider}/{model} · {format_cost(cost_usd, provider, model)}</sub>"
     )
+    if checklist_sections:
+        full_checklists = render_checklist_sections(checklist_sections, is_cut=False)
+        with_checklists = f"{main_part}\n\n{full_checklists}"
+        cut_checklists = render_checklist_sections(checklist_sections, is_cut=True)
+        with_cut_notes = f"{main_part}\n\n{cut_checklists}"
+        # The checklists go first, so the statuses of this PR are never cut for them.
+        if is_within_comment_limit(with_checklists, footer):
+            main_part = with_checklists
+        elif is_within_comment_limit(with_cut_notes, footer):
+            main_part = with_cut_notes
+        # Otherwise not even the notes fit, and they are left out: cut_to_comment_limit() would
+        # cut into them, and half a "<!--" marker hides the rest of the comment on GitHub.
     return cut_to_comment_limit(main_part, footer, run_id)
+
+
+def render_checklist_sections(sections: Sequence[ChecklistSection], is_cut: bool) -> str:
+    """Return every checklist section, or the line that replaces each one, between the markers."""
+    if is_cut:
+        parts = [section.cut_note for section in sections]
+    else:
+        parts = [section.markdown for section in sections]
+    return "\n\n".join(
+        f"{CHECKLIST_START_MARKER}\n{part}\n{CHECKLIST_END_MARKER}" for part in parts
+    )
 
 
 def render_decision_comment(decision_message: str, run_id: str) -> str:

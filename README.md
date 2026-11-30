@@ -381,6 +381,11 @@ check has judged shows `NOT CHECKED`. Every published check of every PR counts, 
 the Source cell says "PR #12 (not merged)" for a PR that is not merged yet: its code is not in the
 product, so its status is a claim about a branch.
 
+The PR comment shows the same checklist, folded, under the sections ("Requirements checklist
+({name} v{N})"), with the run of this PR already in it. A change that only another PR made updates
+the comment in place, and a comment too long for GitHub drops the checklist first, with a line that
+names `prdrift checklist {name}`.
+
 A version nobody decided on prints one line, "No approved requirements for {name}." An unknown
 name, a version the document does not have, or a version asked for with `--version` that was never
 approved is one line on stderr and exit code 1.
