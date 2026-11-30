@@ -133,6 +133,27 @@ def test_a_change_made_only_by_another_pr_keeps_the_fingerprint():
     assert make_result_fingerprint(before) == make_result_fingerprint(after)
 
 
+def test_the_same_result_with_or_without_a_checklist_keeps_the_fingerprint():
+    # A checklist read that failed once, or a comment published before checklists existed, must
+    # not move the comment to the bottom when the result is the same.
+    requirement = make_requirement("REQ-001")
+    without_checklist = render_with_checklists([])
+    with_checklist = render_with_checklists([make_section(requirements=[requirement])])
+
+    assert with_checklist != without_checklist
+    assert make_result_fingerprint(with_checklist) == make_result_fingerprint(without_checklist)
+
+
+def test_one_or_two_checklists_keep_the_fingerprint():
+    requirement = make_requirement("REQ-001")
+    one = render_with_checklists([make_section("pricing", [requirement])])
+    two = render_with_checklists(
+        [make_section("pricing", [requirement]), make_section("checkout", [requirement])]
+    )
+
+    assert make_result_fingerprint(one) == make_result_fingerprint(two)
+
+
 def test_a_new_status_of_this_pr_still_changes_the_fingerprint():
     section = make_section(requirements=[make_requirement("REQ-001")])
 
@@ -165,6 +186,8 @@ def test_a_checklist_too_long_for_the_comment_is_cut_first_and_the_table_is_kept
     ) in body
     # Only the checklist was cut: the rest of the comment fits as it is.
     assert "Comment cut to" not in body
+    # The cut note is left out of the fingerprint like the whole checklist.
+    assert make_result_fingerprint(body) == make_result_fingerprint(render_with_checklists([]))
 
 
 def test_the_cut_note_of_a_repository_file_names_no_command():

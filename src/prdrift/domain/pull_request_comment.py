@@ -85,8 +85,12 @@ RUN_DETAILS_RESERVE = 200
 # never hold them: its "<" becomes "&lt;". Neither contains PULL_REQUEST_COMMENT_MARKER.
 CHECKLIST_START_MARKER = "<!-- prdrift-checklist -->"
 CHECKLIST_END_MARKER = "<!-- /prdrift-checklist -->"
+# Every section starts with the blank line that separates it from the text above it. That line
+# is removed with the section: otherwise the same result with and without a checklist (a read
+# that failed once, a comment from before checklists) would get two fingerprints.
 CHECKLIST_PATTERN = re.compile(
-    re.escape(CHECKLIST_START_MARKER) + ".*?" + re.escape(CHECKLIST_END_MARKER), re.DOTALL
+    re.escape(f"\n\n{CHECKLIST_START_MARKER}") + ".*?" + re.escape(CHECKLIST_END_MARKER),
+    re.DOTALL,
 )
 
 
