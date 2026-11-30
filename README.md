@@ -560,5 +560,5 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-CI runs the same three checks plus the PRD sync check on every push and pull request, with no live
-LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+CI runs the same three checks plus the PRD sync check on every push to `main` and every pull
+request, with no live LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).

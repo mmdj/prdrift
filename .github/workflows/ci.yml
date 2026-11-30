@@ -1,9 +1,13 @@
-# Lint, format, tests and the docs sync check on every push and pull request
+# Lint, format, tests and the docs sync check on every push to main and every pull request
 # (PRD NFR-12 from M2, ARCHITECTURE §9). No live LLM calls: tests use fakes.
 name: CI
 
 on:
+  # Only main: a push to a branch with an open PR is checked once, by the pull_request run, which
+  # tests the branch merged with main. Without the filter the same commit ran twice, because the
+  # two runs have different refs and the concurrency group below does not join them.
   push:
+    branches: [main]
   pull_request:
 
 # Least privilege: the job only reads the repository.
