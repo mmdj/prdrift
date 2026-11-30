@@ -1,5 +1,7 @@
+import io
 import json
 import logging
+import sys
 
 import httpx
 import pytest
@@ -28,6 +30,14 @@ from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange, RequirementDecision, Snapshot
 from prdrift.entrypoints import cli
 from tests.fakes import FakeLLMClient, make_requirement
+from tests.unit.test_living_checklist import (
+    BIG_ORDERS,
+    StatusHistory,
+    VersionStore,
+    accept,
+    judge,
+    make_state,
+)
 
 PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
 DIFF_TEXT = "+    if total >= 100:\n+        rate = 0.10\n"
@@ -1125,3 +1135,154 @@ def test_jira_with_file_storage_is_a_usage_error(capsys):
 
     assert exit_info.value.code == 2
     assert "--jira needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err
+
+
+# prdrift checklist (F-45).
+
+# A Hebrew requirement, written as escapes so the test source stays ASCII.
+HEBREW_TEXT = "\u05d4\u05e0\u05d7\u05d4 \u05e9\u05dc 10%"
+HEBREW_REQUIREMENT = make_requirement("REQ-001", text=HEBREW_TEXT, quote=HEBREW_TEXT)
+
+
+def use_checklist_stores(monkeypatch, *states, judged_statuses=()):
+    store = VersionStore(*states)
+    history = StatusHistory(judged_statuses)
+    monkeypatch.setattr(config, "STORAGE", "postgres")
+    monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: store)
+    monkeypatch.setattr(cli, "make_run_history", lambda storage: history)
+    return history
+
+
+def test_checklist_prints_the_markdown_of_the_newest_version(monkeypatch, capsys):
+    use_checklist_stores(
+        monkeypatch,
+        make_state(1, [BIG_ORDERS, GIFT_CARDS], accept(BIG_ORDERS, GIFT_CARDS)),
+        judged_statuses=[judge("REQ-001", "DONE", pull_request_number=12)],
+    )
+
+    assert cli.main(["checklist", "pricing"]) == 0
+
+    output = capsys.readouterr().out
+    assert output.startswith("## Requirements checklist: pricing, version 1\n")
+    assert "| REQ-001 | Big orders get 10% off. |" in output
+    assert "| DONE |" in output
+    assert "PR #12, 2026-11-29 10:00 UTC" in output
+    assert "| NOT CHECKED |" in output
+
+
+def test_checklist_without_an_approved_list_prints_one_line(monkeypatch, capsys):
+    use_checklist_stores(monkeypatch, make_state(1, [BIG_ORDERS]))
+
+    assert cli.main(["checklist", "pricing"]) == 0
+
+    assert capsys.readouterr().out == "No approved requirements for pricing.\n"
+
+
+def test_checklist_out_writes_the_markdown_as_utf_8(tmp_path, monkeypatch, capsys):
+    use_checklist_stores(
+        monkeypatch, make_state(1, [HEBREW_REQUIREMENT], accept(HEBREW_REQUIREMENT))
+    )
+    out_path = tmp_path / "checklist.md"
+
+    assert cli.main(["checklist", "pricing", "--out", str(out_path)]) == 0
+
+    written = out_path.read_bytes().decode("utf-8")
+    assert HEBREW_TEXT in written
+    assert "\r\n" not in written
+    assert written.endswith("\n")
+    output = capsys.readouterr().out
+    assert output == f"checklist of pricing written to {out_path}\n"
+
+
+def test_checklist_out_to_a_missing_folder_exits_1_with_one_line(tmp_path, monkeypatch, capsys):
+    use_checklist_stores(monkeypatch, make_state(1, [BIG_ORDERS], accept(BIG_ORDERS)))
+    out_path = tmp_path / "missing" / "checklist.md"
+
+    assert cli.main(["checklist", "pricing", "--out", str(out_path)]) == 1
+
+    error_lines = capsys.readouterr().err.splitlines()
+    assert len(error_lines) == 1
+    assert error_lines[0].startswith(f"error: cannot write {out_path}: ")
+
+
+def test_checklist_version_builds_an_older_approved_version(monkeypatch, capsys):
+    history = use_checklist_stores(
+        monkeypatch,
+        make_state(1, [BIG_ORDERS], accept(BIG_ORDERS)),
+        make_state(2, [BIG_ORDERS, GIFT_CARDS], accept(BIG_ORDERS, GIFT_CARDS)),
+    )
+
+    assert cli.main(["checklist", "pricing", "--version", "1"]) == 0
+
+    output = capsys.readouterr().out
+    assert "## Requirements checklist: pricing, version 1" in output
+    assert "REQ-002" not in output
+    assert history.asked_versions == [1]
+
+
+def test_checklist_of_an_unknown_document_exits_1_with_one_line(monkeypatch, capsys):
+    use_checklist_stores(monkeypatch, make_state(1, [BIG_ORDERS], accept(BIG_ORDERS)))
+
+    assert cli.main(["checklist", "checkout"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "error: no document is registered under the name 'checkout'\n"
+
+
+def test_checklist_of_a_version_never_approved_exits_1(monkeypatch, capsys):
+    use_checklist_stores(
+        monkeypatch,
+        make_state(1, [BIG_ORDERS]),
+        make_state(2, [BIG_ORDERS], accept(BIG_ORDERS)),
+    )
+
+    assert cli.main(["checklist", "pricing", "--version", "1"]) == 1
+
+    assert capsys.readouterr().err == "error: version 1 of pricing was never approved\n"
+
+
+def test_checklist_of_a_version_the_document_does_not_have_exits_1(monkeypatch, capsys):
+    use_checklist_stores(monkeypatch, make_state(1, [BIG_ORDERS], accept(BIG_ORDERS)))
+
+    assert cli.main(["checklist", "pricing", "--version", "3"]) == 1
+
+    assert "pricing has no version 3" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("version_text", ["0", "-1", "two", "\u0661"])
+def test_checklist_version_that_is_not_a_number_from_1_is_a_usage_error(
+    monkeypatch, capsys, version_text
+):
+    use_checklist_stores(monkeypatch, make_state(1, [BIG_ORDERS], accept(BIG_ORDERS)))
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["checklist", "pricing", "--version", version_text])
+
+    assert exit_info.value.code == 2
+    assert "a version is a number from 1" in capsys.readouterr().err
+
+
+def test_checklist_with_file_storage_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.setattr(config, "STORAGE", "files")
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["checklist", "pricing"])
+
+    assert exit_info.value.code == 2
+    assert "checklist needs PRDRIFT_STORAGE=postgres" in capsys.readouterr().err
+
+
+def test_checklist_with_hebrew_on_a_windows_console_does_not_crash(monkeypatch):
+    use_checklist_stores(
+        monkeypatch, make_state(1, [HEBREW_REQUIREMENT], accept(HEBREW_REQUIREMENT))
+    )
+    # A Windows console code page that has no Hebrew letters; main() switches it to UTF-8.
+    console_bytes = io.BytesIO()
+    console = io.TextIOWrapper(console_bytes, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", console)
+
+    assert cli.main(["checklist", "pricing"]) == 0
+
+    console.flush()
+    assert HEBREW_TEXT in console_bytes.getvalue().decode("utf-8")

@@ -24,7 +24,7 @@ from itertools import batched
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import Connection, Engine, and_, delete, func, or_, select, update
+from sqlalchemy import Connection, Engine, Select, and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -38,18 +38,22 @@ from prdrift.adapters.storage.postgres import (
     PullRequestMergeRow,
     RepositoryRow,
     RequirementRow,
+    RequirementSetRow,
     RequirementStatusRow,
     RunDocumentCheckRow,
+    SnapshotRow,
     WebhookDeliveryRow,
+    make_document_id_query,
     save_repository_row,
 )
 from prdrift.application.accounting import LedgerEntry, LedgerTotals, TotalsByModel
 from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.publisher import PullRequestComment
 from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
-from prdrift.application.snapshot_store import RepositoryKey
+from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from prdrift.application.storage_errors import StorageWriteError
-from prdrift.domain.models import CheckResult
+from prdrift.domain.checklist import DECISIVE_STATUSES, JudgedStatus
+from prdrift.domain.models import CheckResult, RequirementStatus
 
 logger = logging.getLogger(__name__)
 
@@ -544,6 +548,124 @@ class PostgresRunHistory:
             ) from error
         # No row back means the merge was there already.
         return inserted_number is not None
+
+    def load_latest_statuses(
+        self, tenant_id: str, document: DocumentKey, up_to_version: int
+    ) -> list[JudgedStatus]:
+        """Return per requirement id the latest decisive and the latest other status, one query."""
+        query = make_latest_statuses_query(tenant_id, document, up_to_version)
+        with open_session(self.bind) as session:
+            rows = session.execute(query).all()
+        return [
+            JudgedStatus(
+                status=RequirementStatus(
+                    req_id=row.req_id,
+                    status=row.status,
+                    reason=row.reason,
+                    diff_quote=row.diff_quote,
+                ),
+                pull_request_number=row.pull_request_number,
+                is_merged=row.is_merged,
+                # The column keeps a uuid; the rest of the code uses its 32 hex characters.
+                run_id=row.run_id.hex,
+                finished_at=row.finished_at,
+            )
+            for row in rows
+        ]
+
+
+def make_latest_statuses_query(
+    tenant_id: str, document: DocumentKey, up_to_version: int
+) -> Select[Any]:
+    """Return the SELECT behind load_latest_statuses(): one query for the whole document.
+
+    One query, not one per requirement (no N+1): row_number() ranks the statuses of each
+    (requirement id, decisive or not) pair from the newest run down, and only the first of each
+    pair comes back. Every table is filtered by tenant_id. The merge table is joined with LEFT
+    JOIN, so a PR without a merge row (open or abandoned) still gives its statuses.
+    """
+    is_decisive = RequirementStatusRow.status.in_(DECISIVE_STATUSES)
+    rank = (
+        func.row_number()
+        .over(
+            partition_by=(RequirementRow.req_id, is_decisive),
+            order_by=(AnalysisRunRow.finished_at.desc(), AnalysisRunRow.run_id.desc()),
+        )
+        .label("rank")
+    )
+    ranked_statuses = (
+        select(
+            RequirementRow.req_id,
+            RequirementStatusRow.status,
+            RequirementStatusRow.reason,
+            RequirementStatusRow.diff_quote,
+            AnalysisRunRow.pull_request_number,
+            AnalysisRunRow.run_id,
+            AnalysisRunRow.finished_at,
+            PullRequestMergeRow.merged_at.is_not(None).label("is_merged"),
+            rank,
+        )
+        .select_from(RequirementStatusRow)
+        .join(
+            RequirementRow,
+            and_(
+                RequirementRow.tenant_id == RequirementStatusRow.tenant_id,
+                RequirementRow.id == RequirementStatusRow.requirement_id,
+            ),
+        )
+        .join(
+            RunDocumentCheckRow,
+            and_(
+                RunDocumentCheckRow.tenant_id == RequirementStatusRow.tenant_id,
+                RunDocumentCheckRow.id == RequirementStatusRow.run_document_check_id,
+            ),
+        )
+        .join(
+            AnalysisRunRow,
+            and_(
+                AnalysisRunRow.tenant_id == RunDocumentCheckRow.tenant_id,
+                AnalysisRunRow.run_id == RunDocumentCheckRow.run_id,
+            ),
+        )
+        .join(
+            RequirementSetRow,
+            and_(
+                RequirementSetRow.tenant_id == RequirementStatusRow.tenant_id,
+                RequirementSetRow.id == RequirementStatusRow.requirement_set_id,
+            ),
+        )
+        .join(
+            SnapshotRow,
+            and_(
+                SnapshotRow.tenant_id == RequirementSetRow.tenant_id,
+                SnapshotRow.id == RequirementSetRow.snapshot_id,
+            ),
+        )
+        .outerjoin(
+            PullRequestMergeRow,
+            and_(
+                PullRequestMergeRow.tenant_id == AnalysisRunRow.tenant_id,
+                PullRequestMergeRow.repository_id == AnalysisRunRow.repository_id,
+                PullRequestMergeRow.pull_request_number == AnalysisRunRow.pull_request_number,
+            ),
+        )
+        .where(
+            RequirementStatusRow.tenant_id == tenant_id,
+            RequirementSetRow.source_document_id
+            == make_document_id_query(tenant_id, document).scalar_subquery(),
+            SnapshotRow.version_number <= up_to_version,
+            # Only a published run keeps statuses today; the filter says so for the reader.
+            AnalysisRunRow.outcome == "published",
+            # A run without a PR (a CLI check, later) has no source to show.
+            AnalysisRunRow.pull_request_number.is_not(None),
+        )
+        .subquery()
+    )
+    return (
+        select(ranked_statuses)
+        .where(ranked_statuses.c.rank == 1)
+        .order_by(ranked_statuses.c.req_id, ranked_statuses.c.finished_at)
+    )
 
 
 def insert_document_check(
