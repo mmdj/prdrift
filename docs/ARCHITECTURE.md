@@ -416,7 +416,7 @@ alone is not enough, because the crash can fall between the call and the second 
 |---|---|---|
 | Package and env management | `uv` + `pyproject.toml` | 3 |
 | Lint + format | `ruff` | 3 |
-| Types | `mypy` (strict on `domain/`) | 8 |
+| Types | `mypy` (strict on `domain/` and `application/`; every function typed in `adapters/` and `entrypoints/`; tests checked too) | 8 |
 | Tests | `pytest`: unit → contract (recorded fixtures, no live LLM) → integration (Postgres in Docker) | 3 (first unit tests), 11 (suite) |
 | Architecture rule | `import-linter` | 11 |
 | Pre-commit | `pre-commit` (ruff, docs sync check) | 11 |
