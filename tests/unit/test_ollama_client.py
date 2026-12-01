@@ -50,6 +50,7 @@ def test_cut_off_answer_raises(monkeypatch):
     with pytest.raises(LLMResponseError, match="cut off") as error_info:
         OllamaClient("gemma4:cloud").ask_for_json("prompt", {"type": "object"})
     # The cut answer travels with the error, so the ledger keeps its tokens.
+    assert error_info.value.answer is not None
     assert error_info.value.answer.output_tokens == 30
 
 

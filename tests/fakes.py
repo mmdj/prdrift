@@ -1,10 +1,27 @@
-"""Test doubles shared by several test files."""
+"""Test doubles shared by several test files.
+
+Every fake names the port it stands in for as its base class, as GitHubClient and the LLM
+adapters do. mypy then checks each fake method against the port, and a fake that lacks a port
+method is abstract, so "uv run mypy" reports it wherever the fake is created: a port change breaks
+the fake at check time, not in the middle of a test run.
+"""
 
 from typing import Any, Self
 
-from prdrift.application.llm_client import LLMAnswer
-from prdrift.application.publisher import PullRequestComment
-from prdrift.domain.models import CodeChange, Requirement
+from prdrift.application.diff_source import DiffSource
+from prdrift.application.llm_client import LLMAnswer, LLMClient
+from prdrift.application.publisher import Publisher, PullRequestComment
+from prdrift.application.run_history import PullRequestMerge, RunHistory, RunRecord
+from prdrift.application.snapshot_store import (
+    DecisionSource,
+    DocumentKey,
+    DocumentReviewState,
+    ExtractionKey,
+    RequirementSet,
+    SnapshotStore,
+)
+from prdrift.domain.checklist import JudgedStatus
+from prdrift.domain.models import Category, CodeChange, Requirement, RequirementDecision, Snapshot
 from prdrift.domain.requirements import make_quote_key
 
 
@@ -12,7 +29,7 @@ def make_requirement(
     req_id: str = "REQ-001",
     text: str = "Some rule.",
     quote: str = "x",
-    category: str = "functional",
+    category: Category = "functional",
     **other_fields: Any,
 ) -> Requirement:
     """Build a Requirement the way our code does: the quote_key always comes from the quote."""
@@ -26,7 +43,7 @@ def make_requirement(
     )
 
 
-class FakeLLMClient:
+class FakeLLMClient(LLMClient):
     """Stands in for a real LLMClient: returns a fixed JSON text, counts calls, keeps the prompts.
 
     The default provider is a free one ("ollama"), so the accounting wrapper needs no price for it.
@@ -68,7 +85,7 @@ class FakeLLMClient:
         )
 
 
-class FakeGitHubClient:
+class FakeGitHubClient(DiffSource, Publisher):
     """Stands in for GitHubClient: DiffSource, Publisher and the file reader in one object.
 
     files maps (path, commit) to the text, so a file read from the wrong commit is not found.
@@ -154,3 +171,84 @@ class FakeGitHubClient:
         return PullRequestComment(
             comment_id=comment_id, node_id=f"IC_{comment_id}", result_fingerprint=result_fingerprint
         )
+
+
+def make_unexpected_call_error(method_name: str) -> AssertionError:
+    """Return the error a fake raises for a port method its test does not expect."""
+    return AssertionError(f"this test did not expect {method_name}()")
+
+
+class UnusedSnapshotStore(SnapshotStore):
+    """A SnapshotStore whose every method fails the test; a fake overrides what its test uses.
+
+    A fake that serves two methods still satisfies the whole port this way, so mypy can check it.
+    """
+
+    # The port declares this attribute, so a fake needs a value, or mypy calls it abstract. True,
+    # as in the Postgres store: the fakes built on this class stand in for a store with decisions.
+    keeps_approvals = True
+
+    def find_snapshot_by_source_hash(self, tenant_id: str, source_hash: str) -> Snapshot | None:
+        raise make_unexpected_call_error("find_snapshot_by_source_hash")
+
+    def load_requirements(self, tenant_id: str, key: ExtractionKey) -> list[Requirement] | None:
+        raise make_unexpected_call_error("load_requirements")
+
+    def save_ingest_result(
+        self,
+        tenant_id: str,
+        document: DocumentKey,
+        snapshot: Snapshot,
+        requirement_set: RequirementSet,
+    ) -> list[Requirement]:
+        raise make_unexpected_call_error("save_ingest_result")
+
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
+        raise make_unexpected_call_error("load_document_review")
+
+    def load_document_version(
+        self, tenant_id: str, document: DocumentKey, version_number: int
+    ) -> DocumentReviewState | None:
+        raise make_unexpected_call_error("load_document_version")
+
+    def save_requirement_decisions(
+        self,
+        tenant_id: str,
+        set_id: int,
+        decisions: list[RequirementDecision],
+        decided_by: str,
+        source: DecisionSource,
+    ) -> None:
+        raise make_unexpected_call_error("save_requirement_decisions")
+
+
+class UnusedRunHistory(RunHistory):
+    """A RunHistory whose every method fails the test; a fake overrides what its test uses."""
+
+    def save_run(self, tenant_id: str, run: RunRecord) -> None:
+        raise make_unexpected_call_error("save_run")
+
+    def save_merge(self, tenant_id: str, merge: PullRequestMerge) -> bool:
+        raise make_unexpected_call_error("save_merge")
+
+    def load_latest_statuses(
+        self, tenant_id: str, document: DocumentKey, up_to_version: int
+    ) -> list[JudgedStatus]:
+        raise make_unexpected_call_error("load_latest_statuses")
+
+
+class FakeDiagnostic:
+    """psycopg's error details: only the field find_constraint_name() reads."""
+
+    def __init__(self, constraint_name: object) -> None:
+        self.constraint_name = constraint_name
+
+
+class FakeDriverError(Exception):
+    """A driver error as psycopg raises it, with the details in .diag."""
+
+    def __init__(self, constraint_name: object) -> None:
+        super().__init__("refused")
+        self.diag = FakeDiagnostic(constraint_name)

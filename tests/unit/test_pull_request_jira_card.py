@@ -59,14 +59,17 @@ def make_card(
 
 
 class FakeTaskReader:
-    """Stands in for Jira: returns the card, or raises the given error; records every key."""
+    """Stands in for Jira: returns the card, or raises the given error; records every key.
 
-    def __init__(self, task=None, error=None):
+    TaskReader is a Callable type, not a class, so this fake matches it by its __call__.
+    """
+
+    def __init__(self, task: TrackerTask | None = None, error: Exception | None = None) -> None:
         self.task = task or make_card()
         self.error = error
-        self.keys = []
+        self.keys: list[str] = []
 
-    def __call__(self, key):
+    def __call__(self, key: str) -> TrackerTask:
         self.keys.append(key)
         if self.error is not None:
             raise self.error
@@ -85,7 +88,7 @@ def make_decision_storage(tmp_path):
 
 
 @pytest.fixture
-def llm_client():
+def llm_client() -> FakeLLMClient:
     return FakeLLMClient(FULL_ANSWER)
 
 

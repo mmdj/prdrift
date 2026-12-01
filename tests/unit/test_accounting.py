@@ -1,5 +1,7 @@
-import inspect
 import json
+from collections.abc import Generator
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -12,7 +14,12 @@ from prdrift.application.accounting import (
     new_run_id,
     read_ledger,
 )
-from prdrift.application.llm_client import LLMAnswer, LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import (
+    LLMAnswer,
+    LLMClient,
+    LLMProviderError,
+    LLMResponseError,
+)
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.snapshot import compute_sha256
 from tests.fakes import FakeLLMClient
@@ -28,8 +35,8 @@ PROMPT = "List the items."
 
 
 def ask(
-    fake_client: FakeLLMClient,
-    ledger_path,
+    llm_client: LLMClient,
+    ledger_path: Path,
     run_id: str = "run-1",
     run_entries: list[LedgerEntry] | None = None,
 ) -> Answer:
@@ -37,7 +44,7 @@ def ask(
     if run_entries is None:
         run_entries = []
     return ask_with_accounting(
-        fake_client,
+        llm_client,
         PROMPT,
         Answer,
         "list_items",
@@ -186,13 +193,13 @@ def test_interrupted_call_is_not_written_as_ok(tmp_path):
     assert entry.error_type == "KeyboardInterrupt"
 
 
-class CachedAnswerClient:
+class CachedAnswerClient(LLMClient):
     """A client whose answer reports prompt-cache tokens and the model name the provider used."""
 
     provider = "anthropic"
     model = "claude-opus-5-5"
 
-    def ask_for_json(self, prompt, json_schema) -> LLMAnswer:
+    def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         return LLMAnswer(
             text='{"items": []}',
             provider=self.provider,
@@ -242,7 +249,8 @@ def test_failed_ledger_write_keeps_the_original_error(tmp_path):
 
 def test_forgetting_the_ledger_is_an_error_not_a_silent_file_write(tmp_path):
     with pytest.raises(TypeError, match="ledger"):
-        ask_with_accounting(
+        # The missing argument is the test.
+        ask_with_accounting(  # type: ignore[call-arg]
             make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1", run_entries=[]
         )
 
@@ -290,7 +298,10 @@ def test_a_failed_ledger_write_still_keeps_the_entry_in_memory(tmp_path):
 
 def test_forgetting_run_entries_is_an_error_not_a_silent_undercount(tmp_path):
     with pytest.raises(TypeError, match="run_entries"):
-        ask_with_accounting(make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1")
+        # The missing arguments are the test.
+        ask_with_accounting(  # type: ignore[call-arg]
+            make_opus_fake(), PROMPT, Answer, "list_items", "v1", "run-1"
+        )
 
 
 def test_broken_ledger_line_is_skipped_with_a_warning(tmp_path, caplog):
@@ -337,7 +348,7 @@ def test_ledger_lines_are_read_one_at_a_time(tmp_path):
     entries = iterate_ledger_entries(ledger_path)
 
     # A generator, not a list: import-ledger never holds the whole file in memory.
-    assert inspect.isgenerator(entries)
+    assert isinstance(entries, Generator)
     assert next(entries).run_id == "first"
 
 

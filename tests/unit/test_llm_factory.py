@@ -1,3 +1,5 @@
+import httpx
+import httpx2
 import pytest
 
 from prdrift import config
@@ -88,6 +90,9 @@ def test_every_client_gets_the_timeout_from_the_environment(monkeypatch):
     ollama_client = make_llm_client("ollama")
     groq_client = make_llm_client("groq")
     anthropic_client = make_llm_client("anthropic")
+    assert isinstance(ollama_client, OllamaClient)
+    assert isinstance(groq_client, OpenAICompatibleClient)
+    assert isinstance(anthropic_client, AnthropicClient)
 
     # The answer may take up to 30 s; opening the connection only LLM_CONNECT_TIMEOUT_SECONDS.
     ollama_timeout = ollama_client.sdk_client._client.timeout
@@ -96,6 +101,8 @@ def test_every_client_gets_the_timeout_from_the_environment(monkeypatch):
         groq_client.sdk_client.timeout,
         anthropic_client.sdk_client.timeout,
     ):
+        # Ollama's SDK uses httpx, the other two SDKs use httpx2.
+        assert isinstance(timeout, (httpx.Timeout, httpx2.Timeout))
         assert timeout.read == 30
         assert timeout.connect == config.LLM_CONNECT_TIMEOUT_SECONDS
 
@@ -190,11 +197,14 @@ def test_groq_answer_limit_fits_its_free_tier(monkeypatch):
 
     client = make_llm_client("groq")
 
+    assert isinstance(client, OpenAICompatibleClient)
     assert client.max_answer_tokens == GROQ_MAX_ANSWER_TOKENS == 6_000
 
 
 def test_other_openai_compatible_providers_keep_the_large_limit(monkeypatch):
     use_cloudflare_settings(monkeypatch)
 
-    assert make_llm_client("cloudflare").max_answer_tokens == MAX_ANSWER_TOKENS
-    assert make_llm_client("ollama-openai").max_answer_tokens == MAX_ANSWER_TOKENS
+    for provider in ("cloudflare", "ollama-openai"):
+        client = make_llm_client(provider)
+        assert isinstance(client, OpenAICompatibleClient)
+        assert client.max_answer_tokens == MAX_ANSWER_TOKENS

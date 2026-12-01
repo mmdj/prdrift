@@ -255,4 +255,6 @@ def test_the_comment_text_is_not_logged(caplog):
 def test_a_long_reason_is_cut():
     command = read_decision_command("/drift reject pricing REQ-006 " + "x" * 500)
 
+    assert command is not None
+    assert command.reason is not None
     assert len(command.reason) == 200

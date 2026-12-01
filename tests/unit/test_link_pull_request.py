@@ -12,7 +12,7 @@ def make_config(documents, ignored_paths=()) -> RepositoryConfig:
     return RepositoryConfig(documents=documents, ignored_paths=list(ignored_paths))
 
 
-def linked_prds(repository_config, changed_files) -> list[str]:
+def linked_prds(repository_config, changed_files) -> list[str | None]:
     """Return the PRD paths linked to the changed files."""
     return [document.prd for document in find_linked_documents(repository_config, changed_files)]
 

@@ -5,6 +5,7 @@ import logging
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from prdrift.adapters.trackers import jira
 from prdrift.adapters.trackers.jira import JiraClient, read_jira_task
@@ -158,7 +159,7 @@ def test_read_jira_task_reads_one_card_and_closes_its_client(monkeypatch):
         return client
 
     monkeypatch.setattr(jira, "JiraClient", make_fake_client)
-    settings = JiraSettings(base_url=BASE_URL, email=EMAIL, api_token=TOKEN)
+    settings = JiraSettings(base_url=BASE_URL, email=EMAIL, api_token=SecretStr(TOKEN))
 
     task = read_jira_task(settings, "DRIFT-41")
 

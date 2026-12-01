@@ -8,14 +8,15 @@ import json
 import logging
 import threading
 import time
-from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from sqlalchemy import Connection, delete, func, insert, select
+from sqlalchemy import Connection, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.postgres import (
+    Base,
     PostgresSnapshotStore,
     RepositoryRow,
     RequirementDecisionRow,
@@ -36,6 +37,7 @@ from prdrift.application.accounting import (
     new_run_id,
 )
 from prdrift.application.ingest_document import ingest_document
+from prdrift.application.llm_client import LLMAnswer
 from prdrift.application.snapshot_store import (
     DocumentKey,
     ExtractionKey,
@@ -44,7 +46,7 @@ from prdrift.application.snapshot_store import (
 )
 from prdrift.domain.models import Anchor, DocComment, RequirementDecision, Snapshot
 from prdrift.domain.snapshot import compute_sha256
-from tests.fakes import FakeLLMClient, make_requirement
+from tests.fakes import FakeDriverError, FakeLLMClient, make_requirement
 
 PRD_TEXT = "# Discounts\n\n- Orders of 100 or more get a 10% discount.\n"
 DOCUMENT = DocumentKey(name="prd.md")
@@ -97,8 +99,8 @@ def make_requirement_set(
     return RequirementSet(key=key, requirements=requirements, extraction_run_id=new_run_id())
 
 
-def count_rows(connection: Connection, row_class) -> int:
-    return connection.scalar(select(func.count()).select_from(row_class))
+def count_rows(connection: Connection, row_class: type[Base]) -> int:
+    return connection.execute(select(func.count()).select_from(row_class)).scalar_one()
 
 
 def test_snapshot_and_requirements_come_back_as_they_were_saved(connection):
@@ -353,7 +355,7 @@ def test_set_saved_without_a_counter_gets_new_numbers_after_its_highest(connecti
     # Sets saved before the counter was kept: REQ-001 to REQ-003 stored, the counter still at 1.
     store = PostgresSnapshotStore(connection)
     save_version(store, "# v1\n", ["a", "b", "c"])
-    connection.execute(SourceDocumentRow.__table__.update().values(next_requirement_number=1))
+    connection.execute(update(SourceDocumentRow).values(next_requirement_number=1))
 
     second = save_version(store, "# v2\n", ["a", "d"])
 
@@ -382,7 +384,7 @@ def test_two_parallel_new_versions_never_give_one_number_twice(migrated_database
         both_ready.wait(timeout=10)
         return original_lock(self, session, tenant_id, document, snapshot)
 
-    returned_ids = []
+    returned_ids: list[str] = []
 
     def save_new_version(markdown, quote):
         snapshot = make_snapshot(markdown, source_name=name)
@@ -682,7 +684,7 @@ def test_reused_set_gets_its_anchors_computed_again(connection, tmp_path):
         )
 
     ingest()
-    connection.execute(RequirementRow.__table__.update().values(anchor_id="p-9999"))
+    connection.execute(update(RequirementRow).values(anchor_id="p-9999"))
 
     second = ingest()
 
@@ -717,6 +719,7 @@ def test_a_new_document_has_no_decision(connection):
 
     review_state = store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name="pricing"))
 
+    assert review_state is not None
     assert review_state.newest.version_number == 1
     assert review_state.decisions == []
 
@@ -793,6 +796,7 @@ def test_prd_file_review_is_found_by_repository_and_path(connection):
         LOCAL_TENANT_ID, file_document.model_copy(update={"repository": other_repository})
     )
 
+    assert found is not None
     assert [item.quote for item in found.newest.requirements] == ["a"]
     assert in_other_repository is None
 
@@ -860,6 +864,7 @@ def test_a_reason_is_stored_with_a_decision(connection):
     store.save_requirement_decisions(LOCAL_TENANT_ID, newest.set_id, [decision], "pm-bob", "cli")
 
     review_state = store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name="pricing"))
+    assert review_state is not None
     assert review_state.decisions[0].reason == "a goal"
 
 
@@ -871,7 +876,7 @@ class SlowFakeLLMClient(FakeLLMClient):
         self.delay_seconds = delay_seconds
         self.count_guard = threading.Lock()
 
-    def ask_for_json(self, prompt, json_schema):
+    def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         with self.count_guard:
             answer = super().ask_for_json(prompt, json_schema)
         time.sleep(self.delay_seconds)
@@ -985,9 +990,7 @@ def test_a_refusal_that_no_retry_can_fix_is_raised_at_once(connection, monkeypat
         nonlocal save_count
         save_count += 1
         # Stands in for psycopg's error: only diag.constraint_name is read.
-        refused_row = SimpleNamespace(
-            diag=SimpleNamespace(constraint_name="ck_snapshots_source_kind_known")
-        )
+        refused_row = FakeDriverError("ck_snapshots_source_kind_known")
         raise IntegrityError("INSERT INTO snapshots", {}, refused_row)
 
     monkeypatch.setattr(PostgresSnapshotStore, "save_ingest_rows", refuse_the_rows)

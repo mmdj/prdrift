@@ -46,7 +46,7 @@ from prdrift.domain.models import CheckResult
 from prdrift.domain.snapshot import compute_sha256
 from prdrift.entrypoints.cli import format_ledger_line
 from tests.fakes import FakeLLMClient, make_requirement
-from tests.integration.conftest import CONNECT_TIMEOUT_SECONDS, TEST_DATABASE_URL
+from tests.integration.conftest import CONNECT_TIMEOUT_SECONDS
 from tests.unit.test_accounting import Answer
 from tests.unit.test_process_pull_request_event import (
     FULL_ANSWER,
@@ -128,7 +128,7 @@ def make_entry(
 
 
 def count_llm_calls(connection: Connection) -> int:
-    return connection.scalar(select(func.count()).select_from(LlmCallRow))
+    return connection.execute(select(func.count()).select_from(LlmCallRow)).scalar_one()
 
 
 # --- Webhook deliveries -------------------------------------------------------------------------
@@ -157,7 +157,7 @@ def test_repeated_delivery_after_a_server_restart_is_a_duplicate(migrated_databa
     delivery_id = str(uuid.uuid4())
     before_restart = PostgresDeliveryLog(migrated_database)
     engine_after_restart = create_engine(
-        TEST_DATABASE_URL, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+        migrated_database.url, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
     )
     try:
         assert before_restart.remember_delivery(

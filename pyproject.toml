@@ -46,7 +46,9 @@ known-third-party = ["alembic"]
 
 [tool.mypy]
 python_version = "3.14"
-files = ["src"]
+# tests too: a fake that no longer matches its port fails here, not in the middle of a test run.
+# The experiments the tests import are checked with them.
+files = ["src", "tests"]
 # Every function carries type hints (ADR-0012); mypy checks that none is left out.
 disallow_untyped_defs = true
 # Two strict flags for the whole code: each reports only a cast or an ignore comment that is not
@@ -69,3 +71,11 @@ warn_return_any = true
 no_implicit_reexport = true
 strict_equality = true
 extra_checks = true
+
+# Tests get the default checks: a test function or helper needs no type hints, only fakes and
+# fixtures are typed. check_untyped_defs still checks the body of every test, so a fake passed
+# where a port is expected is checked there too; without it mypy skips those bodies.
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+check_untyped_defs = true

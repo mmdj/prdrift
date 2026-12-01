@@ -18,6 +18,7 @@ What the API gives compared to local_git.get_code_change() (printed at the end a
 """
 
 import argparse
+import io
 import logging
 import re
 import sys
@@ -230,8 +231,10 @@ def main() -> None:
     configure_logging()
     # PR titles and file names can be in any language, and the error lines use "—"; the Windows
     # console code page cannot print all of them.
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if isinstance(sys.stderr, io.TextIOWrapper):
+        sys.stderr.reconfigure(encoding="utf-8")
     with httpx.Client(
         base_url=GITHUB_API_URL,
         headers=REQUEST_HEADERS,

@@ -3,6 +3,7 @@ import logging
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,7 +17,7 @@ from prdrift.application.accounting import (
     read_ledger,
 )
 from prdrift.application.ingest_document import ingest_document, ingest_snapshot
-from prdrift.application.llm_client import LLMProviderError
+from prdrift.application.llm_client import LLMAnswer, LLMProviderError
 from prdrift.application.pull_request_lock import (
     DocumentLockKey,
     PullRequestLockKey,
@@ -324,7 +325,7 @@ class SlowFakeLLMClient(FakeLLMClient):
         self.delay_seconds = delay_seconds
         self.count_guard = threading.Lock()
 
-    def ask_for_json(self, prompt, json_schema):
+    def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         with self.count_guard:
             answer = super().ask_for_json(prompt, json_schema)
         time.sleep(self.delay_seconds)

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from experiments import baseline
@@ -16,7 +18,7 @@ REQUIREMENTS = [
 
 
 @pytest.fixture
-def cases_dir(tmp_path, monkeypatch):
+def cases_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Give the baseline one small case diff in tmp_path instead of the repo's cases folder."""
     monkeypatch.setattr(baseline, "CASES_DIR", tmp_path)
     (tmp_path / "case1.diff").write_text("+discount = 0.1\n", encoding="utf-8")
@@ -42,7 +44,7 @@ def test_setup_error_stops_the_run(cases_dir):
 
 
 def test_short_rate_limit_waits_once_and_retries(monkeypatch):
-    waits = []
+    waits: list[float] = []
     calls = []
 
     def fake_check_pr(*arguments, **keyword_arguments):
@@ -64,7 +66,7 @@ def test_short_rate_limit_waits_once_and_retries(monkeypatch):
 
 def test_long_rate_limit_is_recorded_without_waiting(cases_dir, monkeypatch):
     # A per-day limit asks for an hour: the baseline must not sleep that long.
-    waits = []
+    waits: list[float] = []
     monkeypatch.setattr(baseline.time, "sleep", waits.append)
     error = LLMProviderError("tokens per day", status_code=429, retry_after_seconds=3600.0)
 

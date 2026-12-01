@@ -1,8 +1,10 @@
 import base64
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -34,7 +36,7 @@ COMMENT_BODY = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\nNew text
 OLD_COMMENT_BODY = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\nOld text."
 
 
-def read_fixture_json(name: str):
+def read_fixture_json(name: str) -> Any:
     """Return a recorded-shape GitHub answer from tests/fixtures/github."""
     return json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
 
@@ -44,12 +46,12 @@ def read_fixture_text(name: str) -> str:
     return (FIXTURES_DIR / name).read_text(encoding="utf-8")
 
 
-def make_client(handler) -> GitHubClient:
+def make_client(handler: Callable[[httpx.Request], httpx.Response]) -> GitHubClient:
     """Return a GitHubClient whose requests go to handler instead of the network."""
     return GitHubClient(TOKEN, transport=httpx.MockTransport(handler))
 
 
-def make_comment(comment_id: int, login: str, body: str) -> dict:
+def make_comment(comment_id: int, login: str, body: str) -> dict[str, Any]:
     """Return one item of an issue's comment list, as GitHub sends it."""
     return {
         "id": comment_id,
@@ -60,34 +62,44 @@ def make_comment(comment_id: int, login: str, body: str) -> dict:
     }
 
 
-def make_file(number: int) -> dict:
+def make_file(number: int) -> dict[str, Any]:
     """Return one item of the PR files list."""
     return {"filename": f"src/file_{number}.py", "status": "modified", "patch": "@@ -1 +1 @@"}
 
 
-def serve_pull_request(files_handler=None, diff_response=None):
-    """Return a handler that serves the PR JSON, its diff and its files, and records requests."""
-    requests: list[httpx.Request] = []
+class PullRequestServer:
+    """An httpx handler that serves the PR JSON, its diff and its files, and records requests.
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
+    A class, not a function with attributes: mypy then knows that a test may read requests.
+    """
+
+    def __init__(
+        self,
+        files_handler: Callable[[httpx.Request], httpx.Response] | None = None,
+        diff_response: httpx.Response | None = None,
+    ) -> None:
+        self.files_handler = files_handler
+        self.diff_response = diff_response
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
         if request.url.path == PULL_REQUEST_PATH:
             if request.headers["accept"] == github.DIFF_MEDIA_TYPE:
-                if diff_response is not None:
-                    return diff_response
+                if self.diff_response is not None:
+                    return self.diff_response
                 return httpx.Response(200, text=read_fixture_text("pull_request.diff"))
             return httpx.Response(200, json=read_fixture_json("pull_request.json"))
         if request.url.path == f"{PULL_REQUEST_PATH}/files":
-            if files_handler is not None:
-                return files_handler(request)
+            if self.files_handler is not None:
+                return self.files_handler(request)
             return httpx.Response(200, json=read_fixture_json("files_page.json"))
         return httpx.Response(404, json={"message": "Not Found"})
 
-    handler.requests = requests
-    return handler
 
-
-def serve_file_pages(total_files: int, requested_pages: list[int]):
+def serve_file_pages(
+    total_files: int, requested_pages: list[int]
+) -> Callable[[httpx.Request], httpx.Response]:
     """Return a files handler that serves total_files files in pages of 100."""
 
     def files_handler(request: httpx.Request) -> httpx.Response:
@@ -102,55 +114,55 @@ def serve_file_pages(total_files: int, requested_pages: list[int]):
     return files_handler
 
 
-def serve_comments(
-    comment_pages: list[list[dict]],
-    missing_comment_ids: set[int] | None = None,
-    graphql_response: httpx.Response | None = None,
-):
-    """Return a handler for /user, the comment list, comment writes and GraphQL minimize.
+class CommentServer:
+    """An httpx handler for /user, the comment list, comment writes and GraphQL minimize.
 
     It records POST and PATCH bodies in sent, the node ids it minimized in minimized, and every
     GET of the comment list in read_paths. A PATCH of an id in missing_comment_ids answers 404,
     as for a comment someone deleted; graphql_response replaces the successful minimize answer.
     """
-    sent: list[tuple[str, str, dict]] = []
-    minimized: list[str] = []
-    read_paths: list[str] = []
-    missing_comment_ids = missing_comment_ids or set()
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def __init__(
+        self,
+        comment_pages: list[list[dict[str, Any]]],
+        missing_comment_ids: set[int] | None = None,
+        graphql_response: httpx.Response | None = None,
+    ) -> None:
+        self.comment_pages = comment_pages
+        self.missing_comment_ids = missing_comment_ids or set()
+        self.graphql_response = graphql_response
+        self.sent: list[tuple[str, str, dict[str, Any]]] = []
+        self.minimized: list[str] = []
+        self.read_paths: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/user":
             return httpx.Response(200, json={"login": BOT_LOGIN, "id": 42})
         if request.method == "GET" and request.url.path == COMMENTS_PATH:
-            read_paths.append(request.url.path)
+            self.read_paths.append(request.url.path)
             assert request.url.params["per_page"] == "100"
             page = int(request.url.params["page"])
-            if page > len(comment_pages):
+            if page > len(self.comment_pages):
                 return httpx.Response(200, json=[])
-            return httpx.Response(200, json=comment_pages[page - 1])
+            return httpx.Response(200, json=self.comment_pages[page - 1])
         if request.url.path == "/graphql":
-            if graphql_response is not None:
-                return graphql_response
-            minimized.append(json.loads(request.content)["variables"]["id"])
+            if self.graphql_response is not None:
+                return self.graphql_response
+            self.minimized.append(json.loads(request.content)["variables"]["id"])
             answer = {"minimizeComment": {"minimizedComment": {"isMinimized": True}}}
             return httpx.Response(200, json={"data": answer})
         if request.method in ("POST", "PATCH"):
             comment_id = request.url.path.rpartition("/")[2]
-            if request.method == "PATCH" and int(comment_id) in missing_comment_ids:
+            if request.method == "PATCH" and int(comment_id) in self.missing_comment_ids:
                 return httpx.Response(404, json={"message": "Not Found"})
             body = json.loads(request.content)
-            sent.append((request.method, request.url.path, body))
+            self.sent.append((request.method, request.url.path, body))
             answer_id = 999 if request.method == "POST" else int(comment_id)
             return httpx.Response(
                 201 if request.method == "POST" else 200,
                 json=make_comment(answer_id, BOT_LOGIN, body["body"]),
             )
         return httpx.Response(404, json={"message": "Not Found"})
-
-    handler.sent = sent
-    handler.minimized = minimized
-    handler.read_paths = read_paths
-    return handler
 
 
 def test_the_client_implements_both_ports():
@@ -159,7 +171,7 @@ def test_the_client_implements_both_ports():
 
 
 def test_diff_and_files_are_read_into_a_code_change():
-    handler = serve_pull_request()
+    handler = PullRequestServer()
     with make_client(handler) as client:
         code_change = client.get_pull_request_change(REPOSITORY, 1)
 
@@ -174,7 +186,7 @@ def test_diff_and_files_are_read_into_a_code_change():
 
 
 def test_requests_carry_the_token_and_ask_for_the_diff_format():
-    handler = serve_pull_request()
+    handler = PullRequestServer()
     with make_client(handler) as client:
         client.get_pull_request_change(REPOSITORY, 1)
 
@@ -191,7 +203,7 @@ def test_requests_carry_the_token_and_ask_for_the_diff_format():
 
 def test_files_are_read_until_a_short_page():
     requested_pages: list[int] = []
-    handler = serve_pull_request(files_handler=serve_file_pages(250, requested_pages))
+    handler = PullRequestServer(files_handler=serve_file_pages(250, requested_pages))
     with make_client(handler) as client:
         code_change = client.get_pull_request_change(REPOSITORY, 1)
 
@@ -201,7 +213,7 @@ def test_files_are_read_until_a_short_page():
 
 def test_a_full_last_page_needs_one_more_empty_page():
     requested_pages: list[int] = []
-    handler = serve_pull_request(files_handler=serve_file_pages(100, requested_pages))
+    handler = PullRequestServer(files_handler=serve_file_pages(100, requested_pages))
     with make_client(handler) as client:
         code_change = client.get_pull_request_change(REPOSITORY, 1)
 
@@ -211,7 +223,7 @@ def test_a_full_last_page_needs_one_more_empty_page():
 
 def test_files_stop_at_3000_even_if_pages_go_on():
     requested_pages: list[int] = []
-    handler = serve_pull_request(files_handler=serve_file_pages(5000, requested_pages))
+    handler = PullRequestServer(files_handler=serve_file_pages(5000, requested_pages))
     with make_client(handler) as client:
         code_change = client.get_pull_request_change(REPOSITORY, 1)
 
@@ -220,7 +232,7 @@ def test_files_stop_at_3000_even_if_pages_go_on():
 
 
 def test_diff_too_large_raises_a_clear_error():
-    handler = serve_pull_request(
+    handler = PullRequestServer(
         diff_response=httpx.Response(406, json={"message": "Sorry, the diff exceeded the maximum"})
     )
     with make_client(handler) as client, pytest.raises(DiffTooLargeError, match="#1.*406"):
@@ -295,7 +307,9 @@ def test_a_secondary_limit_waits_retry_after_not_the_hourly_reset():
     with make_client(handler) as client, pytest.raises(CodeHostTemporaryError) as error_info:
         client.get_pull_request_change(REPOSITORY, 1)
 
-    seconds_to_wait = (error_info.value.retry_at - before).total_seconds()
+    retry_at = error_info.value.retry_at
+    assert retry_at is not None
+    seconds_to_wait = (retry_at - before).total_seconds()
     assert 59 <= seconds_to_wait <= 65
 
 
@@ -352,7 +366,7 @@ def test_a_timeout_is_a_temporary_error():
     "repository", ["octo-sandbox", "owner/..", "owner/repo/../x", "a b/c", "owner/repo\n"]
 )
 def test_a_bad_repository_name_is_refused_before_any_request(repository):
-    handler = serve_pull_request()
+    handler = PullRequestServer()
     with make_client(handler) as client, pytest.raises(ValueError, match="owner/repo"):
         client.get_pull_request_change(repository, 1)
 
@@ -361,7 +375,7 @@ def test_a_bad_repository_name_is_refused_before_any_request(repository):
 
 @pytest.mark.parametrize("number", [0, -1, True])
 def test_a_bad_pull_request_number_is_refused(number):
-    with make_client(serve_pull_request()) as client, pytest.raises(ValueError, match="PR number"):
+    with make_client(PullRequestServer()) as client, pytest.raises(ValueError, match="PR number"):
         client.get_pull_request_change(REPOSITORY, number)
 
 
@@ -397,7 +411,7 @@ def make_many_comments(count: int, last_comment=None) -> list[list[dict]]:
 
 
 def test_a_comment_is_created_when_no_marker_is_found():
-    handler = serve_comments([[make_comment(1, "octo-author", "Looks good")]])
+    handler = CommentServer([[make_comment(1, "octo-author", "Looks good")]])
     with make_client(handler) as client:
         published_comment = publish(client)
 
@@ -412,7 +426,7 @@ def test_a_comment_is_created_when_no_marker_is_found():
 def test_a_stored_comment_with_the_same_result_is_updated_without_reading_the_list():
     # 3001 comments with ours last: the search would stop before ours, the stored id does not.
     our_comment = make_comment(555, BOT_LOGIN, OLD_COMMENT_BODY)
-    handler = serve_comments(make_many_comments(3001, last_comment=our_comment))
+    handler = CommentServer(make_many_comments(3001, last_comment=our_comment))
     with make_client(handler) as client:
         stored_comment = make_stored_comment(555, body=COMMENT_BODY)
         published_comment = publish(client, stored_comment)
@@ -430,7 +444,7 @@ def test_the_same_result_from_another_run_counts_as_the_same():
     second_run = (
         f"{COMMENT_BODY}\n\n<sub>PRDrift · run `{'2' * 32}` · ollama/m · cost $0.0000</sub>"
     )
-    handler = serve_comments([[]])
+    handler = CommentServer([[]])
     with make_client(handler) as client:
         publish(client, make_stored_comment(555, body=first_run), body=second_run)
 
@@ -438,7 +452,7 @@ def test_the_same_result_from_another_run_counts_as_the_same():
 
 
 def test_a_changed_result_minimizes_the_stored_comment_and_adds_a_new_one():
-    handler = serve_comments([[]])
+    handler = CommentServer([[]])
     with make_client(handler) as client:
         published_comment = publish(client, make_stored_comment(555))
 
@@ -455,7 +469,7 @@ def test_a_changed_result_minimizes_the_stored_comment_and_adds_a_new_one():
 
 def test_the_minimize_request_folds_the_comment_as_outdated():
     graphql_requests: list[dict] = []
-    comments_handler = serve_comments([[]])
+    comments_handler = CommentServer([[]])
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/graphql":
@@ -485,7 +499,7 @@ def test_the_minimize_request_folds_the_comment_as_outdated():
     ],
 )
 def test_a_failed_minimize_updates_the_comment_in_place(graphql_response, caplog):
-    handler = serve_comments([[]], graphql_response=graphql_response)
+    handler = CommentServer([[]], graphql_response=graphql_response)
     with make_client(handler) as client, caplog.at_level(logging.WARNING):
         published_comment = publish(client, make_stored_comment(555))
 
@@ -500,7 +514,7 @@ def test_a_failed_minimize_updates_the_comment_in_place(graphql_response, caplog
 
 def test_a_deleted_stored_comment_falls_back_to_the_search():
     found_comment = make_comment(777, BOT_LOGIN, COMMENT_BODY)
-    handler = serve_comments([[found_comment]], missing_comment_ids={555})
+    handler = CommentServer([[found_comment]], missing_comment_ids={555})
     with make_client(handler) as client:
         published_comment = publish(client, make_stored_comment(555, body=COMMENT_BODY))
 
@@ -522,7 +536,7 @@ def test_a_deleted_stored_comment_with_a_changed_result_gives_no_minimize_warnin
             "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a node"}],
         },
     )
-    handler = serve_comments([[]], missing_comment_ids={555}, graphql_response=not_found)
+    handler = CommentServer([[]], missing_comment_ids={555}, graphql_response=not_found)
     with make_client(handler) as client, caplog.at_level(logging.INFO):
         published_comment = publish(client, make_stored_comment(555))
 
@@ -537,7 +551,7 @@ def test_the_search_takes_the_newest_own_comment():
     first_page = [make_comment(number, "octo-author", "chat") for number in range(100)]
     first_page[10] = make_comment(100, BOT_LOGIN, OLD_COMMENT_BODY)
     second_page = [make_comment(200, BOT_LOGIN, COMMENT_BODY)]
-    handler = serve_comments([first_page, second_page])
+    handler = CommentServer([first_page, second_page])
     with make_client(handler) as client:
         published_comment = publish(client)
 
@@ -549,7 +563,7 @@ def test_the_search_takes_the_newest_own_comment():
 
 
 def test_a_found_comment_with_an_older_result_is_minimized():
-    handler = serve_comments([[make_comment(555, BOT_LOGIN, OLD_COMMENT_BODY)]])
+    handler = CommentServer([[make_comment(555, BOT_LOGIN, OLD_COMMENT_BODY)]])
     with make_client(handler) as client:
         publish(client)
 
@@ -565,7 +579,7 @@ def test_a_search_that_hits_the_limit_without_the_marker_publishes_nothing(comme
     pages = make_many_comments(comment_count, last_comment=our_comment)
     if comment_count == 3000:
         pages = make_many_comments(comment_count)
-    handler = serve_comments(pages)
+    handler = CommentServer(pages)
     with make_client(handler) as client, pytest.raises(CodeHostError, match="nothing is published"):
         publish(client)
 
@@ -574,7 +588,7 @@ def test_a_search_that_hits_the_limit_without_the_marker_publishes_nothing(comme
 
 def test_a_list_that_ends_before_the_limit_without_the_marker_gets_a_new_comment():
     # 2999 comments: the last page is short, so the whole list was read and ours is not there.
-    handler = serve_comments(make_many_comments(2999))
+    handler = CommentServer(make_many_comments(2999))
     with make_client(handler) as client:
         published_comment = publish(client)
 
@@ -584,7 +598,7 @@ def test_a_list_that_ends_before_the_limit_without_the_marker_gets_a_new_comment
 
 def test_a_comment_by_another_user_with_the_marker_is_not_touched():
     copied_marker = make_comment(7, "octo-author", f"{PULL_REQUEST_COMMENT_MARKER}\nMy own text.")
-    handler = serve_comments([[copied_marker]])
+    handler = CommentServer([[copied_marker]])
     with make_client(handler) as client:
         publish(client)
 
@@ -593,7 +607,7 @@ def test_a_comment_by_another_user_with_the_marker_is_not_touched():
 
 
 def test_a_body_without_the_marker_is_refused():
-    handler = serve_comments([[]])
+    handler = CommentServer([[]])
     with make_client(handler) as client, pytest.raises(ValueError, match="prdrift"):
         publish(client, body="No marker here.")
 
@@ -602,7 +616,7 @@ def test_a_body_without_the_marker_is_refused():
 
 def test_the_own_login_is_asked_once_for_two_comments():
     user_requests: list[httpx.Request] = []
-    comments_handler = serve_comments([[]])
+    comments_handler = CommentServer([[]])
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/user":
@@ -784,7 +798,7 @@ def test_a_missing_file_is_logged_with_its_path_and_ref(caplog):
 
 
 def test_head_sha_is_read_from_the_pull_request_json_only():
-    handler = serve_pull_request()
+    handler = PullRequestServer()
     expected_head_sha = read_fixture_json("pull_request.json")["head"]["sha"]
 
     with make_client(handler) as client:

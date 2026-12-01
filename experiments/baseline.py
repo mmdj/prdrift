@@ -15,6 +15,7 @@ per document version, not per PR.
 """
 
 import argparse
+import io
 import json
 import logging
 import math
@@ -193,17 +194,16 @@ def call_check_pr_once_more_after_rate_limit(
             ledger=ledger,
         )
     except LLMProviderError as error:
-        is_short_rate_limit = (
-            error.status_code == 429
-            and error.retry_after_seconds is not None
-            and error.retry_after_seconds <= MAX_RATE_LIMIT_WAIT_SECONDS
-        )
-        if not is_short_rate_limit:
+        wait_seconds = error.retry_after_seconds
+        # Only a short rate limit is waited out; any other error goes on.
+        if (
+            error.status_code != 429
+            or wait_seconds is None
+            or wait_seconds > MAX_RATE_LIMIT_WAIT_SECONDS
+        ):
             raise
-        logger.warning(
-            "%s: rate limited, waiting %.0f s once", llm_client.provider, error.retry_after_seconds
-        )
-        time.sleep(error.retry_after_seconds)
+        logger.warning("%s: rate limited, waiting %.0f s once", llm_client.provider, wait_seconds)
+        time.sleep(wait_seconds)
         return check_pr(
             requirements,
             diff,
@@ -420,7 +420,8 @@ def main() -> None:
     arguments = parse_arguments()
     config.configure_logging()
     # The report uses "→" and "—"; the Windows console code page has neither.
-    sys.stdout.reconfigure(encoding="utf-8")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
     requirements = load_approved_requirements()
     # All clients first: a missing API key stops the run before any paid call.
     llm_clients = [make_llm_client(provider) for provider in arguments.providers]

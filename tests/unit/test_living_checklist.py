@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 import pytest
@@ -10,7 +11,7 @@ from prdrift.application.snapshot_store import (
 )
 from prdrift.domain.checklist import JudgedStatus
 from prdrift.domain.models import RequirementDecision, RequirementStatus, Snapshot
-from tests.fakes import make_requirement
+from tests.fakes import UnusedRunHistory, UnusedSnapshotStore, make_requirement
 
 DOCUMENT = DocumentKey(name="pricing")
 MARKDOWN = "Orders of 100 or more get 10% off.\nGift cards get no discount.\n"
@@ -51,31 +52,37 @@ def accept(*requirements):
     ]
 
 
-class VersionStore:
+class VersionStore(UnusedSnapshotStore):
     """A snapshot store with the versions of one document, the last one the newest."""
 
-    def __init__(self, *states):
+    def __init__(self, *states: DocumentReviewState) -> None:
         self.states = {state.newest.version_number: state for state in states}
 
-    def load_document_review(self, tenant_id, document):
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
         if document != DOCUMENT or not self.states:
             return None
         return self.states[max(self.states)]
 
-    def load_document_version(self, tenant_id, document, version_number):
+    def load_document_version(
+        self, tenant_id: str, document: DocumentKey, version_number: int
+    ) -> DocumentReviewState | None:
         if document != DOCUMENT:
             return None
         return self.states.get(version_number)
 
 
-class StatusHistory:
+class StatusHistory(UnusedRunHistory):
     """A run history that returns its statuses and remembers what it was asked."""
 
-    def __init__(self, judged_statuses=()):
+    def __init__(self, judged_statuses: Iterable[JudgedStatus] = ()) -> None:
         self.judged_statuses = list(judged_statuses)
-        self.asked_versions = []
+        self.asked_versions: list[int] = []
 
-    def load_latest_statuses(self, tenant_id, document, up_to_version):
+    def load_latest_statuses(
+        self, tenant_id: str, document: DocumentKey, up_to_version: int
+    ) -> list[JudgedStatus]:
         self.asked_versions.append(up_to_version)
         return self.judged_statuses
 

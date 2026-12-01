@@ -6,12 +6,14 @@ statuses in the checklist before the run is stored, and the statuses of other PR
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 from prdrift.application.ingest_webhook import DocumentRequirements, build_checklist_sections
+from prdrift.application.run_history import PullRequestMerge, RunRecord
 from prdrift.application.snapshot_store import DocumentKey, DocumentReviewState
 from prdrift.domain.checklist import JudgedStatus, build_checklist
 from prdrift.domain.checklist_markdown import render_checklist_cut_note, render_checklist_details
@@ -29,7 +31,7 @@ from prdrift.domain.pull_request_comment import (
     make_result_fingerprint,
     render_pull_request_comment,
 )
-from tests.fakes import FakeLLMClient, make_requirement
+from tests.fakes import FakeLLMClient, UnusedRunHistory, make_requirement
 from tests.unit.test_process_pull_request_event import (
     FIRST_REQUIREMENTS,
     FULL_ANSWER,
@@ -231,26 +233,30 @@ def test_a_name_with_html_cannot_break_the_summary():
 
 
 @pytest.fixture
-def llm_client():
+def llm_client() -> FakeLLMClient:
     return FakeLLMClient(FULL_ANSWER)
 
 
-class StatusHistory:
+class StatusHistory(UnusedRunHistory):
     """A run history with stored statuses per document; it records what the run saves and asks."""
 
-    def __init__(self, statuses_by_document=None):
+    def __init__(
+        self, statuses_by_document: Mapping[DocumentKey, list[JudgedStatus]] | None = None
+    ) -> None:
         self.statuses_by_document = statuses_by_document or {}
-        self.reads = []
-        self.runs = []
+        self.reads: list[tuple[str, DocumentKey, int]] = []
+        self.runs: list[RunRecord] = []
 
-    def load_latest_statuses(self, tenant_id, document, up_to_version):
+    def load_latest_statuses(
+        self, tenant_id: str, document: DocumentKey, up_to_version: int
+    ) -> list[JudgedStatus]:
         self.reads.append((tenant_id, document, up_to_version))
         return list(self.statuses_by_document.get(document, []))
 
-    def save_run(self, tenant_id, run):
+    def save_run(self, tenant_id: str, run: RunRecord) -> None:
         self.runs.append(run)
 
-    def save_merge(self, tenant_id, merge):
+    def save_merge(self, tenant_id: str, merge: PullRequestMerge) -> bool:
         raise AssertionError("a check run must not record a merge")
 
 
@@ -369,7 +375,9 @@ def test_the_cut_never_splits_a_checklist_marker():
 class BrokenHistory(StatusHistory):
     """A run history whose checklist read fails, as a dropped database connection does."""
 
-    def load_latest_statuses(self, tenant_id, document, up_to_version):
+    def load_latest_statuses(
+        self, tenant_id: str, document: DocumentKey, up_to_version: int
+    ) -> list[JudgedStatus]:
         raise RuntimeError("database went away")
 
 

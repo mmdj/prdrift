@@ -2,6 +2,8 @@ import io
 import json
 import logging
 import sys
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -19,17 +21,18 @@ from prdrift.application.accounting import (
     LedgerEntry,
     append_ledger_entry,
 )
-from prdrift.application.llm_client import LLMResponseError, LLMTimeoutError
+from prdrift.application.llm_client import LLMAnswer, LLMResponseError, LLMTimeoutError
 from prdrift.application.pull_request_lock import DocumentLockKey
 from prdrift.application.snapshot_store import (
+    DecisionSource,
     DocumentKey,
     DocumentReviewState,
     StoredRequirementSet,
 )
 from prdrift.domain.cost import compute_cost_usd
-from prdrift.domain.models import CodeChange, RequirementDecision, Snapshot
+from prdrift.domain.models import CodeChange, Decision, RequirementDecision, Snapshot
 from prdrift.entrypoints import cli
-from tests.fakes import FakeLLMClient, make_requirement
+from tests.fakes import FakeLLMClient, UnusedSnapshotStore, make_requirement
 from tests.unit.test_living_checklist import (
     BIG_ORDERS,
     StatusHistory,
@@ -71,17 +74,17 @@ CHECK_ANSWER = json.dumps(
 class ScriptedLLMClient(FakeLLMClient):
     """A fake that gives the next answer from a list on every call: extraction, then check."""
 
-    def __init__(self, answer_texts: list[str], **fake_options) -> None:
+    def __init__(self, answer_texts: list[str], **fake_options: Any) -> None:
         super().__init__(answer_texts[0], **fake_options)
         self.answer_texts = answer_texts
 
-    def ask_for_json(self, prompt, json_schema):
+    def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         self.answer_text = self.answer_texts[self.call_count]
         return super().ask_for_json(prompt, json_schema)
 
 
 @pytest.fixture
-def data_dir():
+def data_dir() -> Path:
     """The temporary data folder that tests/conftest.py set for this test."""
     return config.DATA_DIR
 
@@ -508,13 +511,13 @@ def test_config_prints_a_hebrew_path_as_it_is(tmp_path, capsys):
     assert f"- prd: {hebrew_path}" in capsys.readouterr().out
 
 
-class UnreachableDatabaseStore:
+class UnreachableDatabaseStore(UnusedSnapshotStore):
     """A snapshot store whose first query fails the way SQLAlchemy reports a database error."""
 
-    def __init__(self, error):
+    def __init__(self, error: Exception) -> None:
         self.error = error
 
-    def find_snapshot_by_source_hash(self, tenant_id, source_hash):
+    def find_snapshot_by_source_hash(self, tenant_id: str, source_hash: str) -> Snapshot | None:
         raise self.error
 
 
@@ -602,20 +605,29 @@ GIFT_CARDS = make_requirement(
 FAST = make_requirement("REQ-003", text="The checkout should feel fast.", quote="Fast.")
 
 
-class DecisionOnlyStore:
+class DecisionOnlyStore(UnusedSnapshotStore):
     """The two store methods prdrift approve uses, with one registered document."""
 
-    def __init__(self, review_state):
+    def __init__(self, review_state: DocumentReviewState) -> None:
         self.review_state = review_state
-        self.saved = []
-        self.saved_reasons = []
+        self.saved: list[tuple[int, str, Decision, str, DecisionSource]] = []
+        self.saved_reasons: list[str | None] = []
 
-    def load_document_review(self, tenant_id, document):
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
         if document.name == "pricing":
             return self.review_state
         return None
 
-    def save_requirement_decisions(self, tenant_id, set_id, decisions, decided_by, source):
+    def save_requirement_decisions(
+        self,
+        tenant_id: str,
+        set_id: int,
+        decisions: list[RequirementDecision],
+        decided_by: str,
+        source: DecisionSource,
+    ) -> None:
         self.saved.extend(
             (set_id, decision.requirement.req_id, decision.decision, decided_by, source)
             for decision in decisions

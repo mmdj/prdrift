@@ -125,7 +125,7 @@ class LLMClient(Protocol):
 
     A Protocol checks the shape, not the family tree: any class with these attributes and this
     method fits. Adapters still name it (class OllamaClient(LLMClient)), so a reader sees the
-    contract and a type checker verifies it at the class; test fakes match it by shape only.
+    contract and a type checker verifies it at the class; test fakes name it the same way.
     """
 
     provider: str

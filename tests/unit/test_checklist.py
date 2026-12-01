@@ -23,7 +23,7 @@ CYRILLIC_TEXT = "\u043d\u0435 \u0431\u043e\u043b\u044c\u0448\u0435 20%"
 
 def make_judged_status(
     req_id: str = "REQ-001",
-    status: str = "DONE",
+    status: Status = "DONE",
     pull_request_number: int = 7,
     run_id: str = "run-a",
     finished_at: datetime = FIRST_FINISH,
@@ -111,6 +111,7 @@ def test_the_newest_run_across_pull_requests_wins_in_any_order():
     for statuses in ([older, newer], [newer, older]):
         item = build_checklist("pricing", 1, [make_requirement()], statuses).items[0]
         assert item.status == "DONE"
+        assert item.source is not None
         assert item.source.pull_request_number == 9
 
 
@@ -121,6 +122,7 @@ def test_on_the_same_finish_time_the_higher_run_id_wins_in_any_order():
     for statuses in ([low, high], [high, low]):
         item = build_checklist("pricing", 1, [make_requirement()], statuses).items[0]
         assert item.status == "CONTRADICTED"
+        assert item.source is not None
         assert item.source.run_id == "run-b"
 
 
@@ -137,6 +139,7 @@ def test_a_later_status_of_another_kind_does_not_hide_a_done(later_status):
     for statuses in ([done, later], [later, done]):
         item = build_checklist("pricing", 1, [make_requirement()], statuses).items[0]
         assert item.status == "DONE"
+        assert item.source is not None
         assert item.source.pull_request_number == 1
 
 
@@ -149,6 +152,7 @@ def test_a_later_contradicted_replaces_a_done():
     item = build_checklist("pricing", 1, [make_requirement()], [contradicted, done]).items[0]
 
     assert item.status == "CONTRADICTED"
+    assert item.source is not None
     assert item.source.pull_request_number == 2
 
 
@@ -213,6 +217,7 @@ def test_a_long_quote_and_long_evidence_are_cut_with_an_ellipsis():
 
     assert len(item.quote) == MAX_QUOTE_CHARACTERS
     assert item.quote.endswith(ELLIPSIS)
+    assert item.evidence is not None
     assert len(item.evidence) == MAX_QUOTE_CHARACTERS
     assert item.evidence.endswith(ELLIPSIS)
 

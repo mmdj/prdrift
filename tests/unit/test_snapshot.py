@@ -11,21 +11,21 @@ def make_snapshot() -> Snapshot:
         source_hash="not-used-here",
         content_hash=compute_sha256(MARKDOWN.encode("utf-8")),
         markdown=MARKDOWN,
-        anchors=[
+        anchors=(
             Anchor(
                 anchor_id="p-0000",
                 paragraph_index=0,
-                heading_path=["Requirements"],
+                heading_path=("Requirements",),
                 snapshot_line=1,
             ),
             Anchor(
                 anchor_id="p-0001",
                 paragraph_index=1,
-                heading_path=["Requirements"],
+                heading_path=("Requirements",),
                 snapshot_line=3,
             ),
-        ],
-        comments=[],
+        ),
+        comments=(),
     )
 
 

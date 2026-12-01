@@ -1,5 +1,8 @@
 """Fixtures shared by all tests."""
 
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 
 from prdrift import config
@@ -9,7 +12,7 @@ from prdrift.entrypoints.api.dependencies import get_settings
 
 
 @pytest.fixture(autouse=True)
-def keep_generated_data_out_of_the_repo(tmp_path, monkeypatch):
+def keep_generated_data_out_of_the_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Point the data folder into tmp_path (autouse: no test can forget).
 
     A fake LLM call written into the real data/ledger.jsonl would spoil the cost baseline unseen.
@@ -19,7 +22,7 @@ def keep_generated_data_out_of_the_repo(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def hide_the_developers_provider_settings(monkeypatch):
+def hide_the_developers_provider_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove every LLM provider key and use the keyless default provider (autouse).
 
     Without this a test passes or fails depending on the machine and on --env-file: the owner's
@@ -34,7 +37,7 @@ def hide_the_developers_provider_settings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def hide_the_developers_jira_login(monkeypatch):
+def hide_the_developers_jira_login(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove the PRDRIFT_JIRA_* settings (autouse): no test may reach the real Jira.
 
     With "uv run --env-file .env" they hold the owner's real login. A test of Jira sets fake
@@ -45,7 +48,7 @@ def hide_the_developers_jira_login(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def use_file_storage(monkeypatch):
+def use_file_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the file storage, whatever .env says (autouse).
 
     With PRDRIFT_STORAGE=postgres in .env, every CLI and API test would reach the developer's
@@ -56,7 +59,7 @@ def use_file_storage(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def reset_api_dependencies():
+def reset_api_dependencies() -> Iterator[None]:
     """Give every test fresh API settings and no dependency overrides (autouse: none can leak).
 
     get_settings() keeps its first result (lru_cache). Without the reset, a test would get the

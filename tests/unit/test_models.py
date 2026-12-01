@@ -37,13 +37,18 @@ def test_wrong_id_is_rejected():
 def test_wrong_category_is_rejected():
     with pytest.raises(ValidationError):
         Requirement(
-            req_id="REQ-003", text="x", quote="x", quote_key=QUOTE_KEY, category="performance"
+            req_id="REQ-003",
+            text="x",
+            quote="x",
+            quote_key=QUOTE_KEY,
+            category="performance",  # type: ignore[arg-type]  # the wrong value is the test
         )
 
 
 def test_requirement_without_a_quote_key_is_rejected():
     with pytest.raises(ValidationError):
-        Requirement(req_id="REQ-004", text="x", quote="x", category="limit")
+        # The missing argument is the test.
+        Requirement(req_id="REQ-004", text="x", quote="x", category="limit")  # type: ignore[call-arg]
 
 
 def test_quote_key_that_is_not_a_sha256_hex_is_rejected():

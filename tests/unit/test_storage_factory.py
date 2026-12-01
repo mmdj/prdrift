@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy import Engine
 from sqlalchemy.pool import NullPool
 
 from prdrift import config
@@ -39,6 +40,7 @@ def test_postgres_gives_the_postgres_store_without_connecting(tmp_path, monkeypa
     store = make_snapshot_store("postgres", tmp_path)
 
     assert isinstance(store, PostgresSnapshotStore)
+    assert isinstance(store.bind, Engine)
     assert store.bind.url.port == 1
 
 
@@ -75,7 +77,9 @@ def test_postgres_stores_share_one_engine(tmp_path, monkeypatch):
     assert isinstance(check_cache, PostgresCheckCache)
     assert isinstance(delivery_log, PostgresDeliveryLog)
     assert ledger.bind is check_cache.bind is delivery_log.bind
-    assert ledger.bind is make_snapshot_store("postgres", tmp_path).bind
+    snapshot_store = make_snapshot_store("postgres", tmp_path)
+    assert isinstance(snapshot_store, PostgresSnapshotStore)
+    assert ledger.bind is snapshot_store.bind
 
 
 def test_postgres_ledger_without_a_database_url_fails_before_any_work(tmp_path, monkeypatch):
@@ -93,7 +97,9 @@ def test_postgres_lock_gets_an_engine_without_a_pool(tmp_path, monkeypatch):
     # A pool shared with the stores would run out of connections while runs hold their locks.
     assert isinstance(pull_request_lock, PostgresPullRequestLock)
     assert isinstance(pull_request_lock.engine.pool, NullPool)
-    assert pull_request_lock.engine is not make_check_cache("postgres", tmp_path).bind
+    check_cache = make_check_cache("postgres", tmp_path)
+    assert isinstance(check_cache, PostgresCheckCache)
+    assert pull_request_lock.engine is not check_cache.bind
 
 
 def test_files_gives_the_in_process_lock():

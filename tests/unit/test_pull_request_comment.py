@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from prdrift.domain.models import (
@@ -26,7 +28,12 @@ HEAD_SHA = "abcdef1234567890abcdef1234567890abcdef12"
 
 def make_status(reason: str = "Matches the rule.", **fields) -> RequirementStatus:
     """Return one requirement status as the gate passes it on."""
-    values = {"req_id": "REQ-001", "status": "DONE", "reason": reason, "diff_quote": None}
+    values: dict[str, Any] = {
+        "req_id": "REQ-001",
+        "status": "DONE",
+        "reason": reason,
+        "diff_quote": None,
+    }
     values.update(fields)
     return RequirementStatus(**values)
 
@@ -324,7 +331,7 @@ def render_checks(document_checks, decision_message=None) -> str:
 
 
 def make_review(**fields) -> RequirementReview:
-    values = {"accepted": [], "new": []}
+    values: dict[str, Any] = {"accepted": [], "new": []}
     values.update(fields)
     return RequirementReview(**values)
 

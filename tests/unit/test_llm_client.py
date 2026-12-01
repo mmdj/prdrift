@@ -30,7 +30,8 @@ def test_adapter_that_names_the_port_but_skips_the_method_cannot_be_created():
         model = "broken-model"
 
     with pytest.raises(TypeError, match="ask_for_json"):
-        BrokenClient()
+        # mypy finds the missing method too; the test checks the same error at run time.
+        BrokenClient()  # type: ignore[abstract]
 
 
 @pytest.mark.parametrize(

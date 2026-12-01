@@ -566,7 +566,8 @@ uv run ruff format --check .
 uv run mypy
 ```
 
-`uv run mypy` checks the type hints in `src/`: strictly in `domain/` and `application/`, with the
-default checks plus "every function is typed" in `adapters/` and `entrypoints/` (settings in
-`pyproject.toml`). CI runs pytest and the two ruff checks plus the PRD sync check on every push
-to `main` and every pull request, with no live LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+`uv run mypy` checks the type hints in `src/` and `tests/`: strictly in `domain/` and
+`application/`, with the default checks plus "every function is typed" in `adapters/` and
+`entrypoints/`, and with the default checks in `tests/`, where every fake names the port it stands
+in for (settings in `pyproject.toml`). CI runs the two ruff checks, mypy, pytest and the PRD sync
+check on every push to `main` and every pull request, with no live LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).

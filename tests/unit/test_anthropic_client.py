@@ -1,7 +1,14 @@
 import anthropic
 import httpx2
 import pytest
-from anthropic.types import Message, RefusalStopDetails, TextBlock, ThinkingBlock, Usage
+from anthropic.types import (
+    Message,
+    RefusalStopDetails,
+    StopReason,
+    TextBlock,
+    ThinkingBlock,
+    Usage,
+)
 
 from prdrift.adapters.llm.anthropic_client import (
     SDK_MAX_RETRIES,
@@ -23,7 +30,9 @@ def make_client() -> AnthropicClient:
     return AnthropicClient("claude-opus-5-5", api_key="test-key")
 
 
-def use_fake_create(monkeypatch, client, stop_reason: str, text: str, stop_details=None) -> dict:
+def use_fake_create(
+    monkeypatch, client, stop_reason: StopReason, text: str, stop_details=None
+) -> dict:
     """Replace the SDK call with one that answers locally; return the dict that gets the request."""
     sent_request: dict = {}
 
@@ -96,6 +105,7 @@ def test_cut_answer_raises_and_keeps_the_answer(monkeypatch, stop_reason):
 
     with pytest.raises(LLMResponseError, match="cut off") as error_info:
         client.ask_for_json("prompt", SCHEMA)
+    assert error_info.value.answer is not None
     assert error_info.value.answer.output_tokens == 80
 
 
@@ -138,8 +148,10 @@ def test_refusal_without_category_has_no_category_text(monkeypatch):
 def test_client_gets_the_timeout_and_one_retry():
     client = AnthropicClient("claude-opus-5-5", api_key="test-key", timeout_seconds=7)
 
-    assert client.sdk_client.timeout.read == 7
-    assert client.sdk_client.timeout.connect == 7
+    timeout = client.sdk_client.timeout
+    assert isinstance(timeout, httpx2.Timeout)
+    assert timeout.read == 7
+    assert timeout.connect == 7
     assert client.sdk_client.max_retries == SDK_MAX_RETRIES == 1
 
 

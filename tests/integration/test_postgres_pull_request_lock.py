@@ -20,7 +20,7 @@ from prdrift.adapters.storage.pull_request_locks import (
     make_advisory_lock_id,
 )
 from prdrift.application.pull_request_lock import PullRequestLockKey
-from tests.integration.conftest import CONNECT_TIMEOUT_SECONDS, TEST_DATABASE_URL
+from tests.integration.conftest import CONNECT_TIMEOUT_SECONDS
 from tests.unit.test_process_pull_request_event import (
     FULL_ANSWER,
     SlowFakeLLMClient,
@@ -40,7 +40,7 @@ def engine(migrated_database: Engine) -> Iterator[Engine]:
     """Return an engine of its own, so the pool holds only this test's connections."""
     # migrated_database only proves that the test database is there and empty.
     engine = create_engine(
-        TEST_DATABASE_URL, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+        migrated_database.url, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
     )
     yield engine
     engine.dispose()
@@ -127,13 +127,13 @@ def test_the_lock_is_released_when_the_run_raises(engine):
 def test_a_wait_over_the_limit_fails_and_leaves_no_limit_on_the_connection(migrated_database):
     # One pooled connection for the waiting side, so the next query reuses the very same one.
     waiting_engine = create_engine(
-        TEST_DATABASE_URL,
+        migrated_database.url,
         connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
         pool_size=1,
         max_overflow=0,
     )
     holding_engine = create_engine(
-        TEST_DATABASE_URL, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+        migrated_database.url, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
     )
     is_block_run = False
     try:
@@ -206,7 +206,7 @@ def test_another_database_error_during_the_wait_is_not_called_a_busy_lock(engine
     # statement_timeout cancels the wait before the lock's own limit: a database error that is
     # not "lock timeout" must reach the caller as it is, not as TimeoutError.
     canceling_engine = create_engine(
-        TEST_DATABASE_URL,
+        engine.url,
         connect_args={
             "connect_timeout": CONNECT_TIMEOUT_SECONDS,
             "options": "-c statement_timeout=200",

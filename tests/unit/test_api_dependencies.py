@@ -1,3 +1,5 @@
+import functools
+
 from prdrift import config
 from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.entrypoints.api.dependencies import (
@@ -50,7 +52,7 @@ def test_with_a_jira_login_the_task_reader_uses_it(monkeypatch):
 
     read_tracker_task = get_tracker_task_reader()
 
-    assert read_tracker_task is not None
+    assert isinstance(read_tracker_task, functools.partial)
     # A functools.partial: the settings are bound, the key comes with each call.
     [jira_settings] = read_tracker_task.args
     assert jira_settings.base_url == "https://example.atlassian.net"

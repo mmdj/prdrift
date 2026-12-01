@@ -303,6 +303,7 @@ def add_decision(session: Session, **changes: object) -> None:
     """Insert one decision on a new document and set, then send it to the database."""
     set_id = add_requirement_set(session)
     set_row = session.get(RequirementSetRow, set_id)
+    assert set_row is not None
     decision_fields = {
         "source_document_id": set_row.source_document_id,
         "requirement_set_id": set_id,

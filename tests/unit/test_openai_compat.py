@@ -1,3 +1,5 @@
+from typing import Literal
+
 import httpx2
 import pytest
 from openai import (
@@ -15,11 +17,15 @@ from prdrift.adapters.llm.openai_compat import (
     MAX_ANSWER_TOKENS,
     SDK_MAX_RETRIES,
     OpenAICompatibleClient,
+    SchemaMode,
     can_use_strict_mode,
     make_schema_name,
 )
 from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
 from prdrift.domain.models import ExtractionResult
+
+# The values the SDK's Choice accepts; the SDK gives them no name of its own.
+FinishReason = Literal["stop", "length", "tool_calls", "content_filter", "function_call"]
 
 STRICT_READY_SCHEMA = {
     "title": "Answer",
@@ -30,13 +36,13 @@ STRICT_READY_SCHEMA = {
 }
 
 
-def make_client(schema_mode: str = "json_schema") -> OpenAICompatibleClient:
+def make_client(schema_mode: SchemaMode = "json_schema") -> OpenAICompatibleClient:
     return OpenAICompatibleClient(
         "ollama-openai", "gemma4:cloud", "http://localhost:11434/v1", "ollama", schema_mode
     )
 
 
-def use_fake_create(monkeypatch, client, finish_reason: str, content: str) -> dict:
+def use_fake_create(monkeypatch, client, finish_reason: FinishReason, content: str) -> dict:
     """Replace the SDK call with one that answers locally; return the dict that gets the request."""
     sent_request: dict = {}
 
@@ -108,6 +114,7 @@ def test_cut_off_answer_raises(monkeypatch):
     with pytest.raises(LLMResponseError, match="cut off") as error_info:
         client.ask_for_json("prompt", STRICT_READY_SCHEMA)
     # The cut answer travels with the error, so the ledger keeps its paid tokens.
+    assert error_info.value.answer is not None
     assert error_info.value.answer.output_tokens == 40
 
 
@@ -163,9 +170,11 @@ def test_client_gets_the_timeout_and_one_retry():
         "groq", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1", "key", timeout_seconds=7
     )
 
-    assert client.sdk_client.timeout.read == 7
+    timeout = client.sdk_client.timeout
+    assert isinstance(timeout, httpx2.Timeout)
+    assert timeout.read == 7
     # The connect limit is never longer than the whole limit.
-    assert client.sdk_client.timeout.connect == 7
+    assert timeout.connect == 7
     assert client.sdk_client.max_retries == SDK_MAX_RETRIES == 1
 
 

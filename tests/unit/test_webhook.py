@@ -10,7 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
+from prdrift.adapters.storage.delivery_status import FinishedDeliveryStatus
+from prdrift.adapters.storage.factory import DeliveryLog
 from prdrift.application.ingest_webhook import verify_github_signature
+from prdrift.application.run_history import PullRequestMerge, RunRecord
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.task_documents import TrackerTask
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
@@ -26,7 +29,7 @@ from prdrift.entrypoints.api.dependencies import (
     get_tracker_task_reader,
     get_webhook_storage,
 )
-from tests.fakes import FakeGitHubClient, FakeLLMClient
+from tests.fakes import FakeGitHubClient, FakeLLMClient, UnusedRunHistory
 
 WEBHOOK_URL = "/v1/webhooks/github"
 TEST_SECRET = "test-webhook-secret"
@@ -51,7 +54,7 @@ def use_settings(secret, token=TEST_TOKEN):
 
 
 @pytest.fixture
-def github_client():
+def github_client() -> FakeGitHubClient:
     # The route's background task reaches this fake instead of GitHub.
     fake_client = FakeGitHubClient(
         code_change=CodeChange(
@@ -72,14 +75,14 @@ def github_client():
 
 
 @pytest.fixture
-def llm_client():
+def llm_client() -> FakeLLMClient:
     fake_client = FakeLLMClient(CHECK_ANSWER)
     app.dependency_overrides[get_llm_client_factory] = lambda: lambda provider, model: fake_client
     return fake_client
 
 
 @pytest.fixture
-def client(github_client, llm_client):
+def client(github_client: FakeGitHubClient, llm_client: FakeLLMClient) -> TestClient:
     use_settings(TEST_SECRET)
     return TestClient(app)
 
@@ -487,26 +490,30 @@ def test_verify_github_signature_accepts_the_right_header():
     assert verify_github_signature(TEST_SECRET, b"{}", sign(b"{}")) is True
 
 
-class RecordingDeliveryLog:
+class RecordingDeliveryLog(DeliveryLog):
     """Stands in for the delivery log: keeps every call, says every delivery is new."""
 
-    def __init__(self):
-        self.calls = []
-        self.finished = []
-        self.refreshed = []
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, str | None]] = []
+        self.finished: list[tuple[str, str, FinishedDeliveryStatus]] = []
+        self.refreshed: list[tuple[str, str]] = []
         self.clean_up_count = 0
 
-    def remember_delivery(self, tenant_id, *, delivery_id, event, action):
+    def remember_delivery(
+        self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
+    ) -> bool:
         self.calls.append((tenant_id, delivery_id, event, action))
         return True
 
-    def finish_delivery(self, tenant_id, *, delivery_id, status):
+    def finish_delivery(
+        self, tenant_id: str, *, delivery_id: str, status: FinishedDeliveryStatus
+    ) -> None:
         self.finished.append((tenant_id, delivery_id, status))
 
-    def refresh_delivery(self, tenant_id, *, delivery_id):
+    def refresh_delivery(self, tenant_id: str, *, delivery_id: str) -> None:
         self.refreshed.append((tenant_id, delivery_id))
 
-    def delete_old_deliveries(self):
+    def delete_old_deliveries(self) -> int:
         self.clean_up_count += 1
         return 0
 
@@ -561,7 +568,9 @@ def test_client_that_cannot_be_built_marks_the_delivery_failed(client):
 class UnwritableDeliveryLog(RecordingDeliveryLog):
     """A delivery log that claims, but cannot mark the end of a run."""
 
-    def finish_delivery(self, tenant_id, *, delivery_id, status):
+    def finish_delivery(
+        self, tenant_id: str, *, delivery_id: str, status: FinishedDeliveryStatus
+    ) -> None:
         raise StorageWriteError("cannot mark the delivery")
 
 
@@ -580,7 +589,9 @@ def test_delivery_that_cannot_be_marked_is_logged_and_the_run_is_kept(
 class UnreachableDeliveryLog(RecordingDeliveryLog):
     """A delivery log whose database is down."""
 
-    def remember_delivery(self, tenant_id, *, delivery_id, event, action):
+    def remember_delivery(
+        self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
+    ) -> bool:
         raise OperationalError(
             "INSERT INTO webhook_deliveries", {}, Exception("connection refused")
         )
@@ -600,7 +611,9 @@ def test_database_that_is_down_gives_503_and_starts_no_check(client, github_clie
 class UnwritableDeliveryFile(RecordingDeliveryLog):
     """A file delivery log whose file cannot be written (a full disk, a file held on Windows)."""
 
-    def remember_delivery(self, tenant_id, *, delivery_id, event, action):
+    def remember_delivery(
+        self, tenant_id: str, *, delivery_id: str, event: str, action: str | None
+    ) -> bool:
         raise StorageWriteError(f"cannot claim the delivery {delivery_id}")
 
 
@@ -653,7 +666,7 @@ def test_the_background_run_refreshes_its_delivery_while_it_works(client, monkey
 class UnrefreshableDeliveryLog(RecordingDeliveryLog):
     """A delivery log that cannot refresh a delivery."""
 
-    def refresh_delivery(self, tenant_id, *, delivery_id):
+    def refresh_delivery(self, tenant_id: str, *, delivery_id: str) -> None:
         raise StorageWriteError("cannot refresh the delivery")
 
 
@@ -693,17 +706,17 @@ def make_closed_payload(is_merged=True):
     return payload
 
 
-class RecordingMergeHistory:
+class RecordingMergeHistory(UnusedRunHistory):
     """Keeps the merges it is given; a PR's second merge answers False, as the table does."""
 
-    def __init__(self, error=None):
-        self.merges = []
+    def __init__(self, error: Exception | None = None) -> None:
+        self.merges: list[tuple[str, PullRequestMerge]] = []
         self.error = error
 
-    def save_run(self, tenant_id, run):
+    def save_run(self, tenant_id: str, run: RunRecord) -> None:
         raise AssertionError("a closed delivery must start no check")
 
-    def save_merge(self, tenant_id, merge):
+    def save_merge(self, tenant_id: str, merge: PullRequestMerge) -> bool:
         if self.error is not None:
             raise self.error
         is_new = all(

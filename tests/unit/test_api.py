@@ -36,7 +36,7 @@ CHECK_ANSWER = json.dumps(
 
 
 @pytest.fixture
-def client():
+def client() -> TestClient:
     return TestClient(app)
 
 

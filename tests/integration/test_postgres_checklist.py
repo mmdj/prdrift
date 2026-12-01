@@ -33,6 +33,7 @@ from prdrift.domain.models import (
     RequirementDecision,
     RequirementStatus,
     Snapshot,
+    Status,
 )
 from prdrift.domain.snapshot import compute_sha256
 from tests.fakes import make_requirement
@@ -85,7 +86,7 @@ def save_check(
     run_history: PostgresRunHistory,
     set_id: int,
     pull_request_number: int,
-    statuses: dict[str, str],
+    statuses: dict[str, Status],
     finished_at: datetime,
     run_id: str | None = None,
     outcome: RunOutcome = "published",

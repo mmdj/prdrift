@@ -18,6 +18,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from prdrift import config
 from prdrift.adapters.storage.postgres import Base, find_constraint_name
+from tests.fakes import FakeDriverError
 
 ALEMBIC_DIR = Path(__file__).parents[2] / "alembic"
 # Postgres cuts longer names silently, so two long names could become one.
@@ -89,7 +90,7 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
 
 def read_index_statements(sql: str) -> dict[str, str]:
     """Map each index to its CREATE INDEX statement with single spaces; dropped ones are gone."""
-    indexes = {}
+    indexes: dict[str, str] = {}
     for match in INDEX_CHANGE_PATTERN.finditer(sql):
         created_name, dropped_name = match.groups()
         if dropped_name:
@@ -213,21 +214,6 @@ def test_downgrade_drops_every_table_children_first(monkeypatch):
         if position[table.name] > position[key.referred_table.name]
     ]
     assert parents_dropped_first == []
-
-
-class FakeDiagnostic:
-    """psycopg's error details: only the field find_constraint_name() reads."""
-
-    def __init__(self, constraint_name: object) -> None:
-        self.constraint_name = constraint_name
-
-
-class FakeDriverError(Exception):
-    """A driver error as psycopg raises it, with the details in .diag."""
-
-    def __init__(self, constraint_name: object) -> None:
-        super().__init__("refused")
-        self.diag = FakeDiagnostic(constraint_name)
 
 
 @pytest.mark.parametrize(

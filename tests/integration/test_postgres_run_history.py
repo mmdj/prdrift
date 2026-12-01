@@ -10,9 +10,10 @@ import logging
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from prdrift.adapters.storage.postgres import PostgresSnapshotStore
 from prdrift.adapters.storage.postgres_records import (
@@ -22,9 +23,10 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresRunHistory,
 )
 from prdrift.application.accounting import LOCAL_TENANT_ID
+from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
 from prdrift.domain.models import CheckResult, RequirementStatus
-from tests.fakes import FakeLLMClient
+from tests.fakes import FakeGitHubClient, FakeLLMClient
 from tests.unit.test_process_pull_request_event import (
     DIFF,
     EXTRACTION_ANSWER,
@@ -92,7 +94,9 @@ def read_statuses(connection, run_id):
 
 
 @pytest.fixture
-def approved_storage(connection, tmp_path):
+def approved_storage(
+    connection: Connection, tmp_path: Path
+) -> tuple[FakeGitHubClient, WebhookStorage, str]:
     """Return the storage and the id of a run that checked the PR after the PM approved it."""
     github = make_github()
     storage = make_postgres_storage(connection, tmp_path)

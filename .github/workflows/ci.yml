@@ -1,5 +1,5 @@
-# Lint, format, tests and the docs sync check on every push to main and every pull request
-# (PRD NFR-12 from M2, ARCHITECTURE §9). No live LLM calls: tests use fakes.
+# Lint, format, type check, tests and the docs sync check on every push to main and every pull
+# request (PRD NFR-12 from M2, ARCHITECTURE §9). No live LLM calls: tests use fakes.
 name: CI
 
 on:
@@ -64,6 +64,11 @@ jobs:
 
       - name: Check formatting
         run: uv run ruff format --check .
+
+      # Before the tests: a type error fails the job in seconds, without waiting for the database.
+      # The paths and the strict modules come from [tool.mypy] in pyproject.toml.
+      - name: Type check
+        run: uv run mypy
 
       # REQUIRED=1: without the database the integration tests fail instead of being skipped, so
       # a green run always means they ran.

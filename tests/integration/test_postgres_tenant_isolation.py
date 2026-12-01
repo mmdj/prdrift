@@ -270,6 +270,7 @@ def test_the_same_document_in_both_tenants_gives_each_its_own_set_and_decisions(
     assert set_tenant == LOCAL_TENANT_ID
     review = store.load_document_review(LOCAL_TENANT_ID, DOCUMENT)
     # "other" accepted its requirement; "local" decided nothing yet.
+    assert review is not None
     assert review.decisions == []
     assert [requirement.req_id for requirement in review.newest.requirements] == ["REQ-001"]
 
@@ -322,6 +323,8 @@ def test_the_check_cache_hits_only_inside_the_tenant(connection, other_tenant_se
     cache.save_check_result(LOCAL_TENANT_ID, CACHE_KEY, make_check_result("checked for local"))
     local_result = cache.load_check_result(LOCAL_TENANT_ID, CACHE_KEY)
     other_result = cache.load_check_result(OTHER_TENANT_ID, CACHE_KEY)
+    assert local_result is not None
+    assert other_result is not None
     assert local_result.statuses[0].reason == "checked for local"
     assert other_result.statuses[0].reason == "checked for other"
 
@@ -343,6 +346,7 @@ def test_a_pull_request_comment_of_another_tenant_is_not_found_or_overwritten(
         )
 
     stored = comment_store.load_comment(OTHER_TENANT_ID, OTHER_REPOSITORY, PULL_REQUEST_NUMBER)
+    assert stored is not None
     assert stored.node_id == "node-other"
 
 

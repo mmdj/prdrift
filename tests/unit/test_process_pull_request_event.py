@@ -4,7 +4,10 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,19 +38,30 @@ from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
 )
+from prdrift.application.llm_client import LLMAnswer
+from prdrift.application.publisher import PullRequestComment, PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLockKey
+from prdrift.application.run_history import PullRequestMerge, RunRecord
 from prdrift.application.snapshot_store import (
+    DecisionSource,
     DocumentKey,
     DocumentReviewState,
     RepositoryKey,
+    RequirementSet,
     StoredRequirementSet,
 )
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.domain.cost import compute_cost_usd
-from prdrift.domain.models import CodeChange, RequirementDecision
+from prdrift.domain.models import (
+    CodeChange,
+    Decision,
+    Requirement,
+    RequirementDecision,
+    Snapshot,
+)
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
-from tests.fakes import FakeGitHubClient, FakeLLMClient, make_requirement
+from tests.fakes import FakeGitHubClient, FakeLLMClient, UnusedRunHistory, make_requirement
 
 REPOSITORY = "octo-org/shop"
 REPOSITORY_ID = 1296269
@@ -183,7 +197,7 @@ def run_event(github, llm_client, data_dir, event=None, run_id=RUN_ID, storage=N
 
 
 @pytest.fixture
-def llm_client():
+def llm_client() -> FakeLLMClient:
     return FakeLLMClient(FULL_ANSWER)
 
 
@@ -305,8 +319,15 @@ def make_paid_client(input_tokens: int | None = 1000, output_tokens: int | None 
     )
 
 
+def compute_one_paid_call_cost() -> float:
+    """Return the price of one call with 1000 input and 100 output tokens of claude-opus-5-5."""
+    cost_usd = compute_cost_usd("anthropic", "claude-opus-5-5", 1000, 100)
+    assert cost_usd is not None, "the price table has no claude-opus-5-5"
+    return cost_usd
+
+
 # One extraction and one check, each with 1000 input and 100 output tokens.
-PAID_RUN_COST = 2 * compute_cost_usd("anthropic", "claude-opus-5-5", 1000, 100)
+PAID_RUN_COST = 2 * compute_one_paid_call_cost()
 
 
 def test_a_paid_run_with_lost_ledger_lines_still_shows_its_full_cost(tmp_path, monkeypatch):
@@ -341,7 +362,9 @@ def test_a_paid_run_shows_the_same_cost_as_its_ledger_lines(tmp_path):
 
     run_event(github, make_paid_client(), tmp_path)
 
-    ledger_cost = sum(entry.cost_usd for entry in read_ledger(tmp_path / "ledger.jsonl"))
+    ledger_entries = read_ledger(tmp_path / "ledger.jsonl")
+    assert all(entry.cost_usd is not None for entry in ledger_entries)
+    ledger_cost = sum(entry.cost_usd or 0.0 for entry in ledger_entries)
     assert f"cost ${ledger_cost:.4f}" in github.published[0][2].splitlines()[-1]
 
 
@@ -392,7 +415,7 @@ def test_new_diff_is_a_cache_miss(tmp_path, llm_client):
     ],
 )
 def test_every_part_of_the_cache_key_changes_the_key(changed_part):
-    parts = {
+    parts: dict[str, Any] = {
         "tenant_id": "local",
         "content_hash": "c" * 64,
         "requirements": [make_requirement("REQ-001", quote="a")],
@@ -663,13 +686,17 @@ def test_a_new_head_stores_the_new_comment(tmp_path, llm_client):
     assert second_comment.comment_id != first_comment.comment_id
 
 
-class BrokenCommentStore:
+class BrokenCommentStore(PullRequestCommentStore):
     """A comment store whose writes fail, like a database that went away after the check."""
 
-    def load_comment(self, tenant_id, repository, number):
+    def load_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int
+    ) -> PullRequestComment | None:
         return None
 
-    def save_comment(self, tenant_id, repository, number, comment):
+    def save_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int, comment: PullRequestComment
+    ) -> None:
         raise StorageWriteError("database is gone")
 
 
@@ -938,17 +965,29 @@ class DecisionStore(LocalFileStore):
 
     keeps_approvals = True
 
-    def __init__(self, data_dir, review_states=None):
+    def __init__(
+        self,
+        data_dir: Path,
+        review_states: Mapping[DocumentKey, DocumentReviewState] | None = None,
+    ) -> None:
         super().__init__(data_dir)
         self.review_states = dict(review_states or {})
-        self.saved_documents = []
-        self.saved_decisions = []
+        self.saved_documents: list[DocumentKey] = []
+        self.saved_decisions: list[tuple[DocumentKey, str, Decision, str, DecisionSource]] = []
 
-    def load_document_review(self, tenant_id, document):
+    def load_document_review(
+        self, tenant_id: str, document: DocumentKey
+    ) -> DocumentReviewState | None:
         self.refuse_other_tenant(tenant_id)
         return self.review_states.get(document)
 
-    def save_ingest_result(self, tenant_id, document, snapshot, requirement_set):
+    def save_ingest_result(
+        self,
+        tenant_id: str,
+        document: DocumentKey,
+        snapshot: Snapshot,
+        requirement_set: RequirementSet,
+    ) -> list[Requirement]:
         self.saved_documents.append(document)
         requirements = super().save_ingest_result(tenant_id, document, snapshot, requirement_set)
         if document not in self.review_states:
@@ -958,7 +997,14 @@ class DecisionStore(LocalFileStore):
             self.review_states[document] = DocumentReviewState(newest=newest, decisions=[])
         return requirements
 
-    def save_requirement_decisions(self, tenant_id, set_id, decisions, decided_by, source):
+    def save_requirement_decisions(
+        self,
+        tenant_id: str,
+        set_id: int,
+        decisions: list[RequirementDecision],
+        decided_by: str,
+        source: DecisionSource,
+    ) -> None:
         self.refuse_other_tenant(tenant_id)
         for document, review_state in self.review_states.items():
             if review_state.newest.set_id == set_id:
@@ -1429,12 +1475,12 @@ def test_accepting_a_lost_requirement_says_it_is_accepted_already(tmp_path, llm_
 class SlowFakeLLMClient(FakeLLMClient):
     """A FakeLLMClient that takes a while to answer, so two parallel runs overlap in the call."""
 
-    def __init__(self, answer_text, delay_seconds):
+    def __init__(self, answer_text: str, delay_seconds: float) -> None:
         super().__init__(answer_text)
         self.delay_seconds = delay_seconds
         self.count_guard = threading.Lock()
 
-    def ask_for_json(self, prompt, json_schema):
+    def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         with self.count_guard:
             answer = super().ask_for_json(prompt, json_schema)
         time.sleep(self.delay_seconds)
@@ -1543,19 +1589,19 @@ def test_a_decision_answer_without_a_check_is_published_after_a_push(tmp_path, l
     assert llm_client.call_count == 0
 
 
-class RecordingRunHistory:
+class RecordingRunHistory(UnusedRunHistory):
     """Keeps the run records it is given; fails every write when is_broken is set."""
 
-    def __init__(self, is_broken=False):
-        self.runs = []
+    def __init__(self, is_broken: bool = False) -> None:
+        self.runs: list[tuple[str, RunRecord]] = []
         self.is_broken = is_broken
 
-    def save_run(self, tenant_id, run):
+    def save_run(self, tenant_id: str, run: RunRecord) -> None:
         if self.is_broken:
             raise StorageWriteError("database is down")
         self.runs.append((tenant_id, run))
 
-    def save_merge(self, tenant_id, merge):
+    def save_merge(self, tenant_id: str, merge: PullRequestMerge) -> bool:
         raise AssertionError("a check run must not record a merge")
 
 
