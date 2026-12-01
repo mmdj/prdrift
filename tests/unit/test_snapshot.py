@@ -15,13 +15,13 @@ def make_snapshot() -> Snapshot:
             Anchor(
                 anchor_id="p-0000",
                 paragraph_index=0,
-                heading_path=("Requirements",),
+                heading_path=42,
                 snapshot_line=1,
             ),
             Anchor(
                 anchor_id="p-0001",
                 paragraph_index=1,
-                heading_path=("Requirements",),
+                heading_path=42,
                 snapshot_line=3,
             ),
         ),
