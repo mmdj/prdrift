@@ -1286,3 +1286,20 @@ def test_checklist_with_hebrew_on_a_windows_console_does_not_crash(monkeypatch):
 
     console.flush()
     assert HEBREW_TEXT in console_bytes.getvalue().decode("utf-8")
+
+
+def test_main_works_when_the_output_streams_are_not_real_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An IDE, a test runner or a parent program may replace sys.stdout with an object that has
+    # no reconfigure(); main() must still run instead of failing with AttributeError.
+    output = io.StringIO()
+    errors = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(sys, "stderr", errors)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--help"])
+
+    assert exit_info.value.code == 0
+    assert "usage:" in output.getvalue()

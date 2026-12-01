@@ -563,7 +563,10 @@ version, about $0.024 on Opus 5.5.
 uv run pytest
 uv run ruff check .
 uv run ruff format --check .
+uv run mypy
 ```
 
-CI runs the same three checks plus the PRD sync check on every push to `main` and every pull
-request, with no live LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+`uv run mypy` checks the type hints in `src/`: strictly in `domain/` and `application/`, with the
+default checks plus "every function is typed" in `adapters/` and `entrypoints/` (settings in
+`pyproject.toml`). CI runs pytest and the two ruff checks plus the PRD sync check on every push
+to `main` and every pull request, with no live LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).

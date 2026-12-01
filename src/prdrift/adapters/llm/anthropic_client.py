@@ -1,7 +1,7 @@
 """Anthropic adapter: the LLMClient port on the official anthropic SDK (Claude models)."""
 
 import time
-from typing import Any
+from typing import Any, Final
 
 import anthropic
 
@@ -22,7 +22,7 @@ MAX_ANSWER_TOKENS = 16_000
 # How hard Claude thinks before it answers. Claude Opus 5.5 always thinks; "medium" is its default,
 # pinned here so a new default from Anthropic cannot silently change cost and quality between two
 # baseline runs. Thinking tokens are paid as output and count against MAX_ANSWER_TOKENS.
-EFFORT = "medium"
+EFFORT: Final = "medium"
 
 # Retries the SDK makes after a failed request; see the comment in AnthropicClient.__init__.
 SDK_MAX_RETRIES = 1
@@ -72,7 +72,10 @@ class AnthropicClient(LLMClient):
 
     def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         """Send the prompt as one user message; return the answer text with tokens and time."""
-        output_format = {"type": "json_schema", "schema": make_anthropic_schema(json_schema)}
+        output_format: anthropic.types.JSONOutputFormatParam = {
+            "type": "json_schema",
+            "schema": make_anthropic_schema(json_schema),
+        }
         start_time = time.perf_counter()
         # No temperature, unlike the other adapters: Claude Opus 5.5 always thinks before it
         # answers and rejects sampling settings with HTTP 400.

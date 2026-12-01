@@ -29,6 +29,7 @@ from typing import Any, ClassVar, get_args
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    ColumnElement,
     Connection,
     DateTime,
     Engine,
@@ -409,8 +410,9 @@ class RequirementDecisionRow(Base):
     # for queries by hand. The code computes it again from the stored requirement on every load,
     # like quote_key, so a later change of the hash rule needs no migration of this column.
     content_hash: Mapped[str]
-    # "accepted" or "not_a_requirement".
-    decision: Mapped[str]
+    # "accepted" or "not_a_requirement" (the decision_known check). Text is named on purpose: a
+    # Literal type alone would make SQLAlchemy create a database enum instead of a text column.
+    decision: Mapped[Decision] = mapped_column(Text)
     # The requirement exactly as the person saw it, so the audit can show what was decided.
     # none_as_null: Python None becomes SQL NULL, which NOT NULL refuses; without it None would be
     # stored as the JSON value null, and a decision without content would pass.
@@ -813,13 +815,13 @@ def find_constraint_name(error: IntegrityError) -> str:
     # psycopg puts the server's error details on the original exception; another driver may not.
     diagnostic = getattr(error.orig, "diag", None)
     constraint_name = getattr(diagnostic, "constraint_name", None)
-    if constraint_name is None:
+    if not isinstance(constraint_name, str):
         return "unknown constraint"
     else:
         return constraint_name
 
 
-def make_document_id_query(tenant_id: str, document: DocumentKey) -> Select[tuple[int]]:
+def make_document_id_query(tenant_id: str, document: DocumentKey) -> Select[int]:
     """Return the query of the id of the document's row; the run history uses it as a subquery."""
     query = select(SourceDocumentRow.id).where(
         SourceDocumentRow.tenant_id == tenant_id, SourceDocumentRow.name == document.name
@@ -1150,6 +1152,8 @@ class PostgresSnapshotStore:
         """Return the row of the document, created if new, locked until the transaction ends."""
         # Two kinds of documents, each with its own partial unique index (draft section 2.3): a
         # registered name outside any repository, and a prd: path inside one repository.
+        # Typed here: "IS NULL" and "=" build different SQLAlchemy expression classes.
+        same_repository: ColumnElement[bool]
         if document.repository is None:
             repository_id = None
             same_repository = SourceDocumentRow.repository_id.is_(None)

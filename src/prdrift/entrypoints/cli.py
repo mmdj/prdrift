@@ -22,6 +22,7 @@ Exit codes: 0 success, 1 an error while working (git, the model's answer, bad in
 
 import argparse
 import getpass
+import io
 import logging
 import sys
 from pathlib import Path
@@ -491,7 +492,7 @@ def ask_decisions(review: RequirementReview) -> list[RequirementDecision]:
             decisions.append(RequirementDecision(requirement=requirement, decision="accepted"))
         elif answer == "r":
             # Optional: the person who asks later sees why it is not a requirement.
-            reason = ask_answer("  why (optional, Enter to skip): ")
+            reason: str | None = ask_answer("  why (optional, Enter to skip): ")
             if reason in ("", "q"):
                 reason = None
             decisions.append(
@@ -605,7 +606,8 @@ def read_diff(arguments: argparse.Namespace) -> str:
     if arguments.diff is not None:
         # Same rule as local_git.py: a file in another encoding (e.g. cp1251) must not stop the
         # check; undecodable bytes become the replacement character.
-        return arguments.diff.read_text(encoding="utf-8", errors="replace")
+        diff_path: Path = arguments.diff
+        return diff_path.read_text(encoding="utf-8", errors="replace")
     return get_code_change(arguments.repo, arguments.base, arguments.head).diff
 
 
@@ -794,9 +796,11 @@ def main(argv: list[str] | None = None) -> int:
     """
     config.configure_logging()
     # Requirements and diffs may contain Cyrillic or Hebrew; the Windows console code page has
-    # neither.
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    # neither. A stream replaced by an IDE or a test may have no reconfigure(); it stays as it is.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if isinstance(sys.stderr, io.TextIOWrapper):
+        sys.stderr.reconfigure(encoding="utf-8")
 
     parser = build_parser()
     # Exits with code 2 on a wrong command line, before any work.

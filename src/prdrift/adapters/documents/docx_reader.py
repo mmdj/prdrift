@@ -92,7 +92,8 @@ def is_list_item(paragraph: Paragraph) -> bool:
     paragraph_properties = paragraph._p.pPr
     if paragraph_properties is None or paragraph_properties.numPr is None:
         return False
-    list_id = paragraph_properties.numPr.numId
+    # type: ignore: python-docx types the child elements of <w:pPr> as untyped descriptors.
+    list_id = paragraph_properties.numPr.numId  # type: ignore[attr-defined]
     # numId 0 is Word's way to switch numbering off for this paragraph.
     return list_id is not None and list_id.val != 0
 
@@ -103,7 +104,7 @@ def get_list_level(paragraph: Paragraph) -> int:
     if paragraph_properties is None or paragraph_properties.numPr is None:
         return 0
     # <w:ilvl w:val="1"/> next to the list id; Word leaves it out for the top level.
-    level = paragraph_properties.numPr.ilvl
+    level = paragraph_properties.numPr.ilvl  # type: ignore[attr-defined]  # untyped, as above
     return level.val if level is not None else 0
 
 
@@ -225,7 +226,9 @@ def main() -> None:
 
     # Windows writes redirected output (> file.md) in the ANSI code page, which has no Cyrillic or
     # Hebrew letters; UTF-8 works for every language.
-    sys.stdout.reconfigure(encoding="utf-8")
+    # A stream replaced by an IDE or a test may have no reconfigure(); it stays as it is.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
     snapshot = read_docx_snapshot(path)
     print(snapshot.markdown)
     print("Anchors:")

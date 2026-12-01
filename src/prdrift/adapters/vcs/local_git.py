@@ -5,6 +5,7 @@ Debug (prints the raw diff):
     uv run python -m prdrift.adapters.vcs.local_git ../drift-sandbox main case4-wrong-rate
 """
 
+import io
 import logging
 import os
 import subprocess
@@ -124,7 +125,9 @@ def main() -> None:
 
     # The diff may contain any language; the Windows console code page cannot print all of them.
     # newline="\n": otherwise Windows writes "\r\n", and a diff saved with "> file" differs from git's.
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    # A stream replaced by an IDE or a test may have no reconfigure(); it stays as it is.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     try:
         code_change = get_code_change(repo_path, sys.argv[2], sys.argv[3])
     except (GitCommandError, InvalidRefError) as error:

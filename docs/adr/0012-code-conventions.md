@@ -31,6 +31,7 @@ behaviour. Readers are international teams, so English must stay plain.
    argument prints usage to stderr and exits with code 2.
 7. **Entry points are `main()` functions** called under `if __name__ == "__main__":`.
 8. **Tooling:** `ruff check` and `ruff format` clean on the whole repository before every commit.
+   Type hints are checked by mypy (`uv run mypy`), strict in `domain/` and `application/`.
 
 ## Consequences
 

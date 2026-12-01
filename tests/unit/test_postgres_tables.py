@@ -13,10 +13,11 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import ForeignKeyConstraint, PrimaryKeyConstraint, UniqueConstraint
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from prdrift import config
-from prdrift.adapters.storage.postgres import Base
+from prdrift.adapters.storage.postgres import Base, find_constraint_name
 
 ALEMBIC_DIR = Path(__file__).parents[2] / "alembic"
 # Postgres cuts longer names silently, so two long names could become one.
@@ -212,3 +213,35 @@ def test_downgrade_drops_every_table_children_first(monkeypatch):
         if position[table.name] > position[key.referred_table.name]
     ]
     assert parents_dropped_first == []
+
+
+class FakeDiagnostic:
+    """psycopg's error details: only the field find_constraint_name() reads."""
+
+    def __init__(self, constraint_name: object) -> None:
+        self.constraint_name = constraint_name
+
+
+class FakeDriverError(Exception):
+    """A driver error as psycopg raises it, with the details in .diag."""
+
+    def __init__(self, constraint_name: object) -> None:
+        super().__init__("refused")
+        self.diag = FakeDiagnostic(constraint_name)
+
+
+@pytest.mark.parametrize(
+    ("constraint_name", "expected_name"),
+    [
+        ("uq_source_documents_name", "uq_source_documents_name"),
+        (None, "unknown constraint"),
+        # Another driver may put bytes or a number there; the error text needs a str.
+        (b"uq_source_documents_name", "unknown constraint"),
+    ],
+)
+def test_constraint_name_is_read_only_when_it_is_text(
+    constraint_name: object, expected_name: str
+) -> None:
+    error = IntegrityError("INSERT ...", {}, FakeDriverError(constraint_name))
+
+    assert find_constraint_name(error) == expected_name

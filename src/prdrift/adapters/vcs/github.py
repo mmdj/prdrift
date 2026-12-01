@@ -91,8 +91,10 @@ def read_github_message(response: httpx.Response) -> str:
     except ValueError:
         # A proxy or a GitHub outage page can answer with HTML instead of JSON.
         return response.reason_phrase
-    if isinstance(body, dict) and isinstance(body.get("message"), str):
-        return body["message"]
+    if isinstance(body, dict):
+        message = body.get("message")
+        if isinstance(message, str):
+            return message
     return response.reason_phrase
 
 
@@ -347,10 +349,13 @@ class GitHubClient(DiffSource, Publisher):
         check_repository(repository)
         check_pull_request_number(number)
         # Only the PR JSON: no diff and no file list, so the check before publishing stays cheap.
-        pull_request = self.read_json(
-            f"/repos/{repository}/pulls/{number}", f"{repository}#{number}"
-        )
-        return pull_request["head"]["sha"]
+        what = f"{repository}#{number}"
+        pull_request = self.read_json(f"/repos/{repository}/pulls/{number}", what)
+        head_sha = pull_request["head"]["sha"]
+        # The caller compares it with the SHA of the checked commit, so it must be text.
+        if not isinstance(head_sha, str):
+            raise CodeHostError(f"GitHub sent no head commit for {what}")
+        return head_sha
 
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
         """Return the text of a file at a commit or branch, or None if GitHub answers 404.

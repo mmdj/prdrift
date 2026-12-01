@@ -217,7 +217,7 @@ def render_requirement_text(requirement: Requirement) -> str:
 
 def describe_flags(requirement: Requirement) -> str:
     """Return "functional, critical, ambiguous: why" for one requirement."""
-    flags = [requirement.category]
+    flags: list[str] = [requirement.category]
     if requirement.critical:
         flags.append("critical")
     if requirement.ambiguous:

@@ -1,3 +1,4 @@
+import io
 import shutil
 import subprocess
 from pathlib import Path
@@ -178,3 +179,16 @@ def test_main_prints_one_line_for_a_ref_like_an_option(repo, monkeypatch):
         local_git.main()
 
     assert "must not start with '-'" in str(exit_info.value.code)
+
+
+def test_main_works_when_stdout_is_not_a_real_file(
+    repo: SampleRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An IDE or a parent program may give a plain StringIO, which has no reconfigure().
+    output = io.StringIO()
+    monkeypatch.setattr("sys.stdout", output)
+    monkeypatch.setattr("sys.argv", ["local_git", str(repo.path), "main", "feature"])
+
+    local_git.main()
+
+    assert "pricing.py" in output.getvalue()

@@ -7,6 +7,7 @@ import pytest
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from prdrift.adapters.documents import docx_reader
 from prdrift.adapters.documents.docx_reader import read_docx_snapshot
 
 
@@ -290,3 +291,18 @@ def test_broken_file_gives_one_clear_error(tmp_path, file_bytes):
 
     with pytest.raises(ValueError, match="broken.docx is not a valid .docx file"):
         read_docx_snapshot(path)
+
+
+def test_main_works_when_stdout_is_not_a_real_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "prd.docx"
+    write_test_docx(path)
+    # A plain StringIO has no reconfigure(), unlike the console.
+    output = io.StringIO()
+    monkeypatch.setattr("sys.stdout", output)
+    monkeypatch.setattr("sys.argv", ["docx_reader", str(path)])
+
+    docx_reader.main()
+
+    assert "Anchors:" in output.getvalue()

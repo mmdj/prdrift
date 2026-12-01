@@ -21,10 +21,23 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import batched
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
-from sqlalchemy import Connection, Engine, Select, and_, delete, func, or_, select, update
+from sqlalchemy import (
+    Connection,
+    CursorResult,
+    Delete,
+    Engine,
+    Select,
+    Update,
+    and_,
+    delete,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -71,6 +84,14 @@ def open_session(bind: Engine | Connection) -> Session:
     # The same rule as PostgresSnapshotStore.open_session(): a failed write rolls back only its own
     # SAVEPOINT, so a test's outer transaction stays usable.
     return Session(bind, join_transaction_mode="create_savepoint")
+
+
+def count_changed_rows(session: Session, statement: Update | Delete) -> int:
+    """Run an UPDATE or DELETE and return how many rows it changed."""
+    # Session.execute() is typed to return a plain Result, but for UPDATE and DELETE SQLAlchemy
+    # returns a CursorResult, the class that has rowcount.
+    result = cast(CursorResult[Any], session.execute(statement))
+    return result.rowcount
 
 
 def make_llm_call_values(entry: LedgerEntry) -> dict[str, Any]:
@@ -366,7 +387,7 @@ class PostgresDeliveryLog:
         )
         try:
             with open_session(self.bind) as session, session.begin():
-                updated_count = session.execute(statement).rowcount
+                updated_count = count_changed_rows(session, statement)
         except SQLAlchemyError as error:
             raise StorageWriteError(f"cannot mark the delivery {delivery_id} {status}") from error
         if updated_count == 0:
@@ -397,7 +418,7 @@ class PostgresDeliveryLog:
         oldest_kept = datetime.now(UTC) - DELIVERY_RETENTION
         statement = delete(WebhookDeliveryRow).where(WebhookDeliveryRow.received_at < oldest_kept)
         with open_session(self.bind) as session, session.begin():
-            deleted_count = session.execute(statement).rowcount
+            deleted_count = count_changed_rows(session, statement)
         logger.info(
             "deleted %d webhook deliveries older than %s", deleted_count, DELIVERY_RETENTION
         )

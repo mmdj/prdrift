@@ -627,8 +627,7 @@ def build_checks_comment(
                 registered_documents[document.document],
                 keeps_approvals=storage.snapshot_store.keeps_approvals,
             )
-        else:
-            # DocumentMapping guarantees that prd is set when document is not.
+        elif document.prd is not None:
             document_requirements = ingest_repository_document(
                 repository_path=document.prd,
                 source_path=stored_paths[document.prd],
@@ -639,6 +638,9 @@ def build_checks_comment(
                 run_id=run_id,
                 progress=progress,
             )
+        else:
+            # Unreachable: DocumentMapping refuses a mapping without document and prd.
+            raise ValueError(f"mapping for {document.paths} names no PRD")
         documents_to_check.append(document_requirements)
     document_checks = [
         check_document(

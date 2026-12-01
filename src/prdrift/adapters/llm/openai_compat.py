@@ -7,9 +7,10 @@ the model name change.
 import json
 import re
 import time
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, Timeout
+from openai.types.chat.completion_create_params import ResponseFormat
 
 from prdrift.adapters.llm.call_log import log_llm_call
 from prdrift.adapters.llm.json_text import strip_code_fence
@@ -36,6 +37,14 @@ MAX_ANSWER_TOKENS = 16_000
 # The request field that carries the limit. Groq and OpenAI use "max_completion_tokens" ("max_tokens"
 # is deprecated there); Ollama's OpenAI endpoint accepts only "max_tokens".
 AnswerLimitField = Literal["max_completion_tokens", "max_tokens"]
+
+
+class AnswerLimit(TypedDict, total=False):
+    """The answer limit as keyword arguments of the SDK call: exactly one of the two keys."""
+
+    max_completion_tokens: int
+    max_tokens: int
+
 
 # Retries the SDK makes after a failed request; see the comment in OpenAICompatibleClient.__init__.
 SDK_MAX_RETRIES = 1
@@ -132,14 +141,14 @@ class OpenAICompatibleClient(LLMClient):
             max_retries=SDK_MAX_RETRIES,
         )
 
-    def build_request(self, prompt: str, json_schema: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    def build_request(self, prompt: str, json_schema: dict[str, Any]) -> tuple[str, ResponseFormat]:
         """Return the message text and the response_format for the chosen schema mode."""
         if self.schema_mode == "json_object":
             schema_text = json.dumps(json_schema, indent=2)
             instruction = "Answer with one JSON object that matches this JSON schema:"
             message_text = f"{prompt}\n\n{instruction}\n{schema_text}"
             return message_text, {"type": "json_object"}
-        response_format = {
+        response_format: ResponseFormat = {
             "type": "json_schema",
             "json_schema": {
                 # Pydantic puts the model name into "title"; "or" also covers an empty title.
@@ -150,11 +159,18 @@ class OpenAICompatibleClient(LLMClient):
         }
         return prompt, response_format
 
+    def make_answer_limit(self) -> AnswerLimit:
+        """Return the answer limit under the field name this server accepts."""
+        if self.answer_limit_field == "max_tokens":
+            return {"max_tokens": self.max_answer_tokens}
+        else:
+            return {"max_completion_tokens": self.max_answer_tokens}
+
     def ask_for_json(self, prompt: str, json_schema: dict[str, Any]) -> LLMAnswer:
         """Send the prompt as one user message; return the answer text with tokens and time."""
         message_text, response_format = self.build_request(prompt, json_schema)
         # Passed by its name for this server: ** turns the dict into one keyword argument.
-        answer_limit = {self.answer_limit_field: self.max_answer_tokens}
+        answer_limit = self.make_answer_limit()
         start_time = time.perf_counter()
         try:
             response = self.sdk_client.chat.completions.create(

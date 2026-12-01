@@ -794,3 +794,15 @@ def test_head_sha_is_read_from_the_pull_request_json_only():
     # One cheap request before publishing: no diff and no file list.
     assert len(handler.requests) == 1
     assert handler.requests[0].headers["accept"] == github.JSON_MEDIA_TYPE
+
+
+def test_head_sha_that_is_not_text_is_a_clear_error() -> None:
+    # A proxy or a changed API could send null; the caller compares the SHA as text.
+    pull_request = read_fixture_json("pull_request.json")
+    pull_request["head"]["sha"] = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=pull_request)
+
+    with make_client(handler) as client, pytest.raises(CodeHostError, match="no head commit"):
+        client.get_pull_request_head_sha(REPOSITORY, 1)

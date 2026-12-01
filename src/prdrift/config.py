@@ -4,8 +4,9 @@ and the per-repository settings file `.prdrift.yml` (PRD F-13).
 
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path, PureWindowsPath
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Protocol, Self
 
 import yaml
 from pydantic import (
@@ -154,32 +155,39 @@ class JiraSettings(BaseModel):
     api_token: SecretStr
 
 
+def require_settings(feature: str, named_settings: Sequence[tuple[str, str | None]]) -> list[str]:
+    """Return the values of settings that must all be set; ValueError names every missing one.
+
+    The values come back in the given order and typed as str, so the caller needs no None check
+    of its own: the one list of names here is the only place that decides what is missing.
+    """
+    missing_names = [name for name, value in named_settings if value is None]
+    if missing_names:
+        raise ValueError(
+            f"{feature} is not set up: {', '.join(missing_names)} missing; put them in .env "
+            "(see .env.example) and run with 'uv run --env-file .env ...'"
+        )
+    return [value for name, value in named_settings if value is not None]
+
+
 def read_jira_settings() -> JiraSettings:
     """Return the three PRDRIFT_JIRA_* settings; fail fast when one is missing or unsafe."""
-    missing_names = [
-        name
-        for name, value in (
+    base_url, email, api_token = require_settings(
+        "Jira",
+        [
             ("PRDRIFT_JIRA_BASE_URL", JIRA_BASE_URL),
             ("PRDRIFT_JIRA_EMAIL", JIRA_EMAIL),
             ("PRDRIFT_JIRA_API_TOKEN", JIRA_API_TOKEN),
-        )
-        if value is None
-    ]
-    if missing_names:
-        raise ValueError(
-            f"Jira is not set up: {', '.join(missing_names)} missing; put them in .env "
-            "(see .env.example) and run with 'uv run --env-file .env ...'"
-        )
+        ],
+    )
     # Only https: the token is sent with every request. A login inside the address
     # (https://user:token@...) is refused, because the address is shown in error messages.
-    if not JIRA_BASE_URL.startswith("https://") or "@" in JIRA_BASE_URL:
+    if not base_url.startswith("https://") or "@" in base_url:
         raise ValueError(
             "PRDRIFT_JIRA_BASE_URL must look like https://{site}.atlassian.net, "
             "without a login in it"
         )
-    return JiraSettings(
-        base_url=JIRA_BASE_URL.rstrip("/"), email=JIRA_EMAIL, api_token=SecretStr(JIRA_API_TOKEN)
-    )
+    return JiraSettings(base_url=base_url.rstrip("/"), email=email, api_token=SecretStr(api_token))
 
 
 def read_optional_jira_settings() -> JiraSettings | None:
@@ -402,6 +410,20 @@ def describe_validation_error(error: ValidationError, file_name: str) -> str:
     return "\n".join([f"{file_name} is not a valid PRDrift config:", *problem_lines])
 
 
+class YamlMark(Protocol):
+    """A position in a YAML text; PyYAML has a Python and a C class of it with the same fields."""
+
+    line: int
+
+
+def describe_position(file_name: str, mark: YamlMark | None) -> str:
+    """Return ".prdrift.yml: line 3" for an error message, or only the file name without a mark."""
+    if mark is None:
+        return file_name
+    # PyYAML counts lines from 0, editors from 1.
+    return f"{file_name}: line {mark.line + 1}"
+
+
 def refuse_aliases_and_deep_nesting(text: str, file_name: str) -> None:
     """Raise RepositoryConfigError on an alias (*name) or on lists and mappings nested too deep.
 
@@ -411,17 +433,16 @@ def refuse_aliases_and_deep_nesting(text: str, file_name: str) -> None:
     """
     nesting = 0
     for event in yaml.parse(text, Loader=yaml.SafeLoader):
-        # PyYAML counts lines from 0, editors from 1.
-        line_number = event.start_mark.line + 1
         if isinstance(event, yaml.AliasEvent):
             raise RepositoryConfigError(
-                f"{file_name}: line {line_number}: aliases (*name) are not allowed"
+                f"{describe_position(file_name, event.start_mark)}: aliases (*name) are not allowed"
             )
         if isinstance(event, yaml.CollectionStartEvent):
             nesting += 1
             if nesting > MAX_YAML_NESTING:
+                position = describe_position(file_name, event.start_mark)
                 raise RepositoryConfigError(
-                    f"{file_name}: line {line_number}: nested deeper than {MAX_YAML_NESTING} levels"
+                    f"{position}: nested deeper than {MAX_YAML_NESTING} levels"
                 )
         elif isinstance(event, yaml.CollectionEndEvent):
             nesting -= 1
@@ -440,10 +461,8 @@ def refuse_duplicate_keys(node: yaml.Node, file_name: str) -> None:
             if isinstance(key_node, yaml.ScalarNode):
                 key = (key_node.tag, key_node.value)
                 if key in seen_keys:
-                    line_number = key_node.start_mark.line + 1
-                    raise RepositoryConfigError(
-                        f"{file_name}: line {line_number}: duplicate key {key_node.value!r}"
-                    )
+                    position = describe_position(file_name, key_node.start_mark)
+                    raise RepositoryConfigError(f"{position}: duplicate key {key_node.value!r}")
                 seen_keys.add(key)
             refuse_duplicate_keys(value_node, file_name)
     elif isinstance(node, yaml.SequenceNode):
@@ -477,21 +496,19 @@ def parse_repository_config(text: str, file_name: str) -> RepositoryConfig:
         # safe_load builds only plain values: dict, list, str, int, float, bool, None.
         data = yaml.safe_load(text)
     except yaml.MarkedYAMLError as error:
-        line_number = error.problem_mark.line + 1
         raise RepositoryConfigError(
-            f"{file_name}: line {line_number}: YAML syntax error: {error.problem}"
+            f"{describe_position(file_name, error.problem_mark)}: YAML syntax error: {error.problem}"
         ) from None
     except yaml.YAMLError as error:
         raise RepositoryConfigError(f"{file_name}: YAML error: {error}") from None
 
-    if data is None:
-        # Empty, or only comments.
+    if data is None or root_node is None:
+        # Empty, or only comments (then compose() also gives no node).
         return RepositoryConfig()
     if not isinstance(data, dict):
-        line_number = root_node.start_mark.line + 1
         raise RepositoryConfigError(
-            f"{file_name}: line {line_number}: the top level must be settings in 'key: value' "
-            f"form, got {type(data).__name__}"
+            f"{describe_position(file_name, root_node.start_mark)}: the top level must be "
+            f"settings in 'key: value' form, got {type(data).__name__}"
         )
     try:
         return RepositoryConfig.model_validate(data)

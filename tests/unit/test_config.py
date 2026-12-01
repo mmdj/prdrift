@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from prdrift import config
 
@@ -308,6 +309,21 @@ def test_yaml_syntax_error_names_the_file_and_the_line(tmp_path):
     assert message.startswith(".prdrift.yml: line 3: YAML syntax error: ")
 
 
+def test_yaml_error_without_a_position_is_still_a_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # PyYAML's MarkedYAMLError may come without problem_mark; the message then has no line.
+    def fail_without_position(text: str) -> None:
+        raise yaml.MarkedYAMLError(problem="cannot read this value")
+
+    monkeypatch.setattr(config.yaml, "safe_load", fail_without_position)
+
+    with pytest.raises(config.RepositoryConfigError) as error_info:
+        config.parse_repository_config("version: 1\n", ".prdrift.yml")
+
+    assert str(error_info.value) == ".prdrift.yml: YAML syntax error: cannot read this value"
+
+
 def test_top_level_list_fails_with_the_line(tmp_path):
     message = load_error_message(tmp_path, "# settings\n- version: 1\n")
 
@@ -603,6 +619,26 @@ def test_missing_jira_settings_are_named(monkeypatch):
     assert str(error_info.value).startswith(
         "Jira is not set up: PRDRIFT_JIRA_EMAIL, PRDRIFT_JIRA_API_TOKEN missing"
     )
+
+
+@pytest.mark.parametrize(
+    ("missing_setting", "missing_name"),
+    [
+        ("base_url", "PRDRIFT_JIRA_BASE_URL"),
+        ("email", "PRDRIFT_JIRA_EMAIL"),
+        ("api_token", "PRDRIFT_JIRA_API_TOKEN"),
+    ],
+)
+def test_each_missing_jira_setting_alone_is_named(
+    monkeypatch: pytest.MonkeyPatch, missing_setting: str, missing_name: str
+) -> None:
+    # One unset value must stop the run with its name, not fail later on a None.
+    set_jira_settings(monkeypatch, **{missing_setting: None})
+
+    with pytest.raises(ValueError) as error_info:
+        config.read_jira_settings()
+
+    assert str(error_info.value).startswith(f"Jira is not set up: {missing_name} missing;")
 
 
 def test_empty_jira_token_counts_as_not_set(monkeypatch):
