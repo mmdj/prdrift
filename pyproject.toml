@@ -84,10 +84,18 @@ no_implicit_reexport = true
 strict_equality = true
 extra_checks = true
 
-# The optional "embeddings" group is not installed in CI, so mypy finds no sentence_transformers
-# there; the adapter imports it only inside a function and casts the model to its own Protocol.
+# The optional "embeddings" group (sentence-transformers, PyTorch, huggingface_hub) is not installed
+# in CI, so mypy finds none of them there; the adapter and experiments/embedding_models.py import
+# them only inside functions, and the adapter casts the model to its own Protocol.
 [[tool.mypy.overrides]]
-module = ["sentence_transformers", "sentence_transformers.*"]
+module = [
+    "sentence_transformers",
+    "sentence_transformers.*",
+    "huggingface_hub",
+    "huggingface_hub.*",
+    "torch",
+    "torch.*",
+]
 ignore_missing_imports = true
 
 # Tests get the default checks: a test function or helper needs no type hints, only fakes and

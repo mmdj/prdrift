@@ -1,0 +1,325 @@
+{
+  "description": "Requirement lines whose meaning comes from cases/criteria.md and docs/PRD.md, written first in Hebrew (Hebrew terms, not English loanwords) and translated into English and Russian. Each line has a near-miss distractor in all three languages: mostly the same words, a different meaning. Used by experiments/embedding_models.py.",
+  "pairs": [
+    {
+      "id": "R01",
+      "source": "cases/criteria.md #1",
+      "he": "הזמנה של 100 שקלים ומעלה מקבלת הנחה של עשרה אחוזים.",
+      "en": "An order of 100 shekels or more gets a ten percent discount.",
+      "ru": "Заказ от 100 шекелей получает скидку десять процентов.",
+      "distractor_he": "הזמנה של 100 שקלים ומעלה משלמת תוספת של עשרה אחוזים.",
+      "distractor_en": "An order of 100 shekels or more pays a ten percent surcharge.",
+      "distractor_ru": "Заказ от 100 шекелей оплачивает надбавку десять процентов."
+    },
+    {
+      "id": "R02",
+      "source": "cases/criteria.md #2",
+      "he": "ההנחה לא תעלה על 50 שקלים.",
+      "en": "The discount will not exceed 50 shekels.",
+      "ru": "Скидка не превысит 50 шекелей.",
+      "distractor_he": "אין תקרה להנחה.",
+      "distractor_en": "The discount has no cap.",
+      "distractor_ru": "У скидки нет потолка."
+    },
+    {
+      "id": "R03",
+      "source": "cases/criteria.md #3",
+      "he": "הזמנה מתחת ל-100 שקלים לא מקבלת הנחה.",
+      "en": "An order under 100 shekels gets no discount.",
+      "ru": "Заказ меньше 100 шекелей не получает скидку.",
+      "distractor_he": "הזמנה מתחת ל-100 שקלים מקבלת הנחה של חמישה אחוזים.",
+      "distractor_en": "An order under 100 shekels gets a five percent discount.",
+      "distractor_ru": "Заказ меньше 100 шекелей получает скидку пять процентов."
+    },
+    {
+      "id": "R04",
+      "source": "PRD F-01",
+      "he": "מסמך Word מומר אוטומטית לקובץ Markdown.",
+      "en": "A Word document is converted to a Markdown file automatically.",
+      "ru": "Документ Word автоматически преобразуется в файл Markdown.",
+      "distractor_he": "קובץ Markdown מומר בחזרה למסמך Word.",
+      "distractor_en": "A Markdown file is converted back into a Word document.",
+      "distractor_ru": "Файл Markdown преобразуется обратно в документ Word."
+    },
+    {
+      "id": "R05",
+      "source": "PRD F-02",
+      "he": "הדרישות מחולצות מחדש רק כשמסמך המקור משתנה.",
+      "en": "Requirements are extracted again only when the source document changes.",
+      "ru": "Требования извлекаются заново, только когда меняется исходный документ.",
+      "distractor_he": "הדרישות מחולצות מחדש בכל בדיקה, גם כשמסמך המקור לא השתנה.",
+      "distractor_en": "Requirements are extracted again on every check, even when the source document has not changed.",
+      "distractor_ru": "Требования извлекаются заново при каждой проверке, даже если исходный документ не изменился."
+    },
+    {
+      "id": "R06",
+      "source": "PRD F-03",
+      "he": "המערכת נותנת לכל דרישה מספר, ומספר לא ניתן פעמיים.",
+      "en": "The system gives each requirement a number, and a number is never given twice.",
+      "ru": "Система присваивает каждому требованию номер, и один номер не выдаётся дважды.",
+      "distractor_he": "המודל בוחר את מספרי הדרישות, ומספר יכול לחזור על עצמו.",
+      "distractor_en": "The model chooses the requirement numbers, and a number may repeat.",
+      "distractor_ru": "Модель выбирает номера требований, и номер может повторяться."
+    },
+    {
+      "id": "R07",
+      "source": "PRD F-04",
+      "he": "אדם מאשר או דוחה כל דרישה שחולצה.",
+      "en": "A person approves or rejects every extracted requirement.",
+      "ru": "Человек одобряет или отклоняет каждое извлечённое требование.",
+      "distractor_he": "כל דרישה שחולצה מאושרת אוטומטית, בלי אדם.",
+      "distractor_en": "Every extracted requirement is approved automatically, without a person.",
+      "distractor_ru": "Каждое извлечённое требование одобряется автоматически, без человека."
+    },
+    {
+      "id": "R08",
+      "source": "PRD F-05",
+      "he": "דרישות שחולצו מתיאור המשימה מסומנות כתוצר של בינה מלאכותית.",
+      "en": "Requirements extracted from the task description are marked as produced by AI.",
+      "ru": "Требования, извлечённые из описания задачи, помечаются как созданные искусственным интеллектом.",
+      "distractor_he": "דרישות שחולצו מתיאור המשימה מוצגות כאילו אדם כתב אותן.",
+      "distractor_en": "Requirements extracted from the task description are shown as if a person wrote them.",
+      "distractor_ru": "Требования, извлечённые из описания задачи, показываются так, будто их написал человек."
+    },
+    {
+      "id": "R09",
+      "source": "PRD F-06",
+      "he": "בקשת מיזוג מקושרת למשימה לפי המפתח שמופיע בכותרת שלה.",
+      "en": "A pull request is linked to a task by the key in its title.",
+      "ru": "Пул-реквест связывается с задачей по ключу в его заголовке.",
+      "distractor_he": "בקשת מיזוג מקושרת למשימה לפי שם הכותב שלה.",
+      "distractor_en": "A pull request is linked to a task by the name of its author.",
+      "distractor_ru": "Пул-реквест связывается с задачей по имени его автора."
+    },
+    {
+      "id": "R10",
+      "source": "PRD F-07",
+      "he": "השינויים נבדקים מול ענף היעד של בקשת המיזוג.",
+      "en": "The changes are compared with the target branch of the pull request.",
+      "ru": "Изменения сравниваются с целевой веткой пул-реквеста.",
+      "distractor_he": "השינויים נבדקים תמיד מול הענף הראשי, בלי קשר לענף היעד.",
+      "distractor_en": "The changes are always compared with the main branch, whatever the target branch is.",
+      "distractor_ru": "Изменения всегда сравниваются с главной веткой, какой бы ни была целевая."
+    },
+    {
+      "id": "R11",
+      "source": "PRD F-07",
+      "he": "קבצים שנוצרו אוטומטית לא נכללים בבדיקה.",
+      "en": "Automatically generated files are left out of the check.",
+      "ru": "Автоматически созданные файлы не входят в проверку.",
+      "distractor_he": "קבצים שנוצרו אוטומטית נבדקים ראשונים.",
+      "distractor_en": "Automatically generated files are checked first.",
+      "distractor_ru": "Автоматически созданные файлы проверяются первыми."
+    },
+    {
+      "id": "R12",
+      "source": "PRD F-09",
+      "he": "כל ממצא מצטט את מסמך הדרישות ואת הקוד מילה במילה.",
+      "en": "Every finding quotes the requirements document and the code word for word.",
+      "ru": "Каждая находка дословно цитирует документ требований и код.",
+      "distractor_he": "כל ממצא מסכם את מסמך הדרישות ואת הקוד במילים שלו.",
+      "distractor_en": "Every finding summarises the requirements document and the code in its own words.",
+      "distractor_ru": "Каждая находка пересказывает документ требований и код своими словами."
+    },
+    {
+      "id": "R13",
+      "source": "PRD F-09",
+      "he": "כשאי אפשר לאמת ציטוט, התוצאה לא מתפרסמת.",
+      "en": "When a quote cannot be verified, the result is not published.",
+      "ru": "Если цитату нельзя проверить, результат не публикуется.",
+      "distractor_he": "גם כשאי אפשר לאמת ציטוט, התוצאה מתפרסמת.",
+      "distractor_en": "Even when a quote cannot be verified, the result is published.",
+      "distractor_ru": "Даже если цитату нельзя проверить, результат публикуется."
+    },
+    {
+      "id": "R14",
+      "source": "PRD F-10",
+      "he": "הקוד מחולק לקטעים לפי פונקציות ומחלקות.",
+      "en": "The code is split into chunks by functions and classes.",
+      "ru": "Код делится на фрагменты по функциям и классам.",
+      "distractor_he": "הקוד מחולק לקטעים של מספר שורות קבוע.",
+      "distractor_en": "The code is split into chunks of a fixed number of lines.",
+      "distractor_ru": "Код делится на фрагменты с постоянным числом строк."
+    },
+    {
+      "id": "R15",
+      "source": "PRD F-11",
+      "he": "דרישה שהקבצים שלה לא השתנו לא נבדקת בבקשת המיזוג הזאת.",
+      "en": "A requirement whose files have not changed is not checked in this pull request.",
+      "ru": "Требование, файлы которого не изменились, не проверяется в этом пул-реквесте.",
+      "distractor_he": "דרישה שהקבצים שלה השתנו לא נבדקת בבקשת המיזוג הזאת.",
+      "distractor_en": "A requirement whose files have changed is not checked in this pull request.",
+      "distractor_ru": "Требование, файлы которого изменились, не проверяется в этом пул-реквесте."
+    },
+    {
+      "id": "R16",
+      "source": "PRD F-12",
+      "he": "בקשת מיזוג במצב טיוטה לא נבדקת.",
+      "en": "A draft pull request is not checked.",
+      "ru": "Черновой пул-реквест не проверяется.",
+      "distractor_he": "בקשת מיזוג במצב טיוטה נבדקת ראשונה.",
+      "distractor_en": "A draft pull request is checked first.",
+      "distractor_ru": "Черновой пул-реквест проверяется первым."
+    },
+    {
+      "id": "R17",
+      "source": "PRD F-12",
+      "he": "פקודה בתגובה מפעילה בדיקה חדשה.",
+      "en": "A command in a comment starts a new check.",
+      "ru": "Команда в комментарии запускает новую проверку.",
+      "distractor_he": "פקודה בתגובה מבטלת את הבדיקה שרצה.",
+      "distractor_en": "A command in a comment cancels the running check.",
+      "distractor_ru": "Команда в комментарии отменяет идущую проверку."
+    },
+    {
+      "id": "R18",
+      "source": "PRD F-14",
+      "he": "לכל בקשת מיזוג יש תגובה גלויה אחת של המערכת.",
+      "en": "Each pull request has one visible comment from the system.",
+      "ru": "У каждого пул-реквеста один видимый комментарий системы.",
+      "distractor_he": "המערכת מוסיפה תגובה חדשה לבקשת המיזוג אחרי כל דחיפה.",
+      "distractor_en": "The system adds a new comment to the pull request after every push.",
+      "distractor_ru": "Система добавляет новый комментарий к пул-реквесту после каждого пуша."
+    },
+    {
+      "id": "R19",
+      "source": "PRD F-14",
+      "he": "כשהתוצאה לא השתנתה, התגובה מתעדכנת בלי לשלוח התראה.",
+      "en": "When the result has not changed, the comment is updated without sending a notification.",
+      "ru": "Если результат не изменился, комментарий обновляется без уведомления.",
+      "distractor_he": "כשהתוצאה לא השתנתה, נשלחת התראה לכל המשתתפים.",
+      "distractor_en": "When the result has not changed, a notification is sent to everyone taking part.",
+      "distractor_ru": "Если результат не изменился, всем участникам отправляется уведомление."
+    },
+    {
+      "id": "R20",
+      "source": "PRD F-15",
+      "he": "כל קריאה למודל נרשמת ביומן העלויות.",
+      "en": "Every call to the model is recorded in the cost log.",
+      "ru": "Каждый вызов модели записывается в журнал затрат.",
+      "distractor_he": "רק קריאות שנכשלו נרשמות ביומן העלויות.",
+      "distractor_en": "Only failed calls are recorded in the cost log.",
+      "distractor_ru": "Только неудачные вызовы записываются в журнал затрат."
+    },
+    {
+      "id": "R21",
+      "source": "PRD F-15",
+      "he": "תשובה זהה נלקחת מהמטמון ולא משולמת פעמיים.",
+      "en": "An identical answer is taken from the cache and not paid for twice.",
+      "ru": "Одинаковый ответ берётся из кеша и не оплачивается дважды.",
+      "distractor_he": "כל תשובה מחושבת מחדש ומשולמת מחדש, גם כשהיא זהה.",
+      "distractor_en": "Every answer is computed and paid for again, even when it is identical.",
+      "distractor_ru": "Каждый ответ считается и оплачивается заново, даже если он такой же."
+    },
+    {
+      "id": "R22",
+      "source": "PRD F-17",
+      "he": "טקסט בתוך בקשת המיזוג נחשב לנתונים ולא להוראות.",
+      "en": "Text inside the pull request is treated as data, not as instructions.",
+      "ru": "Текст внутри пул-реквеста считается данными, а не инструкциями.",
+      "distractor_he": "המערכת מבצעת הוראות שכתובות בתוך בקשת המיזוג.",
+      "distractor_en": "The system follows instructions written inside the pull request.",
+      "distractor_ru": "Система выполняет инструкции, написанные внутри пул-реквеста."
+    },
+    {
+      "id": "R23",
+      "source": "PRD F-21",
+      "he": "שאלת הבהרה למנהל המוצר כוללת את כל הציטוטים הסותרים.",
+      "en": "A clarification question to the product manager includes all the conflicting quotes.",
+      "ru": "Уточняющий вопрос продакт-менеджеру включает все противоречащие цитаты.",
+      "distractor_he": "שאלת הבהרה למנהל המוצר לא כוללת את הציטוטים הסותרים.",
+      "distractor_en": "A clarification question to the product manager leaves out the conflicting quotes.",
+      "distractor_ru": "Уточняющий вопрос продакт-менеджеру не включает противоречащие цитаты."
+    },
+    {
+      "id": "R24",
+      "source": "PRD F-22",
+      "he": "על החלטה של מנהל המוצר לא שואלים פעמיים.",
+      "en": "A decision of the product manager is never asked about twice.",
+      "ru": "О решении продакт-менеджера не спрашивают дважды.",
+      "distractor_he": "את מנהל המוצר שואלים את אותה שאלה בכל בדיקה.",
+      "distractor_en": "The product manager is asked the same question on every check.",
+      "distractor_ru": "Продакт-менеджеру задают один и тот же вопрос при каждой проверке."
+    },
+    {
+      "id": "R25",
+      "source": "PRD F-25",
+      "he": "אפשר לייצא מקרי בדיקה ידניים לקובץ CSV.",
+      "en": "Manual test cases can be exported to a CSV file.",
+      "ru": "Ручные тест-кейсы можно выгрузить в файл CSV.",
+      "distractor_he": "אפשר לייבא מקרי בדיקה ידניים מקובץ CSV.",
+      "distractor_en": "Manual test cases can be imported from a CSV file.",
+      "distractor_ru": "Ручные тест-кейсы можно загрузить из файла CSV."
+    },
+    {
+      "id": "R26",
+      "source": "PRD F-29",
+      "he": "שינויים במסמך Word מוצגים כהצעות במעקב שינויים.",
+      "en": "Changes to a Word document are shown as suggestions with tracked changes.",
+      "ru": "Изменения в документе Word показываются как предложения в режиме правок.",
+      "distractor_he": "שינויים במסמך Word נכתבים ישירות לטקסט, בלי מעקב שינויים.",
+      "distractor_en": "Changes to a Word document are written straight into the text, without tracked changes.",
+      "distractor_ru": "Изменения в документе Word вносятся прямо в текст, без режима правок."
+    },
+    {
+      "id": "R27",
+      "source": "PRD NFR-1",
+      "he": "המערכת מאשרת קבלה של כל אירוע תוך פחות משתי שניות.",
+      "en": "The system confirms receipt of every event in less than two seconds.",
+      "ru": "Система подтверждает получение каждого события меньше чем за две секунды.",
+      "distractor_he": "המערכת מאשרת קבלה של אירוע רק אחרי שהבדיקה מסתיימת.",
+      "distractor_en": "The system confirms receipt of an event only after the check finishes.",
+      "distractor_ru": "Система подтверждает получение события только после окончания проверки."
+    },
+    {
+      "id": "R28",
+      "source": "PRD NFR-3",
+      "he": "בדיקה של בקשת מיזוג עולה בדרך כלל פחות מחמישה סנט.",
+      "en": "A pull request check usually costs less than five cents.",
+      "ru": "Проверка пул-реквеста обычно стоит меньше пяти центов.",
+      "distractor_he": "בדיקה של בקשת מיזוג עולה בדרך כלל יותר מחמישה דולר.",
+      "distractor_en": "A pull request check usually costs more than five dollars.",
+      "distractor_ru": "Проверка пул-реквеста обычно стоит больше пяти долларов."
+    },
+    {
+      "id": "R29",
+      "source": "PRD NFR-5",
+      "he": "שום שינוי במסמך המקור לא נעשה בלי אישור של אדם.",
+      "en": "No change to the source document is made without a person's approval.",
+      "ru": "Ни одно изменение в исходном документе не вносится без одобрения человека.",
+      "distractor_he": "המערכת משנה את מסמך המקור בעצמה, בלי אישור של אדם.",
+      "distractor_en": "The system changes the source document by itself, without a person's approval.",
+      "distractor_ru": "Система меняет исходный документ сама, без одобрения человека."
+    },
+    {
+      "id": "R30",
+      "source": "PRD NFR-6",
+      "he": "אין לשמור סיסמאות ומפתחות במאגר הקוד.",
+      "en": "Passwords and keys must not be stored in the code repository.",
+      "ru": "Пароли и ключи нельзя хранить в репозитории кода.",
+      "distractor_he": "סיסמאות ומפתחות נשמרים במאגר הקוד.",
+      "distractor_en": "Passwords and keys are stored in the code repository.",
+      "distractor_ru": "Пароли и ключи хранятся в репозитории кода."
+    },
+    {
+      "id": "R31",
+      "source": "PRD NFR-8",
+      "he": "לקוח אחד לא יכול לראות את הנתונים של לקוח אחר.",
+      "en": "One customer cannot see the data of another customer.",
+      "ru": "Один клиент не может видеть данные другого клиента.",
+      "distractor_he": "כל הלקוחות רואים את אותם נתונים.",
+      "distractor_en": "All customers see the same data.",
+      "distractor_ru": "Все клиенты видят одни и те же данные."
+    },
+    {
+      "id": "R32",
+      "source": "PRD NFR-13",
+      "he": "התקציב למודלי שפה הוא עד 30 דולר בחודש.",
+      "en": "The budget for language models is up to 30 dollars a month.",
+      "ru": "Бюджет на языковые модели до 30 долларов в месяц.",
+      "distractor_he": "התקציב למודלי שפה הוא לפחות 30 דולר ביום.",
+      "distractor_en": "The budget for language models is at least 30 dollars a day.",
+      "distractor_ru": "Бюджет на языковые модели не меньше 30 долларов в день."
+    }
+  ]
+}
