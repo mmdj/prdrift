@@ -66,10 +66,13 @@ against 0.97 is not.
   `PRDRIFT_EMBEDDING_MODEL`, for a machine that cannot hold 2.3 GB for the model or needs the
   speed. It is fit only for short texts (requirements, short PRD paragraphs); code chunks longer
   than 128 tokens are cut.
-- **Vectors of two models are never compared.** Every stored vector keeps the name of its model
-  (the `Embedder` port has `model_name`), the pgvector column size follows the model (1024 for
-  bge-m3, 384 for MiniLM), and a model change means embedding the stored texts again. Comparing
-  vectors of different sizes raises `VectorSizeError`.
+- **Vectors of two models, or of two revisions of one model, are never compared.** Every stored
+  vector keeps the name of its model and its exact revision (the Hugging Face commit hash of the
+  loaded snapshot), because the same name can get new weights; the `Embedder` port has
+  `model_name` today and gains the revision with the vector tables. The pgvector column size
+  follows the model (1024 for bge-m3, 384 for MiniLM), and a new model or revision means
+  embedding the stored texts again. Comparing vectors of different sizes raises
+  `VectorSizeError`.
 - The models run locally on the CPU: no text leaves the machine for embeddings, and there is no
   per-call price.
 
