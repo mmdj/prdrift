@@ -1,0 +1,139 @@
+"""The embedder port: turns texts into vectors, and the pure functions that compare those vectors.
+
+An embedding is a list of numbers that stands for the meaning of a text: texts with a similar
+meaning get vectors that point in a similar direction, in any of the languages the model knows.
+Retrieval over code and PRD sections (PRD F-10) is built on this. Adapters in
+prdrift.adapters.retrieval implement Embedder; NumPy stays out of domain/, which keeps only rules.
+"""
+
+from abc import abstractmethod
+from collections.abc import Sequence
+from typing import Protocol
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+
+class EmbeddingsNotInstalledError(Exception):
+    """The optional "embeddings" dependency group (sentence-transformers, PyTorch) is not installed.
+
+    It is optional because it adds about 0.7 GB; the base install and CI do without it.
+    """
+
+
+class VectorSizeError(ValueError):
+    """Two vectors that should be compared have different sizes.
+
+    It happens when vectors from two different models are mixed: their sizes differ, and even when
+    they match, the numbers of two models mean different things and cannot be compared.
+    """
+
+
+class Embedder(Protocol):
+    """Any model that turns texts into vectors of one fixed size.
+
+    Adapters name this interface as their base class (class SentenceTransformersEmbedder(Embedder)),
+    as with LLMClient, so a type checker verifies the contract at the class.
+    """
+
+    # The model the vectors come from. Vectors of different models can never be compared, so it is
+    # stored next to every vector.
+    model_name: str
+
+    @property
+    @abstractmethod
+    def vector_size(self) -> int:
+        """Return how many numbers every vector of this model has."""
+        ...
+
+    @abstractmethod
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return one vector per text, in input order; each has length 1, or is all zeros.
+
+        A blank text gets a zero vector: it has no meaning, so it is similar to nothing.
+        """
+        ...
+
+
+def check_same_size(first_size: int, second_size: int) -> None:
+    """Raise VectorSizeError when two vector sizes differ."""
+    if first_size != second_size:
+        raise VectorSizeError(
+            f"cannot compare vectors of different sizes: {first_size} and {second_size}; "
+            "were they made by different embedding models?"
+        )
+
+
+def to_float_array(vectors: ArrayLike) -> NDArray[np.float64]:
+    """Return the input as a NumPy float array; rows of different sizes raise VectorSizeError.
+
+    Without the check NumPy fails on such rows with an unclear "inhomogeneous shape" error.
+    """
+    if isinstance(vectors, Sequence):
+        row_sizes = sorted({len(row) for row in vectors if isinstance(row, Sequence | np.ndarray)})
+        if len(row_sizes) > 1:
+            check_same_size(row_sizes[0], row_sizes[-1])
+    return np.asarray(vectors, dtype=np.float64)
+
+
+def scale_rows_to_unit_length(rows: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return the rows of a 2-D array scaled to length 1; zero rows stay zero."""
+    lengths = np.linalg.norm(rows, axis=1, keepdims=True)
+    # A zero vector has length 0, and 0 / 0 is NaN. Dividing by 1 leaves it zero instead, so its
+    # similarity to anything is 0.0.
+    lengths[lengths == 0] = 1.0
+    return rows / lengths
+
+
+def to_unit_vector(vector: ArrayLike) -> NDArray[np.float64]:
+    """Return one vector scaled to length 1; anything but a flat list of numbers is an error.
+
+    A list of vectors passed by mistake (all of embed()'s result instead of one item) must fail
+    loudly: silently taking its first row would give a plausible but wrong answer.
+    """
+    array = to_float_array(vector)
+    if array.ndim != 1:
+        raise ValueError(
+            f"expected one vector (a flat list of numbers), got an array of shape {array.shape}"
+        )
+    # Scaled as a table of one row, then flattened back into one vector.
+    return scale_rows_to_unit_length(array.reshape(1, -1)).reshape(-1)
+
+
+def to_unit_rows(vectors: ArrayLike) -> NDArray[np.float64]:
+    """Return a list of vectors as the rows of a 2-D array, each scaled to length 1.
+
+    After this step the cosine of two rows is their dot product, so it is computed once per
+    vector, not once per pair. An empty list gives an array with no rows.
+    """
+    array = to_float_array(vectors)
+    if array.size == 0:
+        return np.empty((0, 0), dtype=np.float64)
+    if array.ndim != 2:
+        raise ValueError(f"expected a list of vectors, got an array of shape {array.shape}")
+    return scale_rows_to_unit_length(array)
+
+
+def cosine_similarity(first: ArrayLike, second: ArrayLike) -> float:
+    """Return how close two vectors point, from -1.0 to 1.0; 0.0 when either is all zeros."""
+    first_vector = to_unit_vector(first)
+    second_vector = to_unit_vector(second)
+    check_same_size(first_vector.size, second_vector.size)
+    return float(first_vector @ second_vector)
+
+
+def rank_by_similarity(query: ArrayLike, candidates: ArrayLike) -> list[int]:
+    """Return the indexes of the candidates, the most similar to the query first.
+
+    One matrix product compares the query with every candidate. Candidates with equal similarity
+    keep their input order (a stable sort), so the same input always gives the same ranking.
+    """
+    query_vector = to_unit_vector(query)
+    candidate_rows = to_unit_rows(candidates)
+    if candidate_rows.size == 0:
+        return []
+    check_same_size(query_vector.size, candidate_rows.shape[1])
+    similarities = candidate_rows @ query_vector
+    # argsort sorts from low to high, so sort the negative similarities to get high to low.
+    order = np.argsort(-similarities, kind="stable")
+    return [int(index) for index in order]

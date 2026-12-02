@@ -12,6 +12,7 @@ dependencies = [
     "anthropic>=1.13.0",
     "fastapi>=0.162.0",
     "httpx>=0.28.1",
+    "numpy>=2.5.5",
     "ollama>=0.6.2",
     "openai>=3.28.0",
     "psycopg[binary]>=3.3.9",
@@ -25,6 +26,12 @@ dependencies = [
 [project.scripts]
 prdrift = "prdrift.entrypoints.cli:main"
 
+[project.optional-dependencies]
+embeddings = [
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
+]
+
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]
 build-backend = "uv_build"
@@ -35,6 +42,11 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.9",
     "types-pyyaml>=6.0.12.20261122",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "real_model: loads a real embedding model; skipped without the optional embeddings group",
 ]
 
 [tool.ruff]
@@ -72,6 +84,12 @@ no_implicit_reexport = true
 strict_equality = true
 extra_checks = true
 
+# The optional "embeddings" group is not installed in CI, so mypy finds no sentence_transformers
+# there; the adapter imports it only inside a function and casts the model to its own Protocol.
+[[tool.mypy.overrides]]
+module = ["sentence_transformers", "sentence_transformers.*"]
+ignore_missing_imports = true
+
 # Tests get the default checks: a test function or helper needs no type hints, only fakes and
 # fixtures are typed. check_untyped_defs still checks the body of every test, so a fake passed
 # where a port is expected is checked there too; without it mypy skips those bodies.
@@ -79,3 +97,14 @@ extra_checks = true
 module = ["tests.*"]
 disallow_untyped_defs = false
 check_untyped_defs = true
+
+# PyTorch for the CPU only. PyPI's Linux wheels bundle the CUDA libraries (several GB); the CPU
+# index keeps the optional "embeddings" install small on every system. explicit = true: only torch
+# comes from this index, every other package still comes from PyPI.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]

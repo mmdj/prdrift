@@ -572,3 +572,25 @@ uv run mypy
 `tests/fakes.py` names that port as its base class (settings in `pyproject.toml`). CI runs the two
 ruff checks, mypy, pytest and the PRD sync check on every push to `main` and every pull request,
 with no live LLM calls ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+### Embeddings (optional)
+
+Search over code and PRD sections turns texts into vectors with a local Hugging Face model
+(`src/prdrift/adapters/retrieval/`). Its libraries, sentence-transformers and PyTorch for the CPU,
+take about 0.7 GB, so they are an optional group that CI does not install:
+
+```bash
+uv sync --extra embeddings
+```
+
+Without it, embedding a text stops with one line that names this command. The model comes from
+`PRDRIFT_EMBEDDING_MODEL` (see `.env.example`) and is downloaded on first use into the Hugging Face
+cache. `uv run pytest` then also runs the test marked `real_model`, which loads that model; without
+the group it is skipped. That test adds about 30 seconds (and a download of about 470 MB the first
+time); to skip it while the group is installed:
+
+```bash
+uv run pytest -m "not real_model"
+```
+
+A plain `uv sync` removes the group again.

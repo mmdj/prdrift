@@ -1,0 +1,243 @@
+"""Tests for the local Hugging Face embedder: a fake model stands in for sentence-transformers.
+
+The last test loads the real default model. It is marked "real_model" and skipped when the optional
+"embeddings" group is not installed (CI installs only the base and dev groups).
+"""
+
+import math
+import sys
+from collections.abc import Sequence
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from prdrift.adapters.retrieval.sentence_transformers_embedder import (
+    SentenceTransformersEmbedder,
+    TextEncoder,
+    load_sentence_transformer,
+)
+from prdrift.application.embedder import EmbeddingsNotInstalledError, cosine_similarity
+
+# Test texts in Hebrew and Russian are written with escapes: no Cyrillic or Hebrew letters in code.
+HEBREW_PRICE_CAP = "\u05d4\u05de\u05d7\u05d9\u05e8 \u05de\u05d5\u05d2\u05d1\u05dc \u05dc-1000"
+RUSSIAN_PRICE_CAP = "\u0426\u0435\u043d\u0430 \u043d\u0435 \u0432\u044b\u0448\u0435 1000"
+EMOJI_TEXT = "Ship it \U0001f680"
+
+
+class FakeTextEncoder(TextEncoder):
+    """Stands in for a SentenceTransformer: one fixed unit vector per text, every call recorded."""
+
+    def __init__(self, vector_size: int = 4) -> None:
+        self.vector_size = vector_size
+        self.encoded_batches: list[list[str]] = []
+
+    def encode(
+        self,
+        inputs: Sequence[str],
+        *,
+        normalize_embeddings: bool,
+        convert_to_numpy: bool,
+        show_progress_bar: bool,
+    ) -> NDArray[np.float32]:
+        self.encoded_batches.append(list(inputs))
+        rows = []
+        for text in inputs:
+            # A different direction per text length, so every text gets its own vector.
+            row = np.zeros(self.vector_size, dtype=np.float32)
+            row[len(text) % self.vector_size] = 1.0
+            rows.append(row)
+        return np.array(rows, dtype=np.float32).reshape(len(inputs), self.vector_size)
+
+    def get_embedding_dimension(self) -> int | None:
+        return self.vector_size
+
+
+class ModelLoaderSpy:
+    """Counts how often the embedder loads its model and remembers the model names asked for."""
+
+    def __init__(self, encoder: FakeTextEncoder) -> None:
+        self.encoder = encoder
+        self.loaded_model_names: list[str] = []
+
+    def __call__(self, model_name: str) -> TextEncoder:
+        self.loaded_model_names.append(model_name)
+        return self.encoder
+
+
+def make_embedder(
+    model_name: str = "sentence-transformers/fake-model", text_role: str = "query"
+) -> tuple[SentenceTransformersEmbedder, ModelLoaderSpy]:
+    loader = ModelLoaderSpy(FakeTextEncoder())
+    embedder = SentenceTransformersEmbedder(
+        model_name=model_name,
+        text_role=text_role,  # type: ignore[arg-type]
+        load_model=loader,
+    )
+    return embedder, loader
+
+
+def test_empty_input_gives_an_empty_list_and_does_not_load_the_model():
+    embedder, loader = make_embedder()
+
+    assert embedder.embed([]) == []
+    assert loader.loaded_model_names == []
+
+
+def test_creating_the_embedder_does_not_load_the_model():
+    _, loader = make_embedder()
+
+    assert loader.loaded_model_names == []
+
+
+def test_the_model_is_loaded_once_for_several_calls():
+    embedder, loader = make_embedder()
+
+    embedder.embed(["first"])
+    embedder.embed(["second"])
+
+    assert loader.loaded_model_names == ["sentence-transformers/fake-model"]
+
+
+def test_duplicate_texts_are_encoded_once_and_the_result_keeps_input_order():
+    embedder, loader = make_embedder()
+
+    vectors = embedder.embed(["ab", "abc", "ab", "a", "abc"])
+
+    assert loader.encoder.encoded_batches == [["ab", "abc", "a"]]
+    assert len(vectors) == 5
+    assert vectors[0] == vectors[2]
+    assert vectors[1] == vectors[4]
+    assert vectors[0] != vectors[1]
+    assert vectors[3] == embedder.embed(["a"])[0]
+
+
+def test_vectors_are_plain_float_lists_of_the_model_size():
+    embedder, _ = make_embedder()
+
+    vectors = embedder.embed(["one"])
+
+    assert len(vectors[0]) == embedder.vector_size == 4
+    assert all(type(number) is float for number in vectors[0])
+
+
+def test_hebrew_cyrillic_and_emoji_text_reach_the_model_unchanged():
+    embedder, loader = make_embedder()
+
+    vectors = embedder.embed([HEBREW_PRICE_CAP, RUSSIAN_PRICE_CAP, EMOJI_TEXT])
+
+    assert loader.encoder.encoded_batches == [[HEBREW_PRICE_CAP, RUSSIAN_PRICE_CAP, EMOJI_TEXT]]
+    assert len(vectors) == 3
+
+
+@pytest.mark.parametrize("blank_text", ["", "   ", "\n\t "])
+def test_a_blank_text_gets_a_zero_vector_without_asking_the_model(blank_text):
+    embedder, loader = make_embedder()
+
+    vectors = embedder.embed(["price cap", blank_text])
+
+    assert loader.encoder.encoded_batches == [["price cap"]]
+    assert vectors[1] == [0.0, 0.0, 0.0, 0.0]
+    assert cosine_similarity(vectors[0], vectors[1]) == 0.0
+
+
+def test_only_blank_texts_are_not_sent_to_the_model():
+    embedder, loader = make_embedder()
+
+    vectors = embedder.embed(["  ", ""])
+
+    assert vectors == [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+    assert loader.encoder.encoded_batches == []
+
+
+def test_zero_vectors_of_two_blank_texts_are_separate_lists():
+    embedder, _ = make_embedder()
+
+    vectors = embedder.embed(["", " "])
+    vectors[0][0] = 5.0
+
+    assert vectors[1][0] == 0.0
+
+
+def test_an_e5_model_gets_the_query_prefix_from_the_adapter():
+    embedder, loader = make_embedder("intfloat/multilingual-e5-small", text_role="query")
+
+    embedder.embed(["price cap"])
+
+    assert loader.encoder.encoded_batches == [["query: price cap"]]
+
+
+def test_an_e5_model_gets_the_passage_prefix_for_searched_texts():
+    embedder, loader = make_embedder("intfloat/multilingual-e5-small", text_role="passage")
+
+    embedder.embed(["def apply_price_cap(): ..."])
+
+    assert loader.encoder.encoded_batches == [["passage: def apply_price_cap(): ..."]]
+
+
+def test_other_models_get_no_prefix():
+    embedder, loader = make_embedder("BAAI/bge-m3", text_role="passage")
+
+    embedder.embed(["price cap"])
+
+    assert loader.encoder.encoded_batches == [["price cap"]]
+
+
+def test_an_unknown_text_role_is_rejected_at_once():
+    with pytest.raises(ValueError, match="'question'"):
+        make_embedder(text_role="question")
+
+
+def test_the_model_name_comes_from_config_by_default(monkeypatch):
+    from prdrift import config
+
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", "intfloat/multilingual-e5-small")
+    loader = ModelLoaderSpy(FakeTextEncoder())
+
+    embedder = SentenceTransformersEmbedder(load_model=loader)
+    embedder.embed(["x"])
+
+    assert embedder.model_name == "intfloat/multilingual-e5-small"
+    assert loader.loaded_model_names == ["intfloat/multilingual-e5-small"]
+
+
+def test_a_model_without_a_known_size_is_a_clear_error():
+    encoder = FakeTextEncoder()
+    encoder.get_embedding_dimension = lambda: None  # type: ignore[method-assign]
+    embedder = SentenceTransformersEmbedder(
+        model_name="some/model", load_model=ModelLoaderSpy(encoder)
+    )
+
+    with pytest.raises(ValueError, match="some/model"):
+        _ = embedder.vector_size
+
+
+def test_a_missing_package_names_the_install_command(monkeypatch):
+    # None in sys.modules makes "import sentence_transformers" raise ImportError.
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+
+    with pytest.raises(EmbeddingsNotInstalledError, match="uv sync --extra embeddings"):
+        load_sentence_transformer("any/model")
+
+
+def test_the_install_message_is_one_line(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+
+    with pytest.raises(EmbeddingsNotInstalledError) as error_info:
+        load_sentence_transformer("any/model")
+
+    assert "\n" not in str(error_info.value)
+
+
+@pytest.mark.real_model
+def test_the_real_default_model_puts_translations_close_together():
+    pytest.importorskip("sentence_transformers")
+    embedder = SentenceTransformersEmbedder()
+
+    english, hebrew, russian, unrelated = embedder.embed(
+        ["The price is capped at 1000", HEBREW_PRICE_CAP, RUSSIAN_PRICE_CAP, "Log in with Google"]
+    )
+
+    assert math.isclose(math.hypot(*english), 1.0, rel_tol=1e-4)
+    assert cosine_similarity(english, hebrew) > cosine_similarity(english, unrelated)
+    assert cosine_similarity(english, russian) > cosine_similarity(english, unrelated)

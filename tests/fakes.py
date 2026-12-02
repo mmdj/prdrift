@@ -6,9 +6,13 @@ method is abstract, so "uv run mypy" reports it wherever the fake is created: a 
 the fake at check time, not in the middle of a test run.
 """
 
+import hashlib
+import math
+from collections.abc import Sequence
 from typing import Any, Self
 
 from prdrift.application.diff_source import DiffSource
+from prdrift.application.embedder import Embedder
 from prdrift.application.llm_client import LLMAnswer, LLMClient
 from prdrift.application.publisher import Publisher, PullRequestComment
 from prdrift.application.run_history import PullRequestMerge, RunHistory, RunRecord
@@ -252,3 +256,37 @@ class FakeDriverError(Exception):
     def __init__(self, constraint_name: object) -> None:
         super().__init__("refused")
         self.diag = FakeDiagnostic(constraint_name)
+
+
+class FakeEmbedder(Embedder):
+    """Stands in for a real Embedder: the same text always gives the same unit vector, no model.
+
+    The numbers come from a hash of the text, so they carry no meaning: two paraphrases are not
+    close. Use it where a test needs vectors, not where it needs similar texts to be similar.
+    """
+
+    def __init__(self, vector_size: int = 8, model_name: str = "fake-embedding-model") -> None:
+        self.model_name = model_name
+        self.size = vector_size
+        # The texts of every embed() call, in order.
+        self.calls: list[list[str]] = []
+
+    @property
+    def vector_size(self) -> int:
+        """Return the size given at creation."""
+        return self.size
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return one hash-based unit vector per text; a blank text gets a zero vector."""
+        self.calls.append(list(texts))
+        return [self.make_vector(text) for text in texts]
+
+    def make_vector(self, text: str) -> list[float]:
+        """Return a unit vector made from the SHA-256 hash of the text."""
+        if not text.strip():
+            return [0.0] * self.size
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        # One byte per number, from -1.0 to 1.0; the digest is repeated for sizes above 32.
+        numbers = [digest[index % len(digest)] / 127.5 - 1.0 for index in range(self.size)]
+        length = math.hypot(*numbers)
+        return [number / length for number in numbers]
