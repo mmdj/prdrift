@@ -48,14 +48,20 @@ against 0.97 is not.
   faster, but it reads only the first 128 tokens of a text, about one or two lines of code, and
   silently drops the rest. F-10 embeds whole functions, classes and PRD sections, so most chunks
   would be judged by their first lines.
-- **bge-m3:** the best retrieval in every direction, reads up to 8192 tokens, MIT licence. Its
-  costs: 2.3 GB on disk and the same in memory for its float32 weights, and 30 short texts per
+- **bge-m3:** at least 0.94 in every direction and 1.00 in three of the four, though not first
+  everywhere (en→he 0.94 against 0.97 for MiniLM, a gap of one pair, within the noise); reads
+  up to 8192 tokens; MIT licence. Its costs: 2.3 GB on disk and the same in memory for its float32 weights, and 30 short texts per
   second on this CPU, so about 3–4 seconds per 100 short texts (longer chunks take longer).
 
 ## Decision
 
-- **`BAAI/bge-m3` is the default** (`config.DEFAULT_EMBEDDING_MODEL`). It is the only candidate
-  that is both strong on Hebrew and able to read a whole code chunk.
+- **`BAAI/bge-m3` is the default** (`config.DEFAULT_EMBEDDING_MODEL`). The choice weighs two
+  needs, not one top score: good Hebrew retrieval (0.94 or more in every direction, against 0.72
+  for e5-small) and room for a whole code chunk (8192 tokens, against 128 for MiniLM). It is the
+  only candidate that meets both.
+- **This choice is a hypothesis for code until it is measured on code.** Before retrieval feeds
+  the PR check, the set gets requirement ↔ code-chunk pairs and a minimum quality the default
+  must reach; a model that misses it is not used there.
 - **`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` is the fallback**, set with
   `PRDRIFT_EMBEDDING_MODEL`, for a machine that cannot hold 2.3 GB for the model or needs the
   speed. It is fit only for short texts (requirements, short PRD paragraphs); code chunks longer

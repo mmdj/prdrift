@@ -1,10 +1,10 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.18.0 -->
+<!-- doc-sync: canonical=EN version=2.18.1 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.18.0 |
+| **Version** | 2.18.1 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
 | **Last updated** | 2026-12-02 |
@@ -465,3 +465,4 @@ buffer — the gate never moves.
 | 2.16.0 | 2026-11-26 | Owner decision 2026-11-25: §11 milestones M3–M8 move 2 weeks (M3 29.11–26.12 … M8 21.03–08.05.2027); week numbers and the week-11 gate unchanged. Reliability fixes from an external architecture review are in ARCHITECTURE 2.13.0 and ADR-0007 (amended); no requirement changed |
 | 2.17.0 | 2026-11-28 | ADR-0021: Jira is the first tracker PRDrift reads task text from, moved up from M7 for one use: the "Done when" section of a card, read only, registered as `jira:{KEY}` (F-05); a branch key links a PR to its card only for the project named in `.prdrift.yml` (F-06, R-17). Stopgap for cards written to one template; comments, free text and writes stay with F-05, F-19 – F-22 and F-35 |
 | 2.18.0 | 2026-12-02 | ADR-0022: the default embedding model is `BAAI/bge-m3`, chosen by measurement on Hebrew-first requirement pairs (best Hebrew retrieval, reads up to 8192 tokens); `paraphrase-multilingual-MiniLM-L12-v2` is the fallback for short texts only. F-10 names the default |
+| 2.18.1 | 2026-12-02 | ADR-0022 wording corrected after an outside review: bge-m3 is not first in every direction (en→he 0.94 against 0.97 for MiniLM), it was chosen for good Hebrew retrieval together with 8192 tokens of input; for code the choice stays a hypothesis until requirement ↔ code-chunk pairs are measured. The "best Hebrew retrieval" in the 2.18.0 row overstates it. No requirement changed |
