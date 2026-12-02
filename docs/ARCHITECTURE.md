@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.14.1 · **Date:** 2026-11-28 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.17.0 (what and why) ·
+**Version:** 2.15.0 · **Date:** 2026-12-02 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.18.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, May 2027)**
@@ -145,6 +145,7 @@ prdrift/
 │   │   ├── pull_request_lock.py    #   port: PullRequestLock, one run per PR, one ingest per document and source (ADR-0019)
 │   │   ├── publisher.py            #   ports: Publisher + PullRequestCommentStore, PullRequestComment
 │   │   │                           #   (one visible PR comment, stored by id; ADR-0020)
+│   │   ├── embedder.py             #   port: Embedder + cosine_similarity(), rank_by_similarity()
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
 │   │   │                           #   DiffSource, CodeIndex, Repository, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
@@ -170,7 +171,9 @@ prdrift/
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, changed files with per-file
 │   │   │                           #   patches, comments by stored id + GraphQL minimize,
 │   │   │                           #   check runs; ADR-0015, ADR-0020)
-│   │   ├── retrieval/              #   code_chunker (tree-sitter, any language), embeddings (multilingual), hybrid_search, reranker
+│   │   ├── retrieval/              #   sentence_transformers_embedder.py (Embedder port; default model
+│   │   │                           #   BAAI/bge-m3 on the CPU, ADR-0022), code_chunker (tree-sitter,
+│   │   │                           #   any language), hybrid_search, reranker
 │   │   ├── storage/                #   postgres.py (SQLAlchemy table classes *Row + PostgresSnapshotStore;
 │   │   │                           #   migrations in alembic/ at the root), postgres_records.py (ledger,
 │   │   │                           #   check cache, webhook deliveries, PR comments), local_files.py
@@ -214,7 +217,8 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 local files, Postgres (M2; snapshots and requirement sets); `CheckCache` and `Ledger` — local
 files, Postgres (M2; the exact cache and the LLM ledger); `PullRequestLock` — a lock per PR
 in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `PullRequestCommentStore` — local files, Postgres (M2, ADR-0020: our comment of each PR by id); `SourceDocumentStore` —
-Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira (until the second tracker, Jira's one read of a card is a plain `TrackerTask` and a reader function passed in by the entry point, ADR-0021); `DiffSource` — local git,
+Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira (until the second tracker, Jira's one read of a card is a plain `TrackerTask` and a reader function passed in by the entry point, ADR-0021); `Embedder` — a local sentence-transformers model and a test fake (any Hugging Face model by
+configuration; default `BAAI/bge-m3`, fallback `paraphrase-multilingual-MiniLM-L12-v2` for short texts, ADR-0022); `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
 and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local files, S3; `Repository` — Postgres + in-memory
 fake for tests. `triage`, `grounding`, `skip` stay plain functions, as do the decision-model insertion points
@@ -340,7 +344,7 @@ All tables carry `tenant_id`. Raw diffs not stored unless `retain_diff`.
 | `checklist_ticks` | manual "done" claims per requirement (who, when, note); verified or flagged by later runs (ADR-0010) | INSERT only |
 | `figure_transcripts` | per `image_hash` (or text-block hash): method, Mermaid, facts, model, prompt version (ADR-0011) | INSERT only; reused while the hash is unchanged |
 | `llm_calls` | ledger | INSERT only |
-| `code_chunks`, `snapshot_sections` | embeddings (multilingual) + full-text for hybrid search; code text only in memory for one run (PRD OQ-11, decided) | rebuilt per commit / snapshot |
+| `code_chunks`, `snapshot_sections` | embeddings (multilingual; vector size and model name stored with them, 1024 for bge-m3, ADR-0022) + full-text for hybrid search; code text only in memory for one run (PRD OQ-11, decided) | rebuilt per commit / snapshot |
 | `response_cache` | exact cache: tenant, snapshot hash, hash of the accepted requirement list, diff hash, prompt versions, provider, model (`make_check_cache_key`) | expiring |
 | `feedback_signals` | acceptance signals | INSERT only |
 | `webhook_deliveries` | dedupe: delivery id, status (`received` → `done` / `failed`), time of the last change; a duplicate only once the run finished | status mutable, expiring |

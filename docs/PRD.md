@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.17.0 -->
+<!-- doc-sync: canonical=EN version=2.18.0 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.17.0 |
+| **Version** | 2.18.0 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-12-02 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) · `04_learning/PLAN_30_weeks.md` |
 
@@ -143,7 +143,7 @@ Phase = product phase (§11): **1** core, **2** product-manager process, **3** p
 | F-07 | Diff ingestion | M1 → M2 | Diff from the merge base of the target branch to the PR head (what GitHub shows as "Files changed"); target branch taken from the PR, not assumed `main`. Noise filter: lock files, generated code, whitespace (M3). **Large PRs (ADR-0015):** GitHub refuses a one-request diff above ~300 files or ~20 000 lines (`406`); M2 skips such a PR with a clear PR comment. From M3 the diff is assembled from the changed-file list: ignored paths (F-13) and noise are dropped first, then the per-file patches of the remaining files are joined; files left without a patch are named in the comment |
 | F-08 | Per-requirement status | M1 → M3 | `DONE`, `CONTRADICTED`, `MISSING` (the diff changes the code this requirement is about but does not implement it; OQ-9), `NOT_IN_THIS_PR`, `NOT_VERIFIED` (M3: the evidence may sit in files PRDrift did not read — ignored, filtered as noise or sent without a patch; the reason names those files; never reported as drift, ADR-0015), `DEFERRED(phase N)`, `NEEDS_DECISION`; plus `UNDOCUMENTED_BEHAVIOUR` findings. Feature state accumulates across the feature's merged PRs (ADR-0016): only `DONE` and `CONTRADICTED` from a merged PR change it, and each `DONE` keeps its evidence (file, symbol, quote, commit sha) |
 | F-09 | Grounding and deterministic quality gate | M1 → M3 | Every claim quotes the source PRD and the diff verbatim; code verifies both quotes, paths and line ranges. Failed → escalate or `NEEDS_DECISION`, never published as fact |
-| F-10 | Retrieval over code and source PRD | M3 | Code chunked by functions, classes and methods **for any language** via tree-sitter (ADR-0008); sections of the snapshot; **multilingual** embeddings (Hebrew) in pgvector; hybrid BM25 + vector with RRF; reranker |
+| F-10 | Retrieval over code and source PRD | M3 | Code chunked by functions, classes and methods **for any language** via tree-sitter (ADR-0008); sections of the snapshot; **multilingual** embeddings (Hebrew; default model `BAAI/bge-m3`, ADR-0022) in pgvector; hybrid BM25 + vector with RRF; reranker |
 | F-11 | Structural skip | M3 | Requirements whose files/symbols the diff does not touch → `NOT_IN_THIS_PR` with a reason; low confidence → analyse |
 | F-12 | Triggers | M2 → M8 | Automatic on PR opened / ready for review and on pushes (debounced; drafts skipped); `/drift check` comment command (M2); dashboard button (M8). Each can be switched off per repository. A `closed` delivery with `merged: true` starts no check; from week 7 it records that the PR was merged (ADR-0016) |
 | F-13 | Repository config file | M2 | `.prdrift.yml`: tracker, source PRD mapping, triggers, ignored paths, budgets, critical categories. A document entry is either `document:` (a registered name, F-48) or `prd:` (a file in the repository), never both |
@@ -464,3 +464,4 @@ buffer — the gate never moves.
 | 2.15.2 | 2026-11-24 | §11 M2: tag `v0.2.0` set, release notes in `docs/releases/v0.2.0.md`. No requirement changed |
 | 2.16.0 | 2026-11-26 | Owner decision 2026-11-25: §11 milestones M3–M8 move 2 weeks (M3 29.11–26.12 … M8 21.03–08.05.2027); week numbers and the week-11 gate unchanged. Reliability fixes from an external architecture review are in ARCHITECTURE 2.13.0 and ADR-0007 (amended); no requirement changed |
 | 2.17.0 | 2026-11-28 | ADR-0021: Jira is the first tracker PRDrift reads task text from, moved up from M7 for one use: the "Done when" section of a card, read only, registered as `jira:{KEY}` (F-05); a branch key links a PR to its card only for the project named in `.prdrift.yml` (F-06, R-17). Stopgap for cards written to one template; comments, free text and writes stay with F-05, F-19 – F-22 and F-35 |
+| 2.18.0 | 2026-12-02 | ADR-0022: the default embedding model is `BAAI/bge-m3`, chosen by measurement on Hebrew-first requirement pairs (best Hebrew retrieval, reads up to 8192 tokens); `paraphrase-multilingual-MiniLM-L12-v2` is the fallback for short texts only. F-10 names the default |

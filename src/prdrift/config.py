@@ -104,9 +104,10 @@ JIRA_API_TOKEN = os.environ.get("PRDRIFT_JIRA_API_TOKEN") or None
 
 # The Hugging Face model that turns text into vectors (adapters/retrieval/). It runs locally on the
 # CPU and must place a requirement and its paraphrase in English, Hebrew or Russian close together.
-# The default is a small, widely used multilingual model; the measured choice of the default
-# replaces it after the model comparison in experiments/.
-DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+# The default was chosen by measurement (experiments/embedding_models.py, ADR-0022): best on Hebrew
+# and reads up to 8192 tokens, so a whole function fits. The fallback for a small machine is
+# sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 (short texts only, 128 tokens).
+DEFAULT_EMBEDDING_MODEL = "BAAI/bge-m3"
 EMBEDDING_MODEL = os.environ.get("PRDRIFT_EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
 
 # Repo root: this file is src/prdrift/, so go up 2 more folders.

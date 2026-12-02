@@ -201,6 +201,21 @@ def test_the_model_name_comes_from_config_by_default(monkeypatch):
     assert loader.loaded_model_names == ["intfloat/multilingual-e5-small"]
 
 
+@pytest.mark.parametrize("text_role", ["query", "passage"])
+def test_the_default_model_needs_no_prefix(monkeypatch, text_role):
+    # The default (ADR-0022) is not an E5 model: texts must reach it unchanged in both roles.
+    from prdrift import config
+
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", config.DEFAULT_EMBEDDING_MODEL)
+    loader = ModelLoaderSpy(FakeTextEncoder())
+
+    embedder = SentenceTransformersEmbedder(text_role=text_role, load_model=loader)
+    embedder.embed(["price cap"])
+
+    assert loader.loaded_model_names == ["BAAI/bge-m3"]
+    assert loader.encoder.encoded_batches == [["price cap"]]
+
+
 def test_a_model_without_a_known_size_is_a_clear_error():
     encoder = FakeTextEncoder()
     encoder.get_embedding_dimension = lambda: None  # type: ignore[method-assign]
