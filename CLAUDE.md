@@ -43,8 +43,8 @@ Read before writing code or docs in this repository.
    - Type hints and a one-line docstring on every public function.
    - `logging` for diagnostics (`config.configure_logging()`), `print` only for real program output.
    - Fail fast on bad config or CLI input; entry points are `main()` under `if __name__ == "__main__":`.
-   - `uv run ruff check .`, `uv run ruff format --check .` and `uv run mypy` clean before every
-     commit.
+   - `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy` and `uv run lint-imports`
+     clean before every commit.
    - When code explained to the owner uses a new idiom, explain it once in the reply.
 9. **Keep `docs/FLOW.md` current.** A file in `src/`, `prompts/`, `experiments/` or `scripts/` added,
    removed, renamed or rewired (new caller, new entry point, new storage) → update its diagrams and

@@ -38,6 +38,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.17",
     "mypy>=2.4.1",
     "pytest>=9.1.1",
     "ruff>=0.16.9",
@@ -51,6 +52,15 @@ markers = [
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint]
+# INP001: every package folder has an __init__.py. Without it import-linter does not see the files of
+# the folder, and the layer rules do not apply to them.
+extend-select = ["INP001"]
+
+[tool.ruff.lint.per-file-ignores]
+# Folders of scripts, not packages.
+"{alembic,experiments,scripts}/**" = ["INP001"]
 
 [tool.ruff.lint.isort]
 # The alembic/ folder of the migrations would make ruff sort the alembic package as our own code.
@@ -105,6 +115,52 @@ ignore_missing_imports = true
 module = ["tests.*"]
 disallow_untyped_defs = false
 check_untyped_defs = true
+
+# The layer rules of ARCHITECTURE, "Dependency rule", checked by "uv run lint-imports".
+[tool.importlinter]
+root_package = "prdrift"
+# Needed to see imports of other libraries, such as httpx.
+include_external_packages = true
+# An import under "if TYPE_CHECKING:" counts like any other: a layer that needs a type from a layer
+# above it depends on that layer too.
+exclude_type_checking_imports = false
+
+# A module may import only from the layers below its own.
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "entrypoints > adapters > application > config > domain"
+type = "layers"
+containers = ["prdrift"]
+# config is a layer of its own: application and adapters may read it, domain may not (ADR-0013).
+layers = ["entrypoints", "adapters", "application", "config", "domain"]
+# A new module next to these layers fails the check until it gets a place in the list.
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+id = "core-without-io"
+name = "domain and application import no I/O library"
+type = "forbidden"
+# application reaches the network and the database through its ports, which the adapters implement.
+source_modules = ["prdrift.domain", "prdrift.application"]
+forbidden_modules = [
+    "anthropic",
+    "fastapi",
+    "httpx",
+    "ollama",
+    "openai",
+    "psycopg",
+    "socket",
+    "sqlalchemy",
+    "subprocess",
+    "urllib",
+]
+
+[[tool.importlinter.contracts]]
+id = "no-experiments"
+name = "the product imports no experiments"
+type = "forbidden"
+source_modules = ["prdrift"]
+forbidden_modules = ["experiments"]
 
 # PyTorch for the CPU only. PyPI's Linux wheels bundle the CUDA libraries (several GB); the CPU
 # index keeps the optional "embeddings" install small on every system. explicit = true: only torch
