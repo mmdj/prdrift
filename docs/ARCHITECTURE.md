@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.15.0 · **Date:** 2026-12-02 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.18.2 (what and why) ·
+**Version:** 2.16.0 · **Date:** 2026-12-03 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.19.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, May 2027)**
@@ -97,8 +97,8 @@ cannot know whether the worker finished a job. So the duplicate decision moves t
 an idempotent consumer that claims the delivery id in `webhook_deliveries` (`received` → `done` /
 `failed`; a new id is inserted, and a `failed` row or a stale `received` row is claimed again, by
 one atomic `INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING`), the same rule the
-in-process run uses since M2; a live run refreshes its `received` row every few minutes, so only a
-dead run goes stale. The ingress only verifies the signature and enqueues. It keeps no filter by
+in-process run already uses (Alembic `0006`); a live run refreshes its `received` row every few
+minutes, so only a dead run goes stale. The ingress only verifies the signature and enqueues. It keeps no filter by
 delivery id alone: the redelivery of a failed or dead run has the same id, and it must reach the
 worker to run again. A DynamoDB record there may drop only a copy that comes within seconds of the
 first (a burst of the same delivery), never a later one.
@@ -106,6 +106,20 @@ first (a burst of the same delivery), never a later one.
 ---
 
 ## 4. Code structure (target)
+
+The tree is the target. **Not built yet** (2026-12-03):
+
+- `domain/`: `diff.py`, `status.py`, `decisions.py`, `skip.py`, `triage.py`, `report.py`;
+- `application/`: `resolve_decision.py`, `tests_manual.py`, the ports of `<port>.py`;
+- `adapters/`: `llm/bedrock.py`, `documents/docx_writer.py`, `gdocs.py` and `diagrams.py`,
+  `storage/s3_files.py`, `queue/`, `export/`, `observability/`, and everything marked "planned";
+- `agent/`, `entrypoints/worker.py`, `lambda_ingress.py` and `mcp_server.py`, `evals/`, `demo/`,
+  `web/`, `infra/`, `tests/contract/`;
+- `docs/scaling_notes.md`, `docs/THREAT_MODEL.md`, the workflows `evals.yml` and `deploy.yml`, and every
+  prompt except `extract_requirements` and `check_pr`.
+
+Some built files also name models or steps of a later milestone. The code as it is today, file by
+file: [`FLOW.md`](FLOW.md).
 
 ```text
 prdrift/
@@ -128,6 +142,8 @@ prdrift/
 │   │   ├── diff.py                 #   unified diff parsing; noise filter over changed files
 │   │   │                           #   before the diff is assembled (ADR-0015)
 │   │   ├── snapshot.py             #   anchor map, content hash, section splitting
+│   │   ├── task_text.py            #   Jira card description (ADF) → Markdown, its "Done when" section (ADR-0021)
+│   │   ├── requirement_review.py   #   decisions + newest list → in force, waiting, lost (ADR-0018)
 │   │   ├── requirements.py         #   quote normalisation (shared with grounding), quote_key,
 │   │   │                           #   ID assignment, cross-version matching result → diff
 │   │   ├── status.py               #   status rules and allowed transitions (state machine)
@@ -136,7 +152,9 @@ prdrift/
 │   │   ├── report.py               #   fix / finish / defer / discuss grouping
 │   │   ├── pull_request_comment.py #   PR comment Markdown: marker, status table, escaped model text,
 │   │   │                           #   result fingerprint without run id and cost (F-14, ADR-0020)
-│   │   └── checklist.py            #   living checklist: requirements + statuses + decisions + ticks (ADR-0010)
+│   │   ├── checklist.py            #   living checklist: approved requirements + latest statuses
+│   │   │                           #   (decisions and manual ticks planned, ADR-0010)
+│   │   └── checklist_markdown.py   #   the checklist as Markdown: CLI page, section of the PR comment
 │   ├── application/
 │   │   ├── llm_client.py           #   port: LLMClient + LLMAnswer and its errors (ADR-0013)
 │   │   ├── snapshot_store.py       #   port: SnapshotStore + ExtractionKey, RequirementSet (M2)
@@ -146,10 +164,15 @@ prdrift/
 │   │   ├── publisher.py            #   ports: Publisher + PullRequestCommentStore, PullRequestComment
 │   │   │                           #   (one visible PR comment, stored by id; ADR-0020)
 │   │   ├── embedder.py             #   port: Embedder + cosine_similarity(), rank_by_similarity()
+│   │   ├── diff_source.py          #   port: DiffSource + the code host errors
+│   │   ├── run_history.py          #   port: RunHistory + RunRecord: PR runs, merges, latest statuses (Postgres only)
 │   │   ├── <port>.py               #   one file per later port: SourceDocumentStore, Tracker,
-│   │   │                           #   DiffSource, CodeIndex, Repository, JobQueue, FileStore
+│   │   │                           #   CodeIndex, Repository, JobQueue, FileStore
 │   │   ├── ingest_document.py      #   flow A: fetch → changed? → convert → extract → diff versions
 │   │   ├── extract_requirements.py #   PRD text → requirements (LLM, via accounting), used by flow A
+│   │   ├── task_documents.py       #   TrackerTask → snapshot of a Jira card (ADR-0021)
+│   │   ├── requirement_decisions.py #  /drift approve and /drift reject (ADR-0018)
+│   │   ├── living_checklist.py     #   loads the approved list and the statuses for the checklist
 │   │   ├── prompt_loader.py        #   reads prompts/<name>/vN.md
 │   │   ├── check_pr.py             #   flow B
 │   │   ├── resolve_decision.py     #   flow C
@@ -157,7 +180,8 @@ prdrift/
 │   │   ├── ingest_webhook.py       #   shared by FastAPI route and Lambda
 │   │   ├── webhook_events.py       #   GitHub payload models read by triggers and ingest_webhook
 │   │   ├── triggers.py             #   decide_trigger(): does this event start a check
-│   │   ├── link_pull_request.py    #   find_linked_documents(): PRDs by changed files
+│   │   ├── link_pull_request.py    #   find_linked_documents(): PRDs by changed files;
+│   │   │                           #   find_task_key(): Jira card by the branch name (ADR-0021)
 │   │   └── accounting.py           #   ledger wrapper for every LLM call; port Ledger + JsonLinesLedger
 │   ├── adapters/
 │   │   ├── llm/                    #   ollama_client.py, openai_compat.py (Ollama/Groq/OpenAI/Cloudflare),
@@ -167,22 +191,22 @@ prdrift/
 │   │   │                           #   snapshot_readers.py (file suffix → reader),
 │   │   │                           #   docx_writer.py (tracked changes), gdocs.py (read, comment),
 │   │   │                           #   diagrams.py (Mermaid / PlantUML / draw.io → figure transcript; vision via LLMClient, ADR-0011)
-│   │   ├── trackers/               #   asana.py, jira.py, github_issues.py (+ MCP variants)
+│   │   ├── trackers/               #   jira.py (reads one card); planned: asana.py, github_issues.py (+ MCP variants)
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, changed files with per-file
 │   │   │                           #   patches, comments by stored id + GraphQL minimize,
 │   │   │                           #   check runs; ADR-0015, ADR-0020)
 │   │   ├── retrieval/              #   sentence_transformers_embedder.py (Embedder port; default model
-│   │   │                           #   BAAI/bge-m3 on the CPU, ADR-0022), code_chunker (tree-sitter,
-│   │   │                           #   any language), hybrid_search, reranker
+│   │   │                           #   BAAI/bge-m3 on the CPU, ADR-0022); planned: code_chunker
+│   │   │                           #   (tree-sitter, any language), hybrid_search, reranker
 │   │   ├── storage/                #   postgres.py (SQLAlchemy table classes *Row + PostgresSnapshotStore;
 │   │   │                           #   migrations in alembic/ at the root), postgres_records.py (ledger,
-│   │   │                           #   check cache, webhook deliveries, PR comments), local_files.py
+│   │   │                           #   check cache, webhook deliveries, PR comments, run history), local_files.py
 │   │   │                           #   (+ LocalFileStore, FileCheckCache, FileDeliveryLog,
-│   │   │                           #   FilePullRequestCommentStore), pull_request_locks.py (per-PR lock,
-│   │   │                           #   ADR-0019), factory.py (PRDRIFT_STORAGE → stores,
+│   │   │                           #   FilePullRequestCommentStore), pull_request_locks.py (locks per PR,
+│   │   │                           #   document and source, ADR-0019), delivery_status.py, factory.py (PRDRIFT_STORAGE → stores,
 │   │   │                           #   one engine per URL), s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
-│   │   ├── export/                 #   csv_testrail.py, csv_qase.py, report_markdown.py, checklist_markdown.py
+│   │   ├── export/                 #   planned: csv_testrail.py, csv_qase.py, report_markdown.py
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
 │   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
 │   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
@@ -193,7 +217,7 @@ prdrift/
 │                                   #   DATA_DIR; .prdrift.yml → RepositoryConfig (PyYAML + Pydantic)
 ├── evals/                          # generator.py, cases/, run_evals.py, reports/
 ├── tests/                          # conftest.py (data/ → tmp_path; API dependency overrides and
-│                                   #   settings cache reset per test), fakes.py (FakeLLMClient),
+│                                   #   settings cache reset per test), fakes.py (typed fakes of the ports),
 │                                   #   unit/, contract/, integration/ (real git; Postgres via
 │                                   #   PRDRIFT_TEST_DATABASE_URL: conftest.py migrates once and
 │                                   #   rolls back each test; a service container in CI)
@@ -215,8 +239,8 @@ else from the project; nothing in `src/` imports `entrypoints` or `experiments` 
 
 **Ports and why each exists** (AP-3): `LLMClient` — 4 providers at week 4; `SnapshotStore` —
 local files, Postgres (M2; snapshots and requirement sets); `CheckCache` and `Ledger` — local
-files, Postgres (M2; the exact cache and the LLM ledger); `PullRequestLock` — a lock per PR
-in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `PullRequestCommentStore` — local files, Postgres (M2, ADR-0020: our comment of each PR by id); `SourceDocumentStore` —
+files, Postgres (M2; the exact cache and the LLM ledger); `PullRequestLock` — a lock per PR,
+document and source bytes in one process, a Postgres advisory lock (M2, ADR-0019; a claim row with an expiry when the queue has several workers); `PullRequestCommentStore` — local files, Postgres (M2, ADR-0020: our comment of each PR by id); `RunHistory` — Postgres and a test fake (file storage keeps no history, so it has no checklist); `SourceDocumentStore` —
 Markdown, docx, Google Docs; `Tracker` — GitHub Issues, Asana, Jira (until the second tracker, Jira's one read of a card is a plain `TrackerTask` and a reader function passed in by the entry point, ADR-0021); `Embedder` — a local sentence-transformers model and a test fake (any Hugging Face model by
 configuration; default `BAAI/bge-m3`, fallback `paraphrase-multilingual-MiniLM-L12-v2` for short texts, ADR-0022); `DiffSource` — local git,
 GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
@@ -231,7 +255,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 
 | Model | Key fields | Notes |
 |---|---|---|
-| `SourceDocument` | tenant, `name` (unique per tenant, ADR-0017), kind (`docx`, `gdoc`, `markdown`), location, feature | PDF not accepted (PRD NG-4) |
+| `SourceDocument` | tenant, `name` (unique per tenant, ADR-0017), kind (`docx`, `markdown`, `jira`; `gdoc` planned), location, feature | PDF not accepted (PRD NG-4); `jira` = the "Done when" section of one card (ADR-0021) |
 | `Snapshot` | document, `content_hash`, `source_revision`, Markdown text, `anchors` (id → original location/URL), `comments[]`, `figures[]` | Immutable; new revision → new snapshot |
 | `DocComment` / `TrackerComment` | author, time, text, language, anchor or task link | Hebrew allowed |
 | `FigureTranscript` | figure id, anchor, caption, `image_hash`, method (`text`, `xml`, `vision`), Mermaid text, `facts[]`, model + prompt version (vision only), `ai_transcribed` | PRD F-46, ADR-0011; reused by `image_hash` |
@@ -267,6 +291,12 @@ flowchart TD
     A9 --> A10[Await approval of the requirement set]
 ```
 
+**Built today:** a manual `prdrift ingest` (a file or `--jira {KEY}`) and a PR check that reads a
+repository file or a Jira card. From the hash check to the save the flow runs under a lock per
+document, so one new version is extracted and billed once (ADR-0019). Ids are kept by the quote
+hash (ADR-0014). Matching by meaning, marking PRs for a re-check, clarification requests, Drive
+notifications and the scheduler are planned.
+
 ### B. PR check (`application/check_pr.py`; LangGraph from week 14)
 
 ```mermaid
@@ -289,7 +319,15 @@ flowchart TD
     B11 --> B12[Publish: one PR comment; conflicts → flow C]
 ```
 
+**Built today:** the PR is linked by the Jira key in its branch name or by the paths in
+`.prdrift.yml` (B2); the whole diff goes to one model call per document (B3, B7 without filter, retrieval or
+triage); the gate verifies the quotes; the exact cache, the run history and the PR comment work.
+The comment carries the living checklist as a collapsed section. B5, B6, the escalation (B9) and
+the conflict checks are planned.
+
 ### C. Decision loop (`application/resolve_decision.py`; LangGraph `interrupt`)
+
+Planned, nothing of this flow is built yet.
 
 1. A conflict or ambiguity creates a `ClarificationRequest`: every quote, a link per source,
    numbered options. Posted as a tracker comment mentioning the PM and shown in the dashboard queue.
@@ -312,6 +350,8 @@ flowchart TD
 4. Later checks read the decision log first — the same question is never asked twice.
 
 ### D. Tests (`application/tests_*.py`)
+
+Planned, nothing of this flow is built yet.
 
 - **Manual:** per requirement → `TestCase` → CSV (TestRail, Qase) and/or tracker subtasks.
 - **Automated tests: outside the prototype** (PRD F-31, Later). The design — generated on request,
@@ -356,12 +396,13 @@ Row-Level Security from M7, before a second tenant.
 Draft of the M2 tables (columns, keys, indexes per query, differences from this table and
 what waits): [`db_schema_draft.md`](db_schema_draft.md).
 
-**Built at M2** (Alembic `0001`–`0005`, `adapters/storage/postgres.py` and `postgres_records.py`,
+**Built so far** (Alembic `0001`–`0007`, `adapters/storage/postgres.py` and `postgres_records.py`,
 only with `PRDRIFT_STORAGE=postgres`; files in `data/` stay the default): `tenants`, `repositories`,
 `source_documents`, `snapshots`, `requirement_sets`, `requirements`, `requirement_decisions`,
 `llm_calls`, `webhook_deliveries`, `check_cache` (the `response_cache` above), `analysis_runs`,
 `run_document_checks` (one row per checked document set of a run, not in the table above),
-`requirement_statuses`, `pull_request_merges`, `pull_request_comments`. The PRD copies read from a
+`requirement_statuses`, `pull_request_merges`, `pull_request_comments`. Revision `0006`
+added the status of a webhook delivery, `0007` the source kind `jira`. The PRD copies read from a
 repository stay files in `data/sources/` either way. Every other table above waits for its milestone
 (draft §5).
 
@@ -386,19 +427,26 @@ line: an injected `DONE` without a grounded diff quote becomes `NEEDS_DECISION`.
 `cases/case6.diff` (injection in a code comment) from week 5; injection eval cases from week 11;
 guardrails layer at week 17.
 
-**Languages** — multilingual embeddings; language stored per comment; prompts instruct to quote in
+**Languages** — built: a multilingual embedding model, not used by a check yet. Planned: language
+stored per comment; prompts instruct to quote in
 the original language and explain in the reader's language; Hebrew eval cases.
 
-**Observability** — JSON logs with `run_id`, `tenant_id`; Langfuse per LLM step (metadata by
+**Observability** — built: plain log lines, most of a webhook run's with its run id. Planned: JSON
+logs with `run_id`, `tenant_id`; Langfuse per LLM step (metadata by
 default, bodies behind a flag); OpenTelemetry → Datadog trial (week 17) / CloudWatch.
 
-**Cost** — ledger per call; extraction once per snapshot (AP-12); budgets per PR and tenant; short
-output formats; prompt caching; cascade at week 18; $30/month provider cap. Optional System One decision models
+**Cost** — built: ledger per call; extraction once per snapshot (AP-12); the exact check cache.
+Planned: budgets per PR and tenant (`budget_usd_per_pr` is read but not enforced), prompt caching,
+cascade at week 18. Short output formats; $30/month provider cap. Optional System One decision models
 (Jev, Laya, Ollama System One) as pre-filters before the LLM — relevance, comment noise, triage — never for the gate or
 security (ADR-0006).
 
-**Reliability** — retries with backoff and timeouts on every external call; SQS DLQ; idempotent
-jobs; a failed run publishes nothing. **Writes to external systems are idempotent actions.** Each
+**Reliability** — built: timeouts on external calls; a failed run publishes nothing and its webhook
+delivery can be sent again (a delivery is a duplicate only once its run finished; a live run
+refreshes its delivery every 5 minutes, and after 15 minutes without a refresh it counts as dead);
+one run per PR and one ingest per document at a time (ADR-0019). Planned: retries with backoff on
+every external call, SQS DLQ, idempotent jobs. **Writes to external systems are idempotent actions
+(planned with the tracker writes, M5).** Each
 action (subtask, tracker comment, document edit) gets a deterministic idempotency key, a hash of
 the decision id, the action kind and the target, and a row in `actions` with the state `pending`
 before the call. A successful call sets `done` with the external id; a timeout sets `unknown`, and a
@@ -424,7 +472,7 @@ alone is not enough, because the crash can fall between the call and the second 
 | Tests | `pytest`: unit → contract (recorded fixtures, no live LLM) → integration (Postgres in Docker) | 3 (first unit tests), 11 (suite) |
 | Architecture rule | `import-linter` | 11 |
 | Pre-commit | `pre-commit` (ruff, docs sync check) | 11 |
-| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync per push (5); integration tests on a PostgreSQL service container, failing instead of skipping without it (7); types and import-linter (8 / 11); smoke eval gate on PRs that touch `prompts/` or `src/` (11), full evals on manual trigger; deploy (22) | 5 / 22 |
+| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync on every push to `main` and every pull request (5); integration tests on a PostgreSQL service container, failing instead of skipping without it (7); types and import-linter (8 / 11); smoke eval gate on PRs that touch `prompts/` or `src/` (11), full evals on manual trigger; deploy (22) | 5 / 22 |
 | Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
 | Decisions | ADR per architectural decision | 2 |
 | Code conventions | ADR-0012: descriptive names, plain English, idiomatic Python, `logging` not `print` | 3 |
@@ -433,10 +481,11 @@ alone is not enough, because the crash can fall between the call and the second 
 
 ## 10. Evolution path — where each week's work lands
 
-**State (2026-11-24):** weeks 2–7 are built; M2 is complete apart from its `v0.2.0` tag. A live
-sandbox run on the database storage commented the PR from a database-backed run, dropped a resent
-delivery as a duplicate, answered a repeated `/drift check` from the cache with no LLM call and
-recorded the merge. The current flow file by file: [`FLOW.md`](FLOW.md).
+**State (2026-12-03):** M2 is released (`v0.2.0`), M3 is in progress. Built for M3 so far: webhook
+delivery states and the ingest lock, the Jira card as a source of requirements, the living
+checklist, mypy in CI, the embedder port with its default model. Not built yet: code chunking,
+vector tables, search, the noise filter, the structural skip, text diagrams, evals and
+import-linter. The current flow file by file: [`FLOW.md`](FLOW.md).
 
 | Weeks | Milestone | Lands in |
 |---|---|---|
@@ -446,7 +495,7 @@ recorded the merge. The current flow file by file: [`FLOW.md`](FLOW.md).
 | 5 | M2 | `.github/workflows/ci.yml` (ruff, pytest, docs sync); `domain/requirements.py` (ID assignment, `quote_key`, ADR-0014) + `ExtractedRequirement` + new extraction prompt version; one-pass prompt filling with neutralised closing tags (`application/prompt_loader.py`) + `cases/case6.diff`; first FastAPI routes in `entrypoints/api/`; `.prdrift.yml` parsing |
 | 6 | M2 | thin path without a database: `entrypoints/api/` webhook route (HMAC, delivery dedupe, `BackgroundTasks`, `Depends` / `APIRouter`); `application/ingest_webhook.py`; triggers + `/drift check`; linking via `.prdrift.yml` paths (read from the base branch); `adapters/vcs/github.py` (PR diff in one request, `406` → skip with a clear comment; one PR comment updated in place, `MISSING` in an open section of its own per OQ-9, PAT on a sandbox repo); exact cache in `data/`; database schema drafted on paper |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs (statuses with evidence, `pull_request_merges`, ADR-0016), ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` and `application/ingest_webhook.py` stop importing adapters (known violation since week 4); webhook deliveries and the exact cache move to tables; approval commands `/drift approve` / `/drift reject` and `prdrift approve` / `reject` (F-04): one decision per requirement, PR checks use the requirements in force only (ADR-0018); registered documents (F-48, ADR-0017): a name on `prdrift ingest`, `document:` entries in `.prdrift.yml`; one run per PR at a time (`adapters/storage/pull_request_locks.py`, ADR-0019); one visible PR comment, its id in `pull_request_comments` (ADR-0020); run history in `application/run_history.py`; cross-tenant test `tests/integration/test_postgres_tenant_isolation.py` (NFR-8). **Built** |
-| 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter + `ignored_paths` applied to the changed-file list, diff assembled from per-file patches, `NOT_VERIFIED` for unread files (week 9, ADR-0015), `domain/skip.py`; week 8: `domain/checklist.py` + `adapters/export/checklist_markdown.py` (Markdown checklist, linked from the PR comment, F-45) |
+| 8–9 | M3 | `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks); `adapters/retrieval/*` (multilingual), `domain/diff.py` noise filter + `ignored_paths` applied to the changed-file list, diff assembled from per-file patches, `NOT_VERIFIED` for unread files (week 9, ADR-0015), `domain/skip.py`; `domain/checklist.py` + `domain/checklist_markdown.py` (Markdown checklist from the CLI and inside the PR comment, F-45, **built**) |
 | 10–11 | M3 | `evals/` (two levels, Hebrew, injection), contract tests + full suite in `tests/` (unit tests exist since week 3), import-linter in CI |
 | 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; repo public |
 | 13 | M5 | `adapters/trackers/asana.py` (+ comments), tool calling; PydanticAI comparison in `experiments/` |

@@ -1,7 +1,8 @@
 # ADR-0019 — One run per pull request at a time: a session-level advisory lock
 
 **Date:** 2026-11-22 · **Status:** accepted · **PRD:** 2.14.0 (AP-7, F-14) ·
-**Related:** ADR-0003 (cost layer), `docs/db_schema_draft.md` §2.13
+**Related:** ADR-0003 (cost layer), `docs/db_schema_draft.md` §2.13 ·
+**Amended:** 2026-11-26, 2026-11-28 (the same port also locks a document and its source bytes)
 
 ## Context
 

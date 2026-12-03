@@ -1,7 +1,8 @@
 # ADR-0017 — Source PRDs are registered with PRDrift; the repository keeps only the link
 
 **Date:** 2026-11-08 · **Status:** accepted · **PRD:** 2.12.0 (F-48, F-06, F-13, F-04, R-18) ·
-**Related:** ADR-0004 (source PRD first), ADR-0007 (Google limits), ADR-0014 (stable requirement identity)
+**Related:** ADR-0004 (source PRD first), ADR-0007 (Google limits), ADR-0014 (stable requirement identity) ·
+**Amended by:** ADR-0018 (approval per requirement), ADR-0021 (a Jira card is read on every check)
 
 ## Context
 

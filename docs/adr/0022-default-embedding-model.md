@@ -1,6 +1,6 @@
 # ADR-0022 — BAAI/bge-m3 is the default embedding model; paraphrase-multilingual-MiniLM is the fallback
 
-**Date:** 2026-12-02 · **Status:** accepted · **PRD:** 2.17.0 (F-10, NFR-11, R-5) ·
+**Date:** 2026-12-02 · **Status:** accepted · **PRD:** 2.18.0 (F-10, NFR-11, R-5) ·
 **Related:** ADR-0002 (architecture style), ADR-0008 (language-agnostic code analysis),
 ADR-0013 (port files and config checks)
 

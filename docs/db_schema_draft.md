@@ -9,7 +9,9 @@ the repository row is written later in the run; the 90-day delete of `check_cach
 2026-11-23: §2.7–§2.9 and §2.16 `pull_request_merges` built (revision `0005`, written in
 `adapters/storage/postgres_records.py` `PostgresRunHistory`); the differences from the paper are noted
 in each section. 2026-11-24: every table of §2 is built (revisions `0001`–`0005`) and was used by a
-live sandbox run; §2.13 is a lock, not a table. What is still on paper is §5 (later milestones) and the
+live sandbox run; §2.13 is a lock, not a table. 2026-12-03: revision `0006` (status and `updated_at` of
+`webhook_deliveries`, §2.11) and `0007` (source kind `jira`, §2.3 and §2.4) are built; the living
+checklist and the embedder port added no table and no column. What is still on paper is §5 (later milestones) and the
 90-day delete of `check_cache`. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
@@ -79,7 +81,7 @@ Indexes: PK only. Queries: none beyond the FKs.
 | `id` | `bigint` PK | ARCHITECTURE §10 calls it `document_id` |
 | `tenant_id` | `text NOT NULL` | |
 | `name` | `text NOT NULL` | Registered name (ADR-0017). For a `prd:` file: the repository path |
-| `kind` | `text NOT NULL` CHECK `IN ('docx', 'markdown')` | |
+| `kind` | `text NOT NULL` CHECK `IN ('docx', 'markdown', 'jira')` | `jira` built in revision `0007` (ADR-0021): the document is named `jira:{KEY}` |
 | `repository_id` | `bigint NULL`, FK `(tenant_id, repository_id)` → `repositories` | Set only for a `prd:` file in a repository |
 | `next_requirement_number` | `integer NOT NULL DEFAULT 1` | Counter for `REQ-NNN` (ADR-0014: never reused, `max + 1` across all versions). Read and raised in the same transaction with `SELECT ... FOR UPDATE` |
 | `created_at` | `timestamptz NOT NULL` | |
@@ -98,7 +100,7 @@ Indexes: PK only. Queries: none beyond the FKs.
 | `tenant_id` | `text NOT NULL` | |
 | `source_document_id` | `bigint NOT NULL`, FK `(tenant_id, source_document_id)` | |
 | `version_number` | `integer NOT NULL` | 1, 2, 3 … per document, in ingest order |
-| `source_kind` | `text NOT NULL` | Copy of the kind at that moment |
+| `source_kind` | `text NOT NULL`, the same CHECK as `kind` | Copy of the kind at that moment |
 | `source_name` | `text NOT NULL` | File name, for people |
 | `source_hash` | `text NOT NULL` (sha256) | Hash of the original bytes: "convert again?" (F-02) |
 | `content_hash` | `text NOT NULL` (sha256) | Hash of the Markdown: "extract again?" (F-02) |
@@ -250,6 +252,8 @@ One row per run × linked document: which approved set the PR was checked agains
   `requirement_matches` (M5).
 - `INDEX (tenant_id, requirement_id)` — query: *history of one requirement across PRs* (ADR-0016
   feature state, together with `pull_request_merges`, see "What waits").
+- Built 2026-11-30, no new column: the living checklist reads the latest statuses of a document
+  with one query over §2.3–§2.9 and a LEFT JOIN of §2.16 (`make_latest_statuses_query()`).
 
 ### 2.10 `llm_calls` — INSERT only (the ledger)
 
@@ -333,9 +337,8 @@ Fix, in the database so it holds for any number of processes:
   frees a PR whose worker hangs, and it works behind PgBouncer in transaction mode, where a
   session-level lock does not. The lock connection comes from an engine without a pool, so runs
   that hold locks never take the stores' connections.
-- **Still open across PRs:** two PRs that link one new PRD version may both extract it (paid twice).
-  With file storage on Windows one of them can also fail on a snapshot file; the PRD copy is
-  created once and never replaced, so Postgres storage is safe there.
+- **Across PRs (built 2026-11-26, 2026-11-28):** an ingest also holds a lock of its document and of
+  its source bytes, so two PRs that link one new PRD version extract it once (ADR-0019, amended).
 - **No stale comment:** before publishing, the run re-reads the PR head; if it is no longer the
   checked `head_sha`, the run records `outcome = 'skipped'` and publishes nothing.
 - Test: two threads, one fake slow LLM client → exactly one LLM call and one comment.
@@ -523,6 +526,8 @@ erDiagram
         text delivery_id PK
         text tenant_id FK
         timestamptz received_at
+        text status
+        timestamptz updated_at
     }
     check_cache {
         text tenant_id PK
@@ -559,7 +564,7 @@ erDiagram
 | D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence (M3) |
 | D-6 | `llm_calls` (ledger) | `run_id` without a FK to `analysis_runs` | Calls are written during the run, the run row at its end (INSERT only); `prdrift ingest` makes calls with no PR run at all |
 | D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy; no approval columns since revision `0002` (decisions per requirement, §2.15) | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check reads the newest set and the decisions of the document |
-| D-8 | `webhook_deliveries`: DynamoDB with TTL from M7 | Postgres table, deleted after 30 days | Same idea in M2 form; DynamoDB stays the M7 plan |
+| D-8 | `webhook_deliveries`: DynamoDB with TTL from M7 | Postgres table, deleted after 30 days | The run claims the delivery in this table, also from M7; DynamoDB may only drop copies that come seconds apart (ARCHITECTURE §3) |
 | D-9 | "All tables carry `tenant_id`" | + composite FKs `(tenant_id, id)`; `tenant_id` is a text slug | The FK pair makes a cross-tenant reference impossible, not only unlikely (AP-6). The slug keeps old ledger lines and cache keys (`local`) valid |
 | D-11 | — | Copied parent ids pinned by a shared composite FK (`requirement_statuses.requirement_set_id`, `requirement_sets.source_document_id`) | Two paths to one parent must agree inside a tenant too; found in review 2026-11-12 (a status could name a requirement of another set) |
 | D-10 | — | `data/sources/` copies are not moved to the database | A `prd:` file is read from the base commit on every check; the snapshot keeps what matters. Original `.docx` bytes are not stored (only `source_hash`); tracked-change write-back (week 20) re-reads the original |
@@ -576,10 +581,10 @@ erDiagram
 | `findings` | M3 | evidence + confidence + tier |
 | `jobs` | M7 | SQS worker |
 | `conflicts`, `clarification_requests`, `decisions`, `actions` | M5 | decision loop |
-| `checklist_ticks` | M3 | F-45 |
+| `checklist_ticks` | M8 | manual ticks of F-45; the checklist built in M3 needs no table |
 | `test_cases` | M5 | |
 | `figure_transcripts` | M3 / M6 | F-46 |
-| `code_chunks`, `snapshot_sections` | M3 | retrieval; code text is not stored at all (decision 2 in §6), only PRD sections may be |
+| `code_chunks`, `snapshot_sections` | M3 | retrieval; code text is not stored at all (decision 2 in §6), only PRD sections may be; each vector keeps its model name and revision (ADR-0022) |
 | `feedback_signals` | M7 (GitHub App) | acceptance |
 | `tenants.retain_diff`, `allowed_providers`, `tenant_llm_credentials` | when a tenant needs them | ADR-0003 §7.4, §7.6, §7.7 |
 | Budget columns | M6 | PRD budget per PR |

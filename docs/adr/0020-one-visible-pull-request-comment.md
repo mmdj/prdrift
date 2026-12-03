@@ -1,7 +1,8 @@
 # ADR-0020 — One visible PR comment: stored by id, a changed result moves to the bottom
 
 **Date:** 2026-11-22 · **Status:** accepted · **PRD:** 2.15.0 (F-14) ·
-**Related:** ADR-0019 (one run per PR), `docs/db_schema_draft.md` §2.14
+**Related:** ADR-0019 (one run per PR), `docs/db_schema_draft.md` §2.14 ·
+**Amended by:** ADR-0010 (2026-11-30: the checklist section is left out of the result fingerprint)
 
 ## Context
 

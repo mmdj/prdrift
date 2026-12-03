@@ -1,6 +1,7 @@
 # ADR-0010 — Living requirements checklist
 
-**Date:** 2026-09-25 · **Status:** accepted · **PRD:** 2.5.0 (F-45, G-9, US-10)
+**Date:** 2026-09-25 · **Status:** accepted · **PRD:** 2.5.0 (F-45, G-9, US-10) ·
+**Amended:** 2026-11-30 (decision 4: the PR comment carries the checklist itself, not a link)
 
 ## Context
 
