@@ -3,7 +3,7 @@
 import math
 
 import pytest
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, func, select, text
 
 from prdrift.adapters.storage.postgres import (
     SECTION_VECTOR_SIZE,
@@ -40,10 +40,8 @@ def count_rows(connection: Connection) -> int | None:
     return connection.scalar(select(func.count()).select_from(SnapshotSectionRow))
 
 
-@pytest.fixture
-def index(connection: Connection) -> PostgresSectionIndex:
-    """Return the index of a database that holds version 1 of the document."""
-    markdown = "# Pricing\n"
+def save_next_version(connection: Connection, markdown: str) -> None:
+    """Store this text as the next version of the document."""
     content_hash = compute_sha256(markdown.encode())
     snapshot = Snapshot(
         source_kind="markdown",
@@ -60,6 +58,12 @@ def index(connection: Connection) -> PostgresSectionIndex:
     PostgresSnapshotStore(connection).save_ingest_result(
         LOCAL_TENANT_ID, DOCUMENT, snapshot, RequirementSet(key=extraction_key, requirements=[])
     )
+
+
+@pytest.fixture
+def index(connection: Connection) -> PostgresSectionIndex:
+    """Return the index of a database that holds version 1 of the document."""
+    save_next_version(connection, "# Pricing\n")
     return PostgresSectionIndex(connection)
 
 
@@ -125,8 +129,10 @@ def test_sections_of_another_model_are_not_returned(index):
         (make_vector(math.nan), BadVectorError),
         (make_vector(math.inf), BadVectorError),
         (make_vector(0.0), BadVectorError),
+        # Not zero in Python, but zero in pgvector, which keeps shorter numbers.
+        (make_vector(1e-60), BadVectorError),
     ],
-    ids=["wrong size", "NaN", "Inf", "all zeros"],
+    ids=["wrong size", "NaN", "Inf", "all zeros", "almost zero"],
 )
 def test_a_bad_vector_is_refused_and_no_row_is_saved(index, connection, bad_vector, error_type):
     sections = [make_section("p-0000", make_vector(1.0)), make_section("p-0001", bad_vector)]
@@ -153,3 +159,50 @@ def test_another_tenant_finds_and_saves_nothing_under_this_document(index):
     assert index.find_nearest("other", VERSION, MODEL, make_vector(1.0), limit=10) == []
     with pytest.raises(ValueError, match="no stored version"):
         index.save_sections("other", VERSION, MODEL, [section])
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected_anchor_ids"),
+    [(0, []), (1, ["p-0001"]), (2, ["p-0001", "p-0002"]), (99, ["p-0001", "p-0002", "p-0003"])],
+)
+def test_the_limit_cuts_the_list_and_equal_sections_go_by_anchor_id(
+    index, connection, limit, expected_anchor_ids
+):
+    # An index scan returns the rows by anchor id already, so it would hide a missing ORDER BY.
+    connection.execute(text("SET LOCAL enable_indexscan = off"))
+    connection.execute(text("SET LOCAL enable_bitmapscan = off"))
+    # Equally close, saved in another order.
+    sections = [
+        make_section(anchor_id, make_vector(1.0)) for anchor_id in ("p-0003", "p-0001", "p-0002")
+    ]
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, sections)
+
+    found = index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(1.0), limit=limit)
+
+    assert [section.anchor_id for section in found] == expected_anchor_ids
+
+
+def test_a_version_without_sections_gives_an_empty_list(index):
+    assert index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(1.0), limit=10) == []
+
+
+def test_a_search_stays_inside_one_version(index, connection):
+    save_next_version(connection, "# Pricing, second version\n")
+    second_version = DocumentVersion(document=DOCUMENT, version_number=2)
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0001", make_vector(1.0))])
+    index.save_sections(
+        LOCAL_TENANT_ID, second_version, MODEL, [make_section("p-0002", make_vector(1.0))]
+    )
+
+    found = index.find_nearest(LOCAL_TENANT_ID, second_version, MODEL, make_vector(1.0), limit=10)
+
+    assert [section.anchor_id for section in found] == ["p-0002"]
+
+
+def test_a_zero_query_vector_and_a_negative_limit_are_refused(index):
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0000", make_vector(1.0))])
+
+    with pytest.raises(BadVectorError, match="length 1"):
+        index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(0.0), limit=10)
+    with pytest.raises(ValueError, match="limit must not be negative"):
+        index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(1.0), limit=-1)

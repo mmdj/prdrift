@@ -30,7 +30,7 @@ class VectorSizeError(ValueError):
 
 
 class BadVectorError(ValueError):
-    """Vectors that cannot be compared or stored: too many or too few, NaN, Inf or all zeros."""
+    """Vectors that cannot be compared or stored: too many or too few, NaN, Inf or a wrong length."""
 
 
 class Embedder(Protocol):

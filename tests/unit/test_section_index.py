@@ -12,7 +12,7 @@ from prdrift.application.section_index import (
     EmbeddedSection,
     EmbeddingModelKey,
 )
-from prdrift.application.snapshot_store import DocumentKey
+from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from tests.fakes import FakeEmbedder
 
 VERSION = DocumentVersion(document=DocumentKey(name="pricing"), version_number=1)
@@ -76,8 +76,10 @@ def test_another_revision_or_version_is_not_searched():
         ([math.nan, 1.0], BadVectorError),
         ([math.inf, 1.0], BadVectorError),
         ([0.0, 0.0], BadVectorError),
+        ([1e-60, 0.0], BadVectorError),
+        ([3.0, 4.0], BadVectorError),
     ],
-    ids=["wrong size", "NaN", "Inf", "all zeros"],
+    ids=["wrong size", "NaN", "Inf", "all zeros", "almost zero", "too long"],
 )
 def test_a_bad_vector_is_refused_and_nothing_is_saved(vector, error_type):
     index = InMemorySectionIndex(vector_size=2)
@@ -87,6 +89,56 @@ def test_a_bad_vector_is_refused_and_nothing_is_saved(vector, error_type):
         index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, sections)
 
     assert find_anchor_ids(index) == []
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected_anchor_ids"),
+    [(0, []), (1, ["p-0001"]), (2, ["p-0001", "p-0002"]), (99, ["p-0001", "p-0002", "p-0003"])],
+)
+def test_the_limit_cuts_the_list_and_equal_sections_go_by_anchor_id(limit, expected_anchor_ids):
+    index = InMemorySectionIndex(vector_size=2)
+    # Equally close, saved in another order.
+    sections = [make_section(anchor_id, [1.0, 0.0]) for anchor_id in ("p-0003", "p-0001", "p-0002")]
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, sections)
+
+    found = index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, [1.0, 0.0], limit=limit)
+
+    assert [section.anchor_id for section in found] == expected_anchor_ids
+
+
+def test_a_zero_query_vector_and_a_negative_limit_are_refused():
+    index = InMemorySectionIndex(vector_size=2)
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0000", [1.0, 0.0])])
+
+    with pytest.raises(BadVectorError, match="length 1"):
+        index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, [0.0, 0.0], limit=10)
+    with pytest.raises(ValueError, match="limit must not be negative"):
+        index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, [1.0, 0.0], limit=-1)
+
+
+def test_each_tenant_finds_only_its_own_sections():
+    index = InMemorySectionIndex(vector_size=2)
+    for tenant_id in (LOCAL_TENANT_ID, "other"):
+        section = make_section("p-0000", [1.0, 0.0], text=f"Rule of {tenant_id}.")
+        index.save_sections(tenant_id, VERSION, MODEL, [section])
+
+    found = index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, [1.0, 0.0], limit=10)
+
+    assert [section.text for section in found] == ["Rule of local."]
+
+
+def test_sections_of_a_renamed_repository_are_still_found():
+    index = InMemorySectionIndex(vector_size=2)
+
+    def make_version(repository_name: str) -> DocumentVersion:
+        repository = RepositoryKey(host="github", external_id=1, full_name=repository_name)
+        document = DocumentKey(name="docs/prd.md", repository=repository)
+        return DocumentVersion(document=document, version_number=1)
+
+    sections = [make_section("p-0000", [1.0, 0.0])]
+    index.save_sections(LOCAL_TENANT_ID, make_version("org/old-name"), MODEL, sections)
+
+    assert find_anchor_ids(index, version=make_version("org/new-name")) == ["p-0000"]
 
 
 def test_the_model_key_comes_from_the_embedder():

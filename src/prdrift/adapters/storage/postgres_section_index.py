@@ -20,6 +20,7 @@ from prdrift.application.section_index import (
     EmbeddingModelKey,
     FoundSection,
     SectionIndex,
+    check_search_input,
     check_searchable_vectors,
 )
 
@@ -93,7 +94,7 @@ class PostgresSectionIndex(SectionIndex):
         limit: int,
     ) -> list[FoundSection]:
         """Return up to limit sections, the closest first; equal distances go by anchor id."""
-        check_searchable_vectors([query_vector], SECTION_VECTOR_SIZE, model)
+        check_search_input(query_vector, SECTION_VECTOR_SIZE, model, limit)
         distance = SnapshotSectionRow.embedding.cosine_distance(query_vector)
         with open_session(self.bind) as session:
             snapshot_id = find_snapshot_id(session, tenant_id, version)

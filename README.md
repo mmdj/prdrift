@@ -579,13 +579,13 @@ uv sync --extra embeddings
 
 Without it, embedding a text stops with one line that names this command. The model comes from
 `PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`) and is
-downloaded on first use into the Hugging Face cache. `uv run pytest` then also runs the test
-marked `real_model`, which loads that model; without the group it is skipped. That test adds
-about 15 seconds (and a download of about 2.3 GB the first time); to skip it while the group is
-installed:
+downloaded on first use into the Hugging Face cache.
+
+`uv run pytest` leaves out the test that loads this model. Run it by hand after a change of the model
+or its adapter; it takes about 40 seconds (and a download of about 2.3 GB the first time):
 
 ```bash
-uv run pytest -m "not real_model"
+uv run pytest -m real_model
 ```
 
 A plain `uv sync` removes the group again.

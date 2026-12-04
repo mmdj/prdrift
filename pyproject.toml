@@ -47,6 +47,9 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+# The real_model test loads a 2.3 GB model and takes about 40 seconds, so it runs only by hand:
+# "uv run pytest -m real_model", after a change of the embedding model or its adapter.
+addopts = ["-m", "not real_model"]
 markers = [
     "real_model: loads a real embedding model; skipped without the optional embeddings group",
 ]

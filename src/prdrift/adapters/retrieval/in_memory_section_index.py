@@ -1,4 +1,8 @@
-"""SectionIndex that keeps the sections in memory: for tests and runs without a database."""
+"""SectionIndex that keeps the sections in memory: for tests and runs without a database.
+
+It has no list of stored documents, so it accepts sections of any version; PostgresSectionIndex
+refuses a version that is not in the database.
+"""
 
 from collections.abc import Sequence
 
@@ -9,11 +13,25 @@ from prdrift.application.section_index import (
     EmbeddingModelKey,
     FoundSection,
     SectionIndex,
+    check_search_input,
     check_searchable_vectors,
 )
 
-# Vectors are compared only inside one such group.
-SectionGroup = tuple[str, DocumentVersion, EmbeddingModelKey]
+# Vectors are compared only inside one such group: the tenant, the host and id of the repository
+# (None for a document registered by name), the document name, its version and the model.
+SectionGroup = tuple[str, tuple[str, int] | None, str, int, EmbeddingModelKey]
+
+
+def make_section_group(
+    tenant_id: str, version: DocumentVersion, model: EmbeddingModelKey
+) -> SectionGroup:
+    """Return the group of these sections; it stays the same when the repository is renamed."""
+    repository = version.document.repository
+    if repository is None:
+        repository_id = None
+    else:
+        repository_id = (repository.host, repository.external_id)
+    return (tenant_id, repository_id, version.document.name, version.version_number, model)
 
 
 class InMemorySectionIndex(SectionIndex):
@@ -33,7 +51,7 @@ class InMemorySectionIndex(SectionIndex):
     ) -> None:
         """Keep the sections; one that is already there stays as it is."""
         check_searchable_vectors([section.vector for section in sections], self.vector_size, model)
-        group = self.groups.setdefault((tenant_id, version, model), {})
+        group = self.groups.setdefault(make_section_group(tenant_id, version, model), {})
         for section in sections:
             group.setdefault(section.anchor_id, section)
 
@@ -46,14 +64,15 @@ class InMemorySectionIndex(SectionIndex):
         limit: int,
     ) -> list[FoundSection]:
         """Return up to limit sections, the closest first; equal distances go by anchor id."""
-        check_searchable_vectors([query_vector], self.vector_size, model)
+        check_search_input(query_vector, self.vector_size, model, limit)
+        group = self.groups.get(make_section_group(tenant_id, version, model), {})
         found_sections = [
             FoundSection(
                 anchor_id=section.anchor_id,
                 text=section.text,
                 distance=1.0 - cosine_similarity(query_vector, section.vector),
             )
-            for section in self.groups.get((tenant_id, version, model), {}).values()
+            for section in group.values()
         ]
         found_sections.sort(key=lambda section: (section.distance, section.anchor_id))
         return found_sections[:limit]

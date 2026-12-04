@@ -90,6 +90,7 @@ against 0.97 is not.
 
 - The optional `embeddings` dependency group stays; the first run downloads about 2.3 GB into the
   Hugging Face cache (`HF_HOME` can move it to another disk).
-- The test marked `real_model` loads bge-m3 (about 15 s when cached).
+- The test marked `real_model` loads bge-m3 and takes about 40 s when it is cached; it runs only with
+  `uv run pytest -m real_model`.
 - The E5 prefix logic in the adapter stays: it costs nothing and keeps E5 models usable through
   configuration.

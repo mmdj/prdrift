@@ -5,6 +5,7 @@ vectors are closest to it. Code is not here: its text and vectors live in memory
 (PRD OQ-11), where rank_by_similarity() in embedder.py is enough.
 """
 
+import math
 from abc import abstractmethod
 from collections.abc import Sequence
 from typing import Protocol
@@ -13,6 +14,9 @@ from pydantic import BaseModel
 
 from prdrift.application.embedder import BadVectorError, Embedder, check_vectors
 from prdrift.application.snapshot_store import DocumentKey
+
+# Rounding inside a model moves the length of its vectors a little away from 1.
+VECTOR_LENGTH_TOLERANCE = 0.01
 
 
 class EmbeddingModelKey(BaseModel, frozen=True):
@@ -81,7 +85,8 @@ class SectionIndex(Protocol):
         """Return up to limit sections of the version, the closest first.
 
         Only vectors of the same model and revision are compared. An empty list can mean that the
-        version was never embedded with this revision.
+        version was never embedded with this revision. A zero query vector (a blank question) and
+        a negative limit are refused.
         """
         ...
 
@@ -91,6 +96,21 @@ def check_searchable_vectors(
 ) -> None:
     """Raise an error unless every vector can be stored and searched with cosine distance."""
     check_vectors(vectors, len(vectors), expected_size, model.name)
-    if any(not any(vector) for vector in vectors):
-        # A zero vector has no direction, so its cosine distance to anything is undefined.
-        raise BadVectorError(f"embedding model {model.name}: a vector is all zeros (a blank text?)")
+    for vector in vectors:
+        # embed() promises length 1, or all zeros for a blank text. A zero vector has no direction,
+        # and pgvector counts with short numbers: very small or large ones give NaN distances.
+        length = math.hypot(*vector)
+        if not math.isclose(length, 1.0, abs_tol=VECTOR_LENGTH_TOLERANCE):
+            raise BadVectorError(
+                f"embedding model {model.name}: expected a vector of length 1, got {length:.3g} "
+                "(0 means a blank text)"
+            )
+
+
+def check_search_input(
+    query_vector: Sequence[float], expected_size: int, model: EmbeddingModelKey, limit: int
+) -> None:
+    """Raise an error unless a search with this vector and limit has a meaningful answer."""
+    if limit < 0:
+        raise ValueError(f"limit must not be negative, got {limit}")
+    check_searchable_vectors([query_vector], expected_size, model)

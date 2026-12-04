@@ -1,7 +1,7 @@
 """Tests for the local Hugging Face embedder: a fake model stands in for sentence-transformers.
 
-The last test loads the real default model. It is marked "real_model" and skipped when the optional
-"embeddings" group is not installed (CI installs only the base and dev groups).
+The last test loads the real default model. It is marked "real_model" and runs only with
+"uv run pytest -m real_model" (about 40 seconds), on a machine with the optional "embeddings" group.
 """
 
 import math
