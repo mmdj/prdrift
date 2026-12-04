@@ -14,10 +14,10 @@ import pytest
 from numpy.typing import NDArray
 
 from prdrift.adapters.retrieval.sentence_transformers_embedder import (
+    LoadedModel,
     SentenceTransformersEmbedder,
     TextEncoder,
     load_sentence_transformer,
-    read_cached_revision,
 )
 from prdrift.application.embedder import (
     BadVectorError,
@@ -63,18 +63,14 @@ class FakeTextEncoder(TextEncoder):
 class ModelLoaderSpy:
     """Counts how often the embedder loads its model and remembers the model names asked for."""
 
-    def __init__(self, encoder: FakeTextEncoder) -> None:
+    def __init__(self, encoder: FakeTextEncoder, revision: str | None = "fake-revision") -> None:
         self.encoder = encoder
+        self.revision = revision
         self.loaded_model_names: list[str] = []
 
-    def __call__(self, model_name: str) -> TextEncoder:
+    def __call__(self, model_name: str) -> LoadedModel:
         self.loaded_model_names.append(model_name)
-        return self.encoder
-
-
-def read_fake_revision(model_name: str) -> str:
-    """Stand in for the Hugging Face cache, which CI does not have."""
-    return "fake-revision"
+        return LoadedModel(self.encoder, self.revision)
 
 
 def make_embedder(
@@ -85,7 +81,6 @@ def make_embedder(
         model_name=model_name,
         text_role=text_role,  # type: ignore[arg-type]
         load_model=loader,
-        read_revision=read_fake_revision,
     )
     return embedder, loader
 
@@ -207,7 +202,7 @@ def test_the_model_name_comes_from_config_by_default(monkeypatch):
     monkeypatch.setattr(config, "EMBEDDING_MODEL", "intfloat/multilingual-e5-small")
     loader = ModelLoaderSpy(FakeTextEncoder())
 
-    embedder = SentenceTransformersEmbedder(load_model=loader, read_revision=read_fake_revision)
+    embedder = SentenceTransformersEmbedder(load_model=loader)
     embedder.embed(["x"])
 
     assert embedder.model_name == "intfloat/multilingual-e5-small"
@@ -222,9 +217,7 @@ def test_the_default_model_needs_no_prefix(monkeypatch, text_role):
     monkeypatch.setattr(config, "EMBEDDING_MODEL", config.DEFAULT_EMBEDDING_MODEL)
     loader = ModelLoaderSpy(FakeTextEncoder())
 
-    embedder = SentenceTransformersEmbedder(
-        text_role=text_role, load_model=loader, read_revision=read_fake_revision
-    )
+    embedder = SentenceTransformersEmbedder(text_role=text_role, load_model=loader)
     embedder.embed(["price cap"])
 
     assert loader.loaded_model_names == ["BAAI/bge-m3"]
@@ -237,7 +230,6 @@ def test_a_model_without_a_known_size_is_a_clear_error():
     embedder = SentenceTransformersEmbedder(
         model_name="some/model",
         load_model=ModelLoaderSpy(encoder),
-        read_revision=read_fake_revision,
     )
 
     with pytest.raises(ValueError, match="some/model"):
@@ -294,26 +286,10 @@ def test_a_broken_model_answer_is_an_error_that_names_the_model(rows, error_type
     embedder = SentenceTransformersEmbedder(
         model_name="broken/model",
         load_model=ModelLoaderSpy(BrokenTextEncoder(rows)),
-        read_revision=read_fake_revision,
     )
 
     with pytest.raises(error_type, match="broken/model"):
         embedder.embed(["one text"])
-
-
-def test_the_revision_is_the_one_the_model_was_loaded_with():
-    cached_revisions = ["old-revision"]
-    embedder = SentenceTransformersEmbedder(
-        model_name="any/model",
-        load_model=ModelLoaderSpy(FakeTextEncoder()),
-        read_revision=lambda model_name: cached_revisions[-1],
-    )
-    embedder.embed(["one text"])
-
-    # Another program downloads new weights while this one works with the old ones.
-    cached_revisions.append("new-revision")
-
-    assert embedder.model_revision == "old-revision"
 
 
 def test_asking_for_the_revision_loads_the_model():
@@ -326,8 +302,7 @@ def test_asking_for_the_revision_loads_the_model():
 def test_a_model_without_a_revision_embeds_but_its_revision_is_an_error():
     embedder = SentenceTransformersEmbedder(
         model_name="C:/models/my-model",
-        load_model=ModelLoaderSpy(FakeTextEncoder()),
-        read_revision=lambda model_name: None,
+        load_model=ModelLoaderSpy(FakeTextEncoder(), revision=None),
     )
 
     assert len(embedder.embed(["one text"])) == 1
@@ -335,20 +310,94 @@ def test_a_model_without_a_revision_embeds_but_its_revision_is_an_error():
         _ = embedder.model_revision
 
 
-def test_the_revision_is_the_snapshot_folder_of_the_hugging_face_cache(monkeypatch, tmp_path):
-    config_path = tmp_path / "snapshots" / "5617a9f" / "config.json"
-    # A stand-in module: CI does not install huggingface_hub.
-    fake_hub = SimpleNamespace(try_to_load_from_cache=lambda model_name, file: str(config_path))
-    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
-
-    assert read_cached_revision("any/model") == "5617a9f"
+class FakeRevisionResolutionError(Exception):
+    """Stands in for the error of huggingface_hub: no network, and the model is not cached."""
 
 
-def test_a_model_outside_the_cache_has_no_revision(monkeypatch):
-    fake_hub = SimpleNamespace(try_to_load_from_cache=lambda model_name, file: None)
-    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+class FakeHub:
+    """Stands in for huggingface_hub, which CI does not install: one revision, or an error."""
 
-    assert read_cached_revision("any/model") is None
+    def __init__(self, revision: str = "old-revision", error: Exception | None = None) -> None:
+        self.revision = revision
+        self.error = error
+        self.asked_cache_dirs: list[str | None] = []
+
+    def resolve_revision(self, model_name: str, cache_dir: str | None) -> SimpleNamespace:
+        self.asked_cache_dirs.append(cache_dir)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(resolved=self.revision)
+
+
+def install_fake_libraries(monkeypatch: pytest.MonkeyPatch, hub: FakeHub) -> list[str | None]:
+    """Replace both optional libraries; return the list of revisions the models are loaded with."""
+    loaded_revisions: list[str | None] = []
+
+    def load_model(model_name: str, device: str, revision: str | None) -> FakeTextEncoder:
+        loaded_revisions.append(revision)
+        # Another program downloads new weights while this one is still loading.
+        hub.revision = "new-revision"
+        return FakeTextEncoder()
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub.errors",
+        SimpleNamespace(RevisionResolutionError=FakeRevisionResolutionError),
+    )
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=load_model)
+    )
+    return loaded_revisions
+
+
+def test_the_model_is_loaded_with_the_revision_that_is_reported(monkeypatch):
+    loaded_revisions = install_fake_libraries(monkeypatch, FakeHub())
+
+    embedder = SentenceTransformersEmbedder(model_name="any/model")
+
+    assert embedder.model_revision == "old-revision"
+    assert loaded_revisions == ["old-revision"]
+
+
+def test_the_revision_is_looked_up_in_the_folder_the_model_is_loaded_from(monkeypatch):
+    hub = FakeHub()
+    install_fake_libraries(monkeypatch, hub)
+
+    monkeypatch.delenv("SENTENCE_TRANSFORMERS_HOME", raising=False)
+    load_sentence_transformer("any/model")
+    monkeypatch.setenv("SENTENCE_TRANSFORMERS_HOME", "D:/models")
+    load_sentence_transformer("any/model")
+
+    assert hub.asked_cache_dirs == [None, "D:/models"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("not a Hub name"),
+        OSError("no such repository"),
+        FakeRevisionResolutionError("no network"),
+    ],
+    ids=["not a Hub name", "no such repository", "no network"],
+)
+def test_a_model_the_hub_does_not_know_is_loaded_without_a_revision(monkeypatch, error):
+    loaded_revisions = install_fake_libraries(monkeypatch, FakeHub(error=error))
+
+    loaded_model = load_sentence_transformer("my-model")
+
+    assert loaded_model.revision is None
+    assert loaded_revisions == [None]
+
+
+def test_a_model_from_a_local_folder_has_no_revision(monkeypatch, tmp_path):
+    # The Hub would answer: a model of the same name may exist there.
+    loaded_revisions = install_fake_libraries(monkeypatch, FakeHub())
+
+    loaded_model = load_sentence_transformer(str(tmp_path))
+
+    assert loaded_model.revision is None
+    assert loaded_revisions == [None]
 
 
 @pytest.mark.real_model

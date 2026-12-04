@@ -141,6 +141,25 @@ def test_sections_of_a_renamed_repository_are_still_found():
     assert find_anchor_ids(index, version=make_version("org/new-name")) == ["p-0000"]
 
 
+def test_the_same_path_in_two_repositories_is_two_documents():
+    index = InMemorySectionIndex(vector_size=2)
+
+    def make_version(repository_id: int) -> DocumentVersion:
+        repository = RepositoryKey(host="github", external_id=repository_id, full_name="org/name")
+        document = DocumentKey(name="docs/prd.md", repository=repository)
+        return DocumentVersion(document=document, version_number=1)
+
+    index.save_sections(
+        LOCAL_TENANT_ID, make_version(1), MODEL, [make_section("p-0001", [1.0, 0.0])]
+    )
+    index.save_sections(
+        LOCAL_TENANT_ID, make_version(2), MODEL, [make_section("p-0002", [1.0, 0.0])]
+    )
+
+    assert find_anchor_ids(index, version=make_version(1)) == ["p-0001"]
+    assert find_anchor_ids(index, version=make_version(2)) == ["p-0002"]
+
+
 def test_the_model_key_comes_from_the_embedder():
     embedder = FakeEmbedder(model_name="some/model", model_revision="abc123")
 

@@ -1053,6 +1053,7 @@ dependencies = [
 
 [package.optional-dependencies]
 embeddings = [
+    { name = "huggingface-hub" },
     { name = "sentence-transformers" },
     { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
@@ -1073,6 +1074,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=1.13.0" },
     { name = "fastapi", specifier = ">=0.162.0" },
     { name = "httpx", specifier = ">=0.28.1" },
+    { name = "huggingface-hub", marker = "extra == 'embeddings'", specifier = ">=2.5.0" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "ollama", specifier = ">=0.6.2" },
     { name = "openai", specifier = ">=3.28.0" },

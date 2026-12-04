@@ -29,6 +29,7 @@ prdrift = "prdrift.entrypoints.cli:main"
 
 [project.optional-dependencies]
 embeddings = [
+    "huggingface-hub>=2.5.0",
     "sentence-transformers>=6.3.0",
     "torch>=2.15.0",
 ]
