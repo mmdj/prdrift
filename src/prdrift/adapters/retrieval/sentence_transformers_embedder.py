@@ -6,13 +6,14 @@ only when the first text is embedded, so importing this module costs nothing wit
 
 import logging
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Literal, Protocol, cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
 
 from prdrift import config
-from prdrift.application.embedder import Embedder, EmbeddingsNotInstalledError
+from prdrift.application.embedder import Embedder, EmbeddingsNotInstalledError, check_vectors
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,27 @@ def load_sentence_transformer(model_name: str) -> TextEncoder:
     return cast(TextEncoder, model)
 
 
+def find_cached_snapshot_dir(model_name: str) -> Path:
+    """Return the folder of the model's current revision in the Hugging Face cache."""
+    from huggingface_hub import try_to_load_from_cache
+
+    config_path = try_to_load_from_cache(model_name, "config.json")
+    if not isinstance(config_path, str):
+        raise FileNotFoundError(f"{model_name} is not in the Hugging Face cache")
+    return Path(config_path).parent
+
+
+def read_cached_revision(model_name: str) -> str | None:
+    """Return the commit hash of the cached model, or None for a model without one."""
+    try:
+        # The cache keeps every revision in snapshots/{commit hash}/.
+        return find_cached_snapshot_dir(model_name).name
+    except FileNotFoundError, ValueError:
+        # A model from a local folder is not in the cache, and huggingface_hub refuses its path
+        # with a ValueError. Such a model can embed texts, but its vectors cannot be stored.
+        return None
+
+
 def is_e5_model(model_name: str) -> bool:
     """Return True for an E5-family model, which needs a prefix before every text."""
     return model_name.startswith(E5_MODEL_NAME_STARTS)
@@ -80,6 +102,7 @@ class SentenceTransformersEmbedder(Embedder):
         model_name: str | None = None,
         text_role: TextRole = "query",
         load_model: Callable[[str], TextEncoder] = load_sentence_transformer,
+        read_revision: Callable[[str], str | None] = read_cached_revision,
     ) -> None:
         if text_role not in get_args(TextRole):
             raise ValueError(f"text_role must be 'query' or 'passage', got {text_role!r}")
@@ -89,13 +112,29 @@ class SentenceTransformersEmbedder(Embedder):
             self.model_name = model_name
         self.text_role = text_role
         self.load_model = load_model
+        self.read_revision = read_revision
         self.model: TextEncoder | None = None
+        self.revision: str | None = None
 
     def get_model(self) -> TextEncoder:
         """Return the model, loading it on the first call."""
         if self.model is None:
             self.model = self.load_model(self.model_name)
+            # Read now, not when it is asked for: another program may download new weights into
+            # the cache later, while this one still works with the old ones.
+            self.revision = self.read_revision(self.model_name)
         return self.model
+
+    @property
+    def model_revision(self) -> str:
+        """Return the commit hash of the loaded weights; loads the model if it is not loaded yet."""
+        self.get_model()
+        if self.revision is None:
+            raise ValueError(
+                f"embedding model {self.model_name} has no known revision: "
+                "use its full name on the Hugging Face Hub, such as BAAI/bge-m3"
+            )
+        return self.revision
 
     @property
     def vector_size(self) -> int:
@@ -126,6 +165,7 @@ class SentenceTransformersEmbedder(Embedder):
                 convert_to_numpy=True,
                 show_progress_bar=False,
             )
+            check_vectors(rows, len(texts_with_meaning), self.vector_size, self.model_name)
             # tolist() turns NumPy float32 numbers into plain Python floats.
             vector_by_text = dict(zip(texts_with_meaning, rows.tolist(), strict=True))
 

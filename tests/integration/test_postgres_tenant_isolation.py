@@ -30,6 +30,7 @@ from sqlalchemy import Connection, insert, select
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
 from prdrift.adapters.storage.postgres import (
+    SECTION_VECTOR_SIZE,
     AnalysisRunRow,
     PostgresSnapshotStore,
     PullRequestCommentRow,
@@ -40,6 +41,7 @@ from prdrift.adapters.storage.postgres import (
     RequirementSetRow,
     RequirementStatusRow,
     RunDocumentCheckRow,
+    SnapshotSectionRow,
     TenantRow,
     WebhookDeliveryRow,
 )
@@ -460,6 +462,9 @@ def find_local_parents(connection: Connection) -> dict[str, object]:
         "document_id": connection.scalar(
             select(RequirementSetRow.source_document_id).where(RequirementSetRow.id == local_set_id)
         ),
+        "snapshot_id": connection.scalar(
+            select(RequirementSetRow.snapshot_id).where(RequirementSetRow.id == local_set_id)
+        ),
         "repository_id": connection.scalar(
             select(RepositoryRow.id).where(RepositoryRow.tenant_id == LOCAL_TENANT_ID)
         ),
@@ -490,6 +495,17 @@ def make_child_row(child_kind: str, parents: dict[str, object]) -> tuple[type, d
             "decided_by": "pm-other",
             "decided_at": now,
             "decision_source": "pr_command",
+        }
+    if child_kind == "section":
+        return SnapshotSectionRow, {
+            "tenant_id": OTHER_TENANT_ID,
+            "snapshot_id": parents["snapshot_id"],
+            "anchor_id": "p-0000",
+            "text": "x",
+            "model_name": "fake-model",
+            "model_revision": "revision-1",
+            "embedding": [1.0] * SECTION_VECTOR_SIZE,
+            "created_at": now,
         }
     if child_kind == "run":
         return AnalysisRunRow, {
@@ -558,6 +574,7 @@ def make_child_row(child_kind: str, parents: dict[str, object]) -> tuple[type, d
     ("child_kind", "key_name"),
     [
         ("decision", "fk_requirement_decisions"),
+        ("section", "fk_snapshot_sections_tenant_id_snapshot_id_snapshots"),
         ("run", "fk_analysis_runs_tenant_id_repository_id_repositories"),
         ("document_check", "fk_run_document_checks"),
         ("status", "fk_requirement_statuses"),

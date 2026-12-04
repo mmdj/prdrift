@@ -29,6 +29,10 @@ class VectorSizeError(ValueError):
     """
 
 
+class BadVectorError(ValueError):
+    """Vectors that cannot be compared or stored: too many or too few, NaN, Inf or all zeros."""
+
+
 class Embedder(Protocol):
     """Any model that turns texts into vectors of one fixed size.
 
@@ -39,6 +43,16 @@ class Embedder(Protocol):
     # The model the vectors come from. Vectors of different models can never be compared, so it is
     # stored next to every vector.
     model_name: str
+
+    @property
+    @abstractmethod
+    def model_revision(self) -> str:
+        """Return the exact version of the model's weights, for example a commit hash.
+
+        The same model name can get new weights, and their vectors cannot be compared with the
+        old ones, so the revision is stored next to every vector too (ADR-0022).
+        """
+        ...
 
     @property
     @abstractmethod
@@ -53,6 +67,32 @@ class Embedder(Protocol):
         A blank text gets a zero vector: it has no meaning, so it is similar to nothing.
         """
         ...
+
+
+def check_vectors(
+    vectors: Sequence[Sequence[float]] | NDArray[np.floating],
+    expected_count: int,
+    expected_size: int,
+    model_name: str,
+) -> None:
+    """Raise an error that names the model unless the vectors have this count and size, no NaN/Inf.
+
+    One NaN in a stored vector makes every comparison with it NaN, and the search then returns a
+    wrong order without any error. So vectors are checked before anything uses them.
+    """
+    if len(vectors) != expected_count:
+        raise BadVectorError(
+            f"embedding model {model_name}: expected {expected_count} vectors, got {len(vectors)}"
+        )
+    for vector in vectors:
+        vector_size = np.size(vector)
+        if vector_size != expected_size:
+            raise VectorSizeError(
+                f"embedding model {model_name}: expected vectors of {expected_size} numbers, "
+                f"got {vector_size}"
+            )
+        if not np.all(np.isfinite(vector)):
+            raise BadVectorError(f"embedding model {model_name}: a vector contains NaN or Inf")
 
 
 def check_same_size(first_size: int, second_size: int) -> None:

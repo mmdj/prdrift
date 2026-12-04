@@ -15,6 +15,7 @@ dependencies = [
     "numpy>=2.5.5",
     "ollama>=0.6.2",
     "openai>=3.28.0",
+    "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.13.5",
     "python-docx>=1.2.0",

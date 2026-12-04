@@ -214,21 +214,8 @@ docker stop prdrift-db
 docker start prdrift-db
 ```
 
-Open `psql` inside the container and turn on pgvector (once per database):
-
-```bash
-docker exec -it prdrift-db psql -U prdrift -d prdrift
-```
-
-```sql
-CREATE EXTENSION IF NOT EXISTS vector;
-SELECT extname, extversion FROM pg_extension;  -- lists plpgsql and vector
-```
-
-Leave `psql` with `\q`.
-
 Create the tables (Alembic runs every migration in `alembic/versions/` that the database does not
-have yet; the first one creates the tenant `local`):
+have yet; the first one creates the tenant `local`, and `0008` turns on the pgvector extension):
 
 ```bash
 uv run --env-file .env alembic upgrade head
@@ -250,8 +237,8 @@ file back after a run. With `PRDRIFT_STORAGE=postgres`, `prdrift ledger` shows t
 their spending is not in it; see it with `PRDRIFT_STORAGE=files uv run prdrift ledger`.
 
 `uv run --env-file .env alembic downgrade base` removes them again, with all their rows. To see
-the SQL without running it, add `--sql`. To look at one table, open `psql` as above and type
-`\d+ requirements`.
+the SQL without running it, add `--sql`. To look at one table, run
+`docker exec prdrift-db psql -U prdrift -d prdrift -c "\d+ requirements"`.
 
 The database tests in `tests/integration/` need an empty database of their own: they migrate it
 once per run, roll back every test's rows, and drop the tables at the end. Create it once and

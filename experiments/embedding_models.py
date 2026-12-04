@@ -41,6 +41,7 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     INSTALL_HINT,
     SentenceTransformersEmbedder,
     TextEncoder,
+    find_cached_snapshot_dir,
 )
 from prdrift.application.embedder import (
     Embedder,
@@ -234,13 +235,7 @@ def download_model(model_name: str) -> None:
 
 def describe_cached_model(model_name: str) -> tuple[str, float]:
     """Return the cached revision (commit hash) of a model and its size on disk in MB."""
-    from huggingface_hub import try_to_load_from_cache
-
-    config_path = try_to_load_from_cache(model_name, "config.json")
-    if not isinstance(config_path, str):
-        raise FileNotFoundError(f"{model_name} is not in the Hugging Face cache")
-    # The cache keeps every revision in snapshots/{commit hash}/.
-    snapshot_dir = Path(config_path).parent
+    snapshot_dir = find_cached_snapshot_dir(model_name)
     size_bytes = sum(path.stat().st_size for path in snapshot_dir.rglob("*") if path.is_file())
     return snapshot_dir.name, size_bytes / 1_000_000
 
@@ -266,7 +261,11 @@ def measure_model(
         load_seconds = time.perf_counter() - load_started
 
         embedder = SentenceTransformersEmbedder(
-            model_name, text_role="query", load_model=lambda _name: encoder
+            model_name,
+            text_role="query",
+            load_model=lambda _name: encoder,
+            # The report reads the revision itself, with the size on disk.
+            read_revision=lambda _name: None,
         )
         # The first call pays one-off setup costs; it must not count against the speed.
         embedder.embed(["warm-up"])

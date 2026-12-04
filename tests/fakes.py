@@ -265,11 +265,22 @@ class FakeEmbedder(Embedder):
     close. Use it where a test needs vectors, not where it needs similar texts to be similar.
     """
 
-    def __init__(self, vector_size: int = 8, model_name: str = "fake-embedding-model") -> None:
+    def __init__(
+        self,
+        vector_size: int = 8,
+        model_name: str = "fake-embedding-model",
+        model_revision: str = "fake-revision",
+    ) -> None:
         self.model_name = model_name
+        self.revision = model_revision
         self.size = vector_size
         # The texts of every embed() call, in order.
         self.calls: list[list[str]] = []
+
+    @property
+    def model_revision(self) -> str:
+        """Return the revision given at creation."""
+        return self.revision
 
     @property
     def vector_size(self) -> int:

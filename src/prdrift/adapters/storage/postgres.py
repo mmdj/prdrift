@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, ClassVar, get_args
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -108,6 +109,9 @@ DELIVERY_STATUSES: tuple[str, ...] = get_args(DeliveryStatus)
 # Display ids carry three or more digits: the counter never reuses a number, so a long-lived
 # document goes past REQ-999 (ADR-0014). [0-9], not \d: \d may match more than ASCII digits.
 REQ_ID_SQL_PATTERN = "^REQ-[0-9]{3,}$"
+# A pgvector column holds vectors of one size: 1024 numbers, as BAAI/bge-m3 makes them (ADR-0022).
+# A model with another size needs a new column in a new migration.
+SECTION_VECTOR_SIZE = 1024
 
 
 def make_allowed_values_check(column_name: str, allowed_values: tuple[str, ...]) -> str:
@@ -274,6 +278,43 @@ class SnapshotRow(Base):
     # Lists of Anchor and DocComment (domain/models.py) as JSON.
     anchors: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     comments: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime]
+
+
+class SnapshotSectionRow(Base):
+    """One PRD section of a snapshot with its embedding, for the search by meaning (INSERT only).
+
+    Only PRD text is here. Code of a client, its text and its vectors, is never stored (PRD OQ-11).
+    """
+
+    __tablename__ = "snapshot_sections"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "snapshot_id"], ["snapshots.tenant_id", "snapshots.id"]),
+        # Query: the sections of one snapshot for one model and revision. The same section saved
+        # twice keeps one row; a new revision of the model adds its own rows.
+        # There is no vector index (HNSW) on purpose. A search reads one snapshot, usually tens of
+        # sections, so comparing all of them is fast and exact. HNSW is approximate, and it looks
+        # through the sections of every tenant first, so it can miss the ones we search in.
+        UniqueConstraint(
+            "tenant_id",
+            "snapshot_id",
+            "model_name",
+            "model_revision",
+            "anchor_id",
+            name="uq_snapshot_sections_embedded_section",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    tenant_id: Mapped[str]
+    snapshot_id: Mapped[int] = mapped_column(BigInteger)
+    # The anchor of the section's first line in the snapshot.
+    anchor_id: Mapped[str]
+    text: Mapped[str]
+    # Vectors of two models, or of two revisions of one model, are never compared (ADR-0022).
+    model_name: Mapped[str]
+    model_revision: Mapped[str]
+    embedding: Mapped[list[float]] = mapped_column(Vector(SECTION_VECTOR_SIZE))
     created_at: Mapped[datetime]
 
 

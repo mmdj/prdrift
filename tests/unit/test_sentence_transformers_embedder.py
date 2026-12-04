@@ -7,6 +7,7 @@ The last test loads the real default model. It is marked "real_model" and skippe
 import math
 import sys
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,8 +17,14 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     SentenceTransformersEmbedder,
     TextEncoder,
     load_sentence_transformer,
+    read_cached_revision,
 )
-from prdrift.application.embedder import EmbeddingsNotInstalledError, cosine_similarity
+from prdrift.application.embedder import (
+    BadVectorError,
+    EmbeddingsNotInstalledError,
+    VectorSizeError,
+    cosine_similarity,
+)
 
 # Test texts in Hebrew and Russian are written with escapes: no Cyrillic or Hebrew letters in code.
 HEBREW_PRICE_CAP = "\u05d4\u05de\u05d7\u05d9\u05e8 \u05de\u05d5\u05d2\u05d1\u05dc \u05dc-1000"
@@ -65,6 +72,11 @@ class ModelLoaderSpy:
         return self.encoder
 
 
+def read_fake_revision(model_name: str) -> str:
+    """Stand in for the Hugging Face cache, which CI does not have."""
+    return "fake-revision"
+
+
 def make_embedder(
     model_name: str = "sentence-transformers/fake-model", text_role: str = "query"
 ) -> tuple[SentenceTransformersEmbedder, ModelLoaderSpy]:
@@ -73,6 +85,7 @@ def make_embedder(
         model_name=model_name,
         text_role=text_role,  # type: ignore[arg-type]
         load_model=loader,
+        read_revision=read_fake_revision,
     )
     return embedder, loader
 
@@ -194,7 +207,7 @@ def test_the_model_name_comes_from_config_by_default(monkeypatch):
     monkeypatch.setattr(config, "EMBEDDING_MODEL", "intfloat/multilingual-e5-small")
     loader = ModelLoaderSpy(FakeTextEncoder())
 
-    embedder = SentenceTransformersEmbedder(load_model=loader)
+    embedder = SentenceTransformersEmbedder(load_model=loader, read_revision=read_fake_revision)
     embedder.embed(["x"])
 
     assert embedder.model_name == "intfloat/multilingual-e5-small"
@@ -209,7 +222,9 @@ def test_the_default_model_needs_no_prefix(monkeypatch, text_role):
     monkeypatch.setattr(config, "EMBEDDING_MODEL", config.DEFAULT_EMBEDDING_MODEL)
     loader = ModelLoaderSpy(FakeTextEncoder())
 
-    embedder = SentenceTransformersEmbedder(text_role=text_role, load_model=loader)
+    embedder = SentenceTransformersEmbedder(
+        text_role=text_role, load_model=loader, read_revision=read_fake_revision
+    )
     embedder.embed(["price cap"])
 
     assert loader.loaded_model_names == ["BAAI/bge-m3"]
@@ -220,7 +235,9 @@ def test_a_model_without_a_known_size_is_a_clear_error():
     encoder = FakeTextEncoder()
     encoder.get_embedding_dimension = lambda: None  # type: ignore[method-assign]
     embedder = SentenceTransformersEmbedder(
-        model_name="some/model", load_model=ModelLoaderSpy(encoder)
+        model_name="some/model",
+        load_model=ModelLoaderSpy(encoder),
+        read_revision=read_fake_revision,
     )
 
     with pytest.raises(ValueError, match="some/model"):
@@ -242,6 +259,96 @@ def test_the_install_message_is_one_line(monkeypatch):
         load_sentence_transformer("any/model")
 
     assert "\n" not in str(error_info.value)
+
+
+class BrokenTextEncoder(FakeTextEncoder):
+    """Returns the given rows whatever the texts are, as a broken model would."""
+
+    def __init__(self, rows: list[list[float]]) -> None:
+        super().__init__(vector_size=4)
+        self.rows = rows
+
+    def encode(
+        self,
+        inputs: Sequence[str],
+        *,
+        normalize_embeddings: bool,
+        convert_to_numpy: bool,
+        show_progress_bar: bool,
+    ) -> NDArray[np.float32]:
+        return np.array(self.rows, dtype=np.float32)
+
+
+@pytest.mark.parametrize(
+    ("rows", "error_type"),
+    [
+        ([], BadVectorError),
+        ([[1.0, 0.0, 0.0, 0.0]] * 2, BadVectorError),
+        ([[1.0, 0.0, 0.0]], VectorSizeError),
+        ([[math.nan, 0.0, 0.0, 0.0]], BadVectorError),
+        ([[math.inf, 0.0, 0.0, 0.0]], BadVectorError),
+    ],
+    ids=["no row", "too many rows", "short row", "NaN", "Inf"],
+)
+def test_a_broken_model_answer_is_an_error_that_names_the_model(rows, error_type):
+    embedder = SentenceTransformersEmbedder(
+        model_name="broken/model",
+        load_model=ModelLoaderSpy(BrokenTextEncoder(rows)),
+        read_revision=read_fake_revision,
+    )
+
+    with pytest.raises(error_type, match="broken/model"):
+        embedder.embed(["one text"])
+
+
+def test_the_revision_is_the_one_the_model_was_loaded_with():
+    cached_revisions = ["old-revision"]
+    embedder = SentenceTransformersEmbedder(
+        model_name="any/model",
+        load_model=ModelLoaderSpy(FakeTextEncoder()),
+        read_revision=lambda model_name: cached_revisions[-1],
+    )
+    embedder.embed(["one text"])
+
+    # Another program downloads new weights while this one works with the old ones.
+    cached_revisions.append("new-revision")
+
+    assert embedder.model_revision == "old-revision"
+
+
+def test_asking_for_the_revision_loads_the_model():
+    embedder, loader = make_embedder()
+
+    assert embedder.model_revision == "fake-revision"
+    assert loader.loaded_model_names == ["sentence-transformers/fake-model"]
+
+
+def test_a_model_without_a_revision_embeds_but_its_revision_is_an_error():
+    embedder = SentenceTransformersEmbedder(
+        model_name="C:/models/my-model",
+        load_model=ModelLoaderSpy(FakeTextEncoder()),
+        read_revision=lambda model_name: None,
+    )
+
+    assert len(embedder.embed(["one text"])) == 1
+    with pytest.raises(ValueError, match="my-model has no known revision"):
+        _ = embedder.model_revision
+
+
+def test_the_revision_is_the_snapshot_folder_of_the_hugging_face_cache(monkeypatch, tmp_path):
+    config_path = tmp_path / "snapshots" / "5617a9f" / "config.json"
+    # A stand-in module: CI does not install huggingface_hub.
+    fake_hub = SimpleNamespace(try_to_load_from_cache=lambda model_name, file: str(config_path))
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+
+    assert read_cached_revision("any/model") == "5617a9f"
+
+
+def test_a_model_outside_the_cache_has_no_revision(monkeypatch):
+    fake_hub = SimpleNamespace(try_to_load_from_cache=lambda model_name, file: None)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+
+    assert read_cached_revision("any/model") is None
 
 
 @pytest.mark.real_model
