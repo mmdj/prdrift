@@ -21,6 +21,14 @@ class EmbeddingsNotInstalledError(Exception):
     """
 
 
+class EmbeddingServiceError(Exception):
+    """A remote embedding service gave no vectors: a bad token, a limit, an outage or a bad answer.
+
+    The message is one line for a log or a CLI user and never holds the token. A run that gets it
+    fails and can be sent again; it never switches to another model halfway (ADR-0023).
+    """
+
+
 class VectorSizeError(ValueError):
     """Two vectors that should be compared have different sizes.
 
