@@ -59,6 +59,11 @@ jobs:
       - name: Install the exact dependencies from uv.lock
         run: uv sync --locked
 
+      # tree-sitter-language-pack ships without grammars; the code chunker reads them only from
+      # the local cache, so they are downloaded here, before the tests.
+      - name: Download the tree-sitter grammars
+        run: uv run python scripts/download_grammars.py
+
       - name: Lint
         run: uv run ruff check .
 

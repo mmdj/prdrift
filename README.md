@@ -28,8 +28,14 @@ Anthropic need a key in `.env` too (git-ignored). [Ollama](https://ollama.com/) 
 
 ```bash
 uv sync
+uv run python scripts/download_grammars.py
 cp .env.example .env
 ```
+
+The second command downloads the tree-sitter grammars (Python, C#, Java, JavaScript, TypeScript,
+TSX, Go; about 36 MB, once per version of `tree-sitter-language-pack`) into its user cache. A check
+reads them only from there and never from the network; a file in a language without a grammar is
+cut into windows of lines.
 
 Four commands; add `--provider` (`ollama`, `ollama-openai`, `groq`, `cloudflare`, `anthropic`) to
 use another LLM provider for one run, and `--model` for another model of it. `cloudflare` is Cloudflare
@@ -563,7 +569,7 @@ uv run lint-imports
 below its own (`entrypoints` → `adapters` → `application` → `config` → `domain`), `domain` and
 `application` import no I/O library such as httpx or SQLAlchemy, and nothing imports `experiments/`.
 
-CI runs the two ruff checks, mypy, the layer check, pytest and the PRD sync check on every push to
+CI downloads the tree-sitter grammars, then runs the two ruff checks, mypy, the layer check, pytest and the PRD sync check on every push to
 `main` and every pull request, with no live LLM calls
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
