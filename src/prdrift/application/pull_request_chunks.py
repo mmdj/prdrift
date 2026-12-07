@@ -1,0 +1,171 @@
+"""The code of one PR as chunks, embedded and searched in memory for one run (PRD F-10, OQ-11).
+
+Only the files the PR changed are cut, at the head commit, and the chunks that hold a changed line
+are marked, so retrieval can prefer them. The chunks, their text and their vectors live in this
+run's memory only and are never written anywhere (PRD OQ-11, owner decision 2026-12-04): nothing
+of the client's code is stored. The price is embedding the PR's code again in every run;
+experiments/pull_request_chunk_timing.py measures it.
+"""
+
+import logging
+from collections.abc import Callable, Sequence
+from itertools import batched
+
+from pydantic import BaseModel
+
+from prdrift.application.code_chunker import CodeChunker
+from prdrift.application.diff_source import UnusableFileError
+from prdrift.application.embedder import (
+    Embedder,
+    check_vectors,
+    cosine_similarity,
+    rank_by_similarity,
+)
+from prdrift.domain.code_chunks import PullRequestChunk, mark_changed_chunks
+from prdrift.domain.diff import ChangedFile
+
+logger = logging.getLogger(__name__)
+
+# Takes a path in the repository and returns the file's text at the PR's head commit, or None
+# when the file is not there. It may raise UnusableFileError for a file that is not UTF-8 text.
+HeadFileReader = Callable[[str], str | None]
+
+# Texts per embed() call. A batch bounds the memory of one call and lets a long run log progress;
+# the adapters split a batch further when their own limit is lower (Cloudflare: ADR-0023).
+DEFAULT_EMBEDDING_BATCH_SIZE = 32
+
+# A NUL character never appears in source text, but in nearly every binary file.
+NUL_CHARACTER = "\x00"
+
+
+class FoundChunk(BaseModel, frozen=True):
+    """One chunk a search returned, with its similarity to the question."""
+
+    pull_request_chunk: PullRequestChunk
+    # Cosine similarity, from -1.0 to 1.0: 1.0 is the same direction.
+    similarity: float
+
+
+def chunk_pull_request(
+    changed_files: Sequence[ChangedFile],
+    read_head_file: HeadFileReader,
+    chunk_file: CodeChunker,
+) -> list[PullRequestChunk]:
+    """Return the chunks of the changed files that are text at the head commit, in file order.
+
+    The caller passes the files left after ignored_paths and the noise filter (ADR-0015), so only
+    those are read. A deleted file, a binary file and a file that is gone or unusable at the head
+    give no chunks; that is logged, never an error, because the rest of the PR can still be checked.
+    """
+    pull_request_chunks: list[PullRequestChunk] = []
+    chunked_file_count = 0
+    for changed_file in changed_files:
+        text = read_text_to_chunk(changed_file, read_head_file)
+        if text is None:
+            continue
+        chunks = chunk_file(changed_file.path, text)
+        pull_request_chunks.extend(mark_changed_chunks(chunks, changed_file.changed_line_ranges))
+        chunked_file_count += 1
+    changed_chunk_count = sum(chunk.has_changed_lines for chunk in pull_request_chunks)
+    logger.info(
+        "PR code: %d chunks (%d with changed lines) from %d of %d changed files",
+        len(pull_request_chunks),
+        changed_chunk_count,
+        chunked_file_count,
+        len(changed_files),
+    )
+    return pull_request_chunks
+
+
+def read_text_to_chunk(changed_file: ChangedFile, read_head_file: HeadFileReader) -> str | None:
+    """Return the head text of a changed file, or None when the file has no text to chunk."""
+    if changed_file.change_kind == "deleted":
+        logger.debug("%s: deleted by the PR, nothing to chunk", changed_file.path)
+        return None
+    if changed_file.is_binary:
+        logger.debug("%s: binary, nothing to chunk", changed_file.path)
+        return None
+    try:
+        text = read_head_file(changed_file.path)
+    except UnusableFileError as error:
+        logger.warning("%s: not chunked: %s", changed_file.path, error)
+        return None
+    if text is None:
+        logger.warning("%s: changed by the PR but not found at its head commit", changed_file.path)
+        return None
+    if NUL_CHARACTER in text:
+        logger.debug("%s: holds a NUL character, read as binary", changed_file.path)
+        return None
+    return text
+
+
+class PullRequestCodeIndex:
+    """The embedded chunks of one PR, searched in memory; it is never stored.
+
+    Chunks with changed lines come first in the list, and rank_by_similarity() keeps the list
+    order for equal similarities, so a changed chunk wins every tie.
+    """
+
+    def __init__(
+        self, pull_request_chunks: Sequence[PullRequestChunk], vectors: Sequence[Sequence[float]]
+    ) -> None:
+        if len(pull_request_chunks) != len(vectors):
+            raise ValueError(
+                f"got {len(pull_request_chunks)} chunks but {len(vectors)} vectors; "
+                "every chunk needs exactly one vector"
+            )
+        # sorted() is stable: inside each group the chunks keep their file order.
+        order = sorted(
+            range(len(pull_request_chunks)),
+            key=lambda index: not pull_request_chunks[index].has_changed_lines,
+        )
+        self.pull_request_chunks = [pull_request_chunks[index] for index in order]
+        self.vectors = [list(vectors[index]) for index in order]
+
+    def find_nearest(self, query_vector: Sequence[float], limit: int) -> list[FoundChunk]:
+        """Return up to limit chunks, the most similar first; a changed chunk wins a tie."""
+        if limit < 1:
+            raise ValueError(f"limit must be at least 1, got {limit}")
+        if not self.vectors:
+            return []
+        nearest_indexes = rank_by_similarity(query_vector, self.vectors)[:limit]
+        return [
+            FoundChunk(
+                pull_request_chunk=self.pull_request_chunks[index],
+                similarity=cosine_similarity(query_vector, self.vectors[index]),
+            )
+            for index in nearest_indexes
+        ]
+
+
+def embed_pull_request_chunks(
+    pull_request_chunks: Sequence[PullRequestChunk],
+    embedder: Embedder,
+    batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+) -> PullRequestCodeIndex:
+    """Return the chunks with their vectors in an index; every distinct text is embedded once.
+
+    The same text in two places (a copied function, two equal windows) costs one embedding. A PR
+    with no chunks calls the embedder not at all. The embedder should embed in its "passage" role
+    where the model has roles: a chunk is what a question is matched against.
+    """
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be at least 1, got {batch_size}")
+    # dict.fromkeys keeps the first position of every text and drops repeats.
+    distinct_texts = list(dict.fromkeys(chunk.chunk.text for chunk in pull_request_chunks))
+    vector_by_text: dict[str, list[float]] = {}
+    for batch in batched(distinct_texts, batch_size):
+        vectors = embedder.embed(batch)
+        check_vectors(vectors, len(batch), embedder.vector_size, embedder.model_name)
+        vector_by_text.update(zip(batch, vectors, strict=True))
+        logger.debug("PR code: %d of %d texts embedded", len(vector_by_text), len(distinct_texts))
+    if pull_request_chunks:
+        logger.info(
+            "PR code: %d chunks embedded as %d distinct texts with %s",
+            len(pull_request_chunks),
+            len(distinct_texts),
+            embedder.model_name,
+        )
+    return PullRequestCodeIndex(
+        pull_request_chunks, [vector_by_text[chunk.chunk.text] for chunk in pull_request_chunks]
+    )

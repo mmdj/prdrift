@@ -7,6 +7,7 @@ the chunk itself and the two rules that need no parser: windows of lines for a f
 parsed, and cutting a chunk that is too long for the embedding model.
 """
 
+from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -34,6 +35,37 @@ class CodeChunk(BaseModel, frozen=True):
     start_line: int = Field(ge=1)
     end_line: int = Field(ge=1)
     text: str
+
+
+class PullRequestChunk(BaseModel, frozen=True):
+    """A chunk of a file the PR changed, and whether the PR changed any of its lines.
+
+    Retrieval prefers changed chunks: the code a PR touched is what its check is about, and the
+    rest of a changed file is context.
+    """
+
+    chunk: CodeChunk
+    has_changed_lines: bool
+
+
+def overlaps_line_ranges(chunk: CodeChunk, line_ranges: Sequence[tuple[int, int]]) -> bool:
+    """Return True when any range (first and last line, both included) shares a line with the chunk."""
+    return any(
+        first_line <= chunk.end_line and last_line >= chunk.start_line
+        for first_line, last_line in line_ranges
+    )
+
+
+def mark_changed_chunks(
+    chunks: list[CodeChunk], changed_line_ranges: Sequence[tuple[int, int]]
+) -> list[PullRequestChunk]:
+    """Return the chunks in the same order, each marked by whether a changed line is inside it."""
+    return [
+        PullRequestChunk(
+            chunk=chunk, has_changed_lines=overlaps_line_ranges(chunk, changed_line_ranges)
+        )
+        for chunk in chunks
+    ]
 
 
 def has_code_text(text: str) -> bool:
