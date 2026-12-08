@@ -798,3 +798,28 @@ def test_merge_with_the_database_down_is_503_so_it_can_be_sent_again(client):
 
     assert response.status_code == 503
     assert response.json() == {"detail": "storage is not available"}
+
+
+def test_a_cached_not_in_this_pr_from_before_the_rule_is_shown_as_missing(
+    client, github_client, llm_client
+):
+    # ADR-0024: a cache entry written before the rule can hold the model's NOT_IN_THIS_PR under
+    # the same key; it must not reach the comment as a status that only a person sets.
+    post_delivery(client, "pull_request", make_pull_request_payload())
+    settings = app.dependency_overrides[get_settings]()
+    [cache_file] = (settings.data_dir / "check_cache").glob("*.json")
+    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    cached["statuses"][0]["status"] = "NOT_IN_THIS_PR"
+    cache_file.write_text(json.dumps(cached), encoding="utf-8")
+
+    post_delivery(
+        client,
+        "pull_request",
+        make_pull_request_payload(action="reopened"),
+        delivery_id=OTHER_DELIVERY_ID,
+    )
+
+    first_comment = github_client.published[0][2]
+    second_comment = github_client.published[1][2]
+    assert "only a person (PM or lead) sets" not in first_comment
+    assert "only a person (PM or lead) sets" in second_comment

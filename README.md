@@ -84,7 +84,7 @@ run 8691210b...: 868 in / 235 out tokens, 1.0 s, cost n/a (free provider)
 ```
 
 Each line is `requirement | status | reason | line of the diff that proves it`. A status is `DONE`,
-`MISSING`, `CONTRADICTED` (the code does the opposite), `NOT_IN_THIS_PR` or `NEEDS_DECISION` (a
+`MISSING`, `CONTRADICTED` (the code does the opposite), `NOT_IN_THIS_PR` (set only by a person, never by the check; ADR-0024) or `NEEDS_DECISION` (a
 person must decide). The last line is what this check cost.
 
 ## Run the API
@@ -368,7 +368,7 @@ the status with its evidence, and the PR and time it came from. `--out` writes t
 file as UTF-8, and `--version N` builds it for an older version (default: the newest).
 
 The status shown is the latest `DONE` or `CONTRADICTED`, because only these two say what the code
-does: a later PR that does not touch a requirement (`NOT_IN_THIS_PR`) does not hide that it was
+does: a later PR that does not touch a requirement (`MISSING`, or `NOT_IN_THIS_PR` set by a person) does not hide that it was
 done. A requirement with no `DONE` or `CONTRADICTED` shows its latest other status, and one that no
 check has judged shows `NOT CHECKED`. Every published check of every PR counts, open PRs too, and
 the Source cell says "PR #12 (not merged)" for a PR that is not merged yet: its code is not in the

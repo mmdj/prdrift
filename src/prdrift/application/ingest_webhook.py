@@ -117,6 +117,7 @@ from prdrift.domain.pull_request_comment import (
     render_problem_comment,
     render_pull_request_comment,
 )
+from prdrift.domain.status_rules import replace_model_not_in_this_pr
 
 logger = logging.getLogger(__name__)
 
@@ -533,6 +534,9 @@ def check_document(
             logger.warning("run %s: could not save the check cache entry", run_id, exc_info=True)
     else:
         logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
+        # Entries saved before ADR-0024 can hold a NOT_IN_THIS_PR from the model under the same
+        # key; the rule is applied again, and it changes nothing in a newer entry.
+        check_result = replace_model_not_in_this_pr(check_result)
 
     # File storage has no set ids, and it keeps no history either.
     if document_requirements.requirement_set_id is not None:

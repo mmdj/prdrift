@@ -12,13 +12,17 @@ PROMPTS_DIR = REPO_ROOT / "prompts"
 PLACEHOLDER_PATTERN = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 
 
+def get_prompt_path(name: str, version: str, prompts_dir: Path = PROMPTS_DIR) -> Path:
+    """Return the file of one prompt version: <prompts_dir>/<name>/<version>.md."""
+    return prompts_dir / name / f"{version}.md"
+
+
 def load_prompt(name: str, version: str, prompts_dir: Path = PROMPTS_DIR) -> str:
     """Read the prompt template <prompts_dir>/<name>/<version>.md.
 
     Tests pass their own prompts_dir; normal code uses the repo's prompts/ folder.
     """
-    prompt_path = prompts_dir / name / f"{version}.md"
-    return prompt_path.read_text(encoding="utf-8")
+    return get_prompt_path(name, version, prompts_dir).read_text(encoding="utf-8")
 
 
 def fill_prompt(template: str, values: dict[str, str]) -> str:

@@ -1,7 +1,12 @@
 import json
 
 from prdrift.application.accounting import JsonLinesLedger, read_ledger
-from prdrift.application.check_pr import check_pr, format_requirements_for_prompt
+from prdrift.application.check_pr import (
+    GATE_REASON_PREFIX,
+    check_pr,
+    format_requirements_for_prompt,
+)
+from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
 from tests.fakes import FakeLLMClient, make_requirement
 
 
@@ -166,3 +171,76 @@ def test_placeholder_in_a_requirement_does_not_receive_the_diff(tmp_path):
     prompt = fake_client.prompts[0]
     assert "Show {diff} only to admins." in prompt
     assert prompt.count("+secret = 1") == 1
+
+
+def run_check_with_answer(answer_text, requirements, tmp_path):
+    return check_pr(
+        requirements,
+        "+pass",
+        FakeLLMClient(answer_text),
+        run_entries=[],
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
+    )
+
+
+def test_check_pr_turns_a_model_not_in_this_pr_into_missing(tmp_path):
+    # ADR-0024: only a person sets NOT_IN_THIS_PR.
+    answer_text = (
+        '{"statuses": ['
+        '{"req_id": "REQ-001", "status": "MISSING", "reason": "no rate"},'
+        '{"req_id": "REQ-002", "status": "NOT_IN_THIS_PR", "reason": "cap not touched"}'
+        '], "undocumented_behaviour": []}'
+    )
+    requirements = [
+        make_requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional"),
+        make_requirement(req_id="REQ-002", text="Cap at 50.", quote="x", category="limit"),
+    ]
+
+    check_result = run_check_with_answer(answer_text, requirements, tmp_path)
+
+    statuses = [(status.req_id, status.status, status.reason) for status in check_result.statuses]
+    assert statuses == [
+        ("REQ-001", "MISSING", "no rate"),
+        ("REQ-002", "MISSING", MODEL_NOT_IN_THIS_PR_REASON_PREFIX + "cap not touched"),
+    ]
+
+
+def test_a_duplicate_not_in_this_pr_stays_a_gate_problem(tmp_path):
+    answer_text = (
+        '{"statuses": ['
+        '{"req_id": "REQ-001", "status": "NOT_IN_THIS_PR", "reason": "first"},'
+        '{"req_id": "REQ-001", "status": "NOT_IN_THIS_PR", "reason": "second"},'
+        '{"req_id": "REQ-009", "status": "NOT_IN_THIS_PR", "reason": "invented"}'
+        '], "undocumented_behaviour": []}'
+    )
+    requirements = [
+        make_requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional")
+    ]
+
+    check_result = run_check_with_answer(answer_text, requirements, tmp_path)
+
+    statuses = [(status.req_id, status.status, status.reason) for status in check_result.statuses]
+    assert statuses == [
+        ("REQ-001", "NEEDS_DECISION", "gate: more than one status for this requirement")
+    ]
+
+
+def test_the_not_in_this_pr_reason_counts_as_a_gate_change():
+    # Reports count gate changes by GATE_REASON_PREFIX (experiments/baseline.py).
+    assert MODEL_NOT_IN_THIS_PR_REASON_PREFIX.startswith(GATE_REASON_PREFIX)
+
+
+def test_the_gate_log_counts_model_not_in_this_pr(tmp_path, caplog):
+    answer_text = (
+        '{"statuses": ['
+        '{"req_id": "REQ-001", "status": "NOT_IN_THIS_PR", "reason": "other area"}'
+        '], "undocumented_behaviour": []}'
+    )
+    requirements = [
+        make_requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional")
+    ]
+
+    with caplog.at_level("INFO", logger="prdrift.application.check_pr"):
+        run_check_with_answer(answer_text, requirements, tmp_path)
+
+    assert "1 NOT_IN_THIS_PR from the model set to MISSING" in caplog.text

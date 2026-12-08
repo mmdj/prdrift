@@ -12,8 +12,10 @@ SourceKind = Literal["docx", "markdown", "jira"]
 Category = Literal["functional", "limit", "ui", "data", "security", "other"]
 
 # Allowed results of checking one requirement against one PR (PRD F-08).
-# DONE: implemented. CONTRADICTED: the code does the opposite. MISSING: belongs to this PR but not
-# done. NOT_IN_THIS_PR: the PR does not touch it. NEEDS_DECISION: unclear, a human must decide.
+# DONE: implemented. CONTRADICTED: the code does the opposite. MISSING: the check did not find it
+# implemented in this PR. NOT_IN_THIS_PR: a person decided it is not this PR's job; only a person
+# sets it, a model answer NOT_IN_THIS_PR becomes MISSING (ADR-0024). NEEDS_DECISION: unclear, a
+# human must decide.
 Status = Literal["DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NEEDS_DECISION"]
 
 # "REQ-" plus three or more digits: the counter never reuses a number, so a long-lived document

@@ -6,9 +6,10 @@ it by hand. Pure domain code: no I/O, the caller loads the requirements and the 
 
 The status shown is chosen as the feature state is (ADR-0016): a DONE or CONTRADICTED always wins
 over the other statuses, because only these two say what the code does. A later PR that does not
-touch a requirement (NOT_IN_THIS_PR) must not hide that it was done. Inside each of the two groups
-the newest finished run across all PRs of the document wins, and two runs that finished at the same
-time are ordered by run id, so the same data always gives the same checklist. Which runs count
+touch a requirement (MISSING, or NOT_IN_THIS_PR set by a person) must not hide that it was done.
+Inside each of the two groups the newest finished run across all PRs of the document wins, and two
+runs that finished at the same time are ordered by run id, so the same data always gives the same
+checklist. Which runs count
 is decided by the caller when it loads the statuses: today every published run of every PR, open
 ones too, so a PR sees its own check in the checklist at once. ADR-0016 counts only merged PRs for
 the feature state, so each status says whether its PR is merged, and the checklist shows it.

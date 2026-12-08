@@ -3,8 +3,10 @@ from pathlib import Path
 import pytest
 
 from experiments import baseline
+from prdrift.application.check_pr import GATE_REASON_PREFIX
 from prdrift.application.llm_client import LLMProviderError, LLMTimeoutError
-from prdrift.domain.models import CheckResult
+from prdrift.domain.models import CheckResult, RequirementStatus
+from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
 from tests.fakes import FakeLLMClient, make_requirement
 
 REQUIREMENTS = [
@@ -220,3 +222,75 @@ def test_request_too_large_is_recorded_for_the_case_and_does_not_stop_the_run(ca
 
     assert run.error == "LLMProviderError: groq/openai/gpt-oss-20b: Request too large"
     assert run.answers == {}
+
+
+def test_an_unknown_prompt_version_stops_before_any_call(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["baseline.py", "--prompt-version", "v99"])
+
+    with pytest.raises(SystemExit):
+        baseline.parse_arguments()
+
+    assert "no prompt file" in capsys.readouterr().err
+
+
+def test_the_chosen_prompt_version_reaches_check_pr(cases_dir, monkeypatch):
+    seen_versions = []
+
+    def record_check_pr(requirements, diff, llm_client, prompt_version, **keywords):
+        seen_versions.append(prompt_version)
+        return CheckResult(statuses=[], undocumented_behaviour=[])
+
+    monkeypatch.setattr(baseline, "check_pr", record_check_pr)
+
+    baseline.run_one_check(FakeLLMClient(""), REQUIREMENTS, "case1", 1, prompt_version="v1")
+
+    assert seen_versions == ["v1"]
+
+
+def test_case5_is_labelled_missing_since_only_a_person_sets_not_in_this_pr():
+    # Relabelled 2026-12-08 (ADR-0024): the check never answers NOT_IN_THIS_PR.
+    expected = baseline.read_expected_answers()
+
+    assert expected["case5"] == {
+        "REQ-001": "MISSING",
+        "REQ-002": "MISSING",
+        "REQ-003": "MISSING",
+        "EXTRA": False,
+    }
+
+
+def test_a_model_not_in_this_pr_is_counted_apart_from_other_gate_changes():
+    check_result = CheckResult(
+        statuses=[
+            RequirementStatus(
+                req_id="REQ-001",
+                status="MISSING",
+                reason=MODEL_NOT_IN_THIS_PR_REASON_PREFIX + "cap not touched",
+            ),
+            RequirementStatus(
+                req_id="REQ-002",
+                status="NEEDS_DECISION",
+                reason=GATE_REASON_PREFIX + "DONE quote not found in the code after the change",
+            ),
+            RequirementStatus(req_id="REQ-003", status="MISSING", reason="no cap"),
+        ],
+        undocumented_behaviour=[],
+    )
+
+    assert baseline.count_gate_changes(check_result) == 1
+    assert baseline.count_model_not_in_this_pr(check_result) == 1
+
+
+def test_the_report_names_the_prompt_version_and_counts_the_mapping(capsys):
+    run = baseline.CheckRun(
+        "case1", 1, "case1-1", {}, None, gate_change_count=0, model_not_in_this_pr_count=3
+    )
+    result = baseline.ProviderResult("groq", "openai/gpt-oss-20b", runs=[run])
+
+    baseline.print_report([result], repeats=1, prompt_version="v3")
+
+    report = capsys.readouterr().out
+    assert "## check_pr baseline: prompt v3," in report
+    assert "| Gate changes | Model NOT_IN_THIS_PR |" in report
+    [provider_row] = [line for line in report.splitlines() if line.startswith("| groq |")]
+    assert provider_row.endswith("| 0 | 3 |")

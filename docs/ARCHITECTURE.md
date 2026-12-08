@@ -262,7 +262,7 @@ port appears at week 18 only if Jev, Laya, Ollama System One or another decision
 | `Requirement` | `req_id` (a counter assigned by code, never reused; ADR-0014), `quote_key` (sha256 of the normalised quote = identity across versions), text, `quote`, `anchor`, category (list: PRD F-03), `critical`, `ambiguous` + reason, `phase` | The model returns `ExtractedRequirement` (no `req_id`, `quote_key`, anchor); code adds them |
 | `RequirementSet` | snapshot, requirements | one extraction; a person decides on each requirement (`RequirementDecision`, ADR-0018) |
 | `RequirementDecision` | requirement content, `accepted` or `not_a_requirement`, who, when | PR checks use accepted requirements only (F-04) |
-| `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING`, `NOT_IN_THIS_PR`, `NOT_VERIFIED` (evidence may sit in unread files, ADR-0015), `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; `DONE` keeps evidence (file, symbol, quote, head sha). Feature state = latest `DONE` / `CONTRADICTED` from a merged PR, by merge time; other statuses never change it (ADR-0016) |
+| `RequirementStatus` | `DONE`, `CONTRADICTED`, `MISSING` (reason: related code changed / no related code), `NOT_IN_THIS_PR` (set by a person only, ADR-0024), `NOT_VERIFIED` (evidence may sit in unread files, ADR-0015), `DEFERRED(phase)`, `NEEDS_DECISION` | Per requirement per PR; `DONE` keeps evidence (file, symbol, quote, head sha). Feature state = latest `DONE` / `CONTRADICTED` from a merged PR, by merge time; other statuses never change it (ADR-0016) |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
 | `Conflict` | requirement, sources in disagreement (PRD anchor, comment, decision, code), summary | Produced by flow B or A |
 | `ClarificationRequest` | conflict or ambiguity, question, options, links, addressee, status (`open`, `answered`, `expired`) | Posted to tracker + dashboard |
@@ -306,7 +306,7 @@ flowchart TD
     B2 --> B3[Changed files → drop ignored paths and noise<br/>→ assemble diff from merge base, ADR-0015]
     B3 --> B4{Exact cache hit?}
     B4 -- yes --> B11
-    B4 -- no --> B5[Structural skip → NOT_IN_THIS_PR]
+    B4 -- no --> B5[Structural skip → MISSING, no LLM call]
     B5 --> B6[Retrieve code chunks + snapshot sections<br/>multilingual hybrid search]
     B6 --> B7[Triage → batch per tier → LLM statuses with quotes]
     B7 --> B8{Gate: both quotes, paths, lines}

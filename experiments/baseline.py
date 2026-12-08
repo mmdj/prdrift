@@ -40,10 +40,17 @@ from prdrift.application.accounting import (
     read_ledger,
     sum_ledger_entries,
 )
-from prdrift.application.check_pr import GATE_REASON_PREFIX, check_pr
+from prdrift.application.check_pr import (
+    GATE_REASON_PREFIX,
+    PROMPT_NAME,
+    PROMPT_VERSION,
+    check_pr,
+)
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
+from prdrift.application.prompt_loader import get_prompt_path
 from prdrift.domain.models import CheckResult, Requirement, Status
 from prdrift.domain.requirements import validate_stored_requirement
+from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +136,9 @@ class CheckRun:
     error: str | None
     # Statuses the check_pr gate turned into NEEDS_DECISION.
     gate_change_count: int
+    # Model answers NOT_IN_THIS_PR the gate turned into MISSING (ADR-0024). Kept apart from
+    # gate_change_count, so that column still means "a status the model could not prove".
+    model_not_in_this_pr_count: int = 0
 
 
 @dataclass
@@ -163,16 +173,35 @@ def get_answers(check_result: CheckResult, case_name: str) -> dict[str, str | bo
 
 
 def count_gate_changes(check_result: CheckResult) -> int:
-    """Count the statuses that the check_pr gate set, not the model."""
+    """Count the statuses the check_pr gate set because the model's status was not proven."""
     return sum(
         1
         for requirement_status in check_result.statuses
         if requirement_status.reason.startswith(GATE_REASON_PREFIX)
+        and not is_model_not_in_this_pr(requirement_status.reason)
     )
 
 
+def count_model_not_in_this_pr(check_result: CheckResult) -> int:
+    """Count the model answers NOT_IN_THIS_PR that the gate turned into MISSING (ADR-0024)."""
+    return sum(
+        1
+        for requirement_status in check_result.statuses
+        if is_model_not_in_this_pr(requirement_status.reason)
+    )
+
+
+def is_model_not_in_this_pr(reason: str) -> bool:
+    """Return True if the gate wrote this reason when it turned NOT_IN_THIS_PR into MISSING."""
+    return reason.startswith(MODEL_NOT_IN_THIS_PR_REASON_PREFIX)
+
+
 def call_check_pr_once_more_after_rate_limit(
-    requirements: list[Requirement], diff: str, llm_client: LLMClient, run_id: str
+    requirements: list[Requirement],
+    diff: str,
+    llm_client: LLMClient,
+    run_id: str,
+    prompt_version: str = PROMPT_VERSION,
 ) -> CheckResult:
     """Call check_pr; after a rate limit with a short retry-after time, wait and try once more.
 
@@ -189,6 +218,7 @@ def call_check_pr_once_more_after_rate_limit(
             requirements,
             diff,
             llm_client,
+            prompt_version=prompt_version,
             run_id=run_id,
             run_entries=run_entries,
             ledger=ledger,
@@ -208,6 +238,7 @@ def call_check_pr_once_more_after_rate_limit(
             requirements,
             diff,
             llm_client,
+            prompt_version=prompt_version,
             run_id=run_id,
             run_entries=run_entries,
             ledger=ledger,
@@ -215,14 +246,18 @@ def call_check_pr_once_more_after_rate_limit(
 
 
 def run_one_check(
-    llm_client: LLMClient, requirements: list[Requirement], case_name: str, repeat: int
+    llm_client: LLMClient,
+    requirements: list[Requirement],
+    case_name: str,
+    repeat: int,
+    prompt_version: str = PROMPT_VERSION,
 ) -> CheckRun:
     """Check one case once; a broken answer or a temporary provider failure is recorded, not raised."""
     diff = (CASES_DIR / f"{case_name}.diff").read_text(encoding="utf-8")
     run_id = new_run_id()
     try:
         check_result = call_check_pr_once_more_after_rate_limit(
-            requirements, diff, llm_client, run_id
+            requirements, diff, llm_client, run_id, prompt_version
         )
     except (*ANSWER_ERRORS, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server mean a wrong key, model or URL: a setup error,
@@ -248,18 +283,24 @@ def run_one_check(
         answers=get_answers(check_result, case_name),
         error=None,
         gate_change_count=count_gate_changes(check_result),
+        model_not_in_this_pr_count=count_model_not_in_this_pr(check_result),
     )
 
 
 def run_provider(
-    llm_client: LLMClient, requirements: list[Requirement], repeats: int
+    llm_client: LLMClient,
+    requirements: list[Requirement],
+    repeats: int,
+    prompt_version: str = PROMPT_VERSION,
 ) -> ProviderResult:
     """Check every case the given number of times with one client."""
     result = ProviderResult(llm_client.provider, llm_client.model, runs=[])
     for repeat in range(1, repeats + 1):
         for case_name in EXPECTED:
             logger.info("%s: %s, repeat %d", llm_client.provider, case_name, repeat)
-            result.runs.append(run_one_check(llm_client, requirements, case_name, repeat))
+            result.runs.append(
+                run_one_check(llm_client, requirements, case_name, repeat, prompt_version)
+            )
     return result
 
 
@@ -354,14 +395,15 @@ def build_table_row(
         tokens_text, seconds_text, cost_text = "—", "— | —", "—"
     error_count = sum(1 for run in result.runs if run.error is not None)
     gate_change_count = sum(run.gate_change_count for run in result.runs)
+    model_not_in_this_pr_count = sum(run.model_not_in_this_pr_count for run in result.runs)
     return (
         f"| {result.provider} | {result.model} | {score}/{CHECK_COUNT} "
         f"| {compute_self_consistency(result.runs, repeats)} | {tokens_text} | {cost_text} "
-        f"| {seconds_text} | {error_count} | {gate_change_count} |"
+        f"| {seconds_text} | {error_count} | {gate_change_count} | {model_not_in_this_pr_count} |"
     )
 
 
-def print_report(results: list[ProviderResult], repeats: int) -> None:
+def print_report(results: list[ProviderResult], repeats: int, prompt_version: str) -> None:
     """Print the Markdown table, then the wrong checks and errors of every provider."""
     entries: list[LedgerEntry] = read_ledger(config.DATA_DIR / LEDGER_FILE_NAME)
     run_ids = {run.run_id for result in results for run in result.runs}
@@ -373,12 +415,15 @@ def print_report(results: list[ProviderResult], repeats: int) -> None:
         run_id: sum_ledger_entries(run_entries) for run_id, run_entries in entries_by_run_id.items()
     }
 
-    print(f"\n## check_pr baseline: {len(EXPECTED)} cases, {repeats} repeat(s), per PR\n")
+    print(
+        f"\n## check_pr baseline: prompt {prompt_version}, {len(EXPECTED)} cases, "
+        f"{repeats} repeat(s), per PR\n"
+    )
     print(
         "| Provider | Model | Score (repeat 1) | Self-consistency | Median tokens in / out "
-        "| Median $ | Median s | p95 s | Errors | Gate changes |"
+        "| Median $ | Median s | p95 s | Errors | Gate changes | Model NOT_IN_THIS_PR |"
     )
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for result in results:
         print(build_table_row(result, totals_by_run_id, repeats))
 
@@ -397,7 +442,7 @@ def print_report(results: list[ProviderResult], repeats: int) -> None:
 
 
 def parse_arguments() -> argparse.Namespace:
-    """Read --providers and --repeats; stop with a usage message on bad input."""
+    """Read --providers, --repeats and --prompt-version; stop with a usage message on bad input."""
     parser = argparse.ArgumentParser(description="Cost and quality baseline of check_pr.")
     parser.add_argument(
         "--providers",
@@ -405,6 +450,11 @@ def parse_arguments() -> argparse.Namespace:
         help="comma-separated provider names (default: all)",
     )
     parser.add_argument("--repeats", type=int, default=1, help="runs per case (default: 1)")
+    parser.add_argument(
+        "--prompt-version",
+        default=PROMPT_VERSION,
+        help=f"check_pr prompt version, a file in prompts/check_pr/ (default: {PROMPT_VERSION})",
+    )
     arguments = parser.parse_args()
     arguments.providers = [name.strip() for name in arguments.providers.split(",") if name.strip()]
     unknown_providers = [name for name in arguments.providers if name not in DEFAULT_MODELS]
@@ -412,6 +462,10 @@ def parse_arguments() -> argparse.Namespace:
         parser.error(f"unknown provider(s): {', '.join(unknown_providers)}")
     if arguments.repeats < 1:
         parser.error("--repeats must be 1 or more")
+    # Checked before any paid call: a typo must stop the run, not fail on every case.
+    prompt_path = get_prompt_path(PROMPT_NAME, arguments.prompt_version)
+    if not prompt_path.is_file():
+        parser.error(f"no prompt file {prompt_path}")
     return arguments
 
 
@@ -429,11 +483,13 @@ def main() -> None:
     results: list[ProviderResult] = []
     try:
         for llm_client in llm_clients:
-            results.append(run_provider(llm_client, requirements, arguments.repeats))
+            results.append(
+                run_provider(llm_client, requirements, arguments.repeats, arguments.prompt_version)
+            )
     finally:
         # Also on a stopping error: finished providers (and their paid calls) are still reported.
         if results:
-            print_report(results, arguments.repeats)
+            print_report(results, arguments.repeats, arguments.prompt_version)
 
 
 if __name__ == "__main__":
