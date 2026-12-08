@@ -365,6 +365,16 @@ class AccountedEmbedder(Embedder):
         # sha256 over every text sent, in order: shows that two runs embedded the same input.
         self.input_hasher = hashlib.sha256()
 
+    def close(self) -> None:
+        """Leave the wrapped embedder open: the run only borrows it, its owner closes it.
+
+        The wrapper lives for one run, the embedder it wraps is shared by many runs. Closing it
+        here would close the HTTP client of the Cloudflare embedder for every later run, so the
+        code that made the embedder with make_embedder() calls its close().
+        """
+        # An explicit return: an empty body would make the method abstract for mypy.
+        return
+
     @property
     def model_revision(self) -> str:
         """Return the revision of the wrapped embedder."""

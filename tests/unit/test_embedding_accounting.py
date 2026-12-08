@@ -164,6 +164,21 @@ def test_the_wrapper_keeps_the_model_of_the_embedder():
     assert embedder.embed(["abc"]) == inner.embed(["abc"])
 
 
+def test_closing_the_wrapper_leaves_the_shared_embedder_open():
+    class ClosableEmbedder(FakeEmbedder):
+        is_closed = False
+
+        def close(self) -> None:
+            self.is_closed = True
+
+    shared_embedder = ClosableEmbedder()
+    AccountedEmbedder(shared_embedder, new_run_id()).close()
+
+    assert not shared_embedder.is_closed
+    # The next run wraps the same embedder and can still embed.
+    assert AccountedEmbedder(shared_embedder, new_run_id()).embed(["abc"])
+
+
 def test_the_same_texts_give_the_same_input_hash_and_their_order_matters():
     def hash_of(*calls: list[str]) -> str:
         embedder = AccountedEmbedder(FakeEmbedder(), new_run_id())
