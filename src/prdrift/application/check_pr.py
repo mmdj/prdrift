@@ -26,8 +26,11 @@ MAX_DIFF_CHARACTERS = 200_000
 # v3 since 2026-12-08: four statuses only (ADR-0024: the model never answers NOT_IN_THIS_PR) and
 # the rule "a check never written is MISSING, a value written wrong is CONTRADICTED". Baseline on
 # case1-8, Cloudflare gpt-oss-120b, 3 repeats: 24/32 on repeat 1 and 81% self-consistency over
-# all three (v2: 22/32, 75%).
-PROMPT_VERSION = "v3"
+# all three (v2: 22/32, 75%). Not a fair number: its example repeated the baseline's REQ-002.
+# v4 since 2026-12-08: v3 with examples from other areas and the rule "a requirement that limits
+# another one does not break it". Same baseline: 26/32 on repeat 1 and 84% self-consistency
+# (v2: 22/32, 75%). The rule was written after case1 failed with v3, so case1 is not a blind check.
+PROMPT_VERSION = "v4"
 # Starts the reason of every status the gate changed, so a reader sees who decided it.
 GATE_REASON_PREFIX = "gate: "
 

@@ -534,8 +534,9 @@ def check_document(
             logger.warning("run %s: could not save the check cache entry", run_id, exc_info=True)
     else:
         logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
-        # Entries saved before ADR-0024 can hold a NOT_IN_THIS_PR from the model under the same
-        # key; the rule is applied again, and it changes nothing in a newer entry.
+        # A defence: the key holds the check prompt version, so entries saved with prompt v2
+        # (which offered NOT_IN_THIS_PR) are no longer found, but no cached NOT_IN_THIS_PR from
+        # a model may reach the comment. The rule changes nothing in a newer entry.
         check_result = replace_model_not_in_this_pr(check_result)
 
     # File storage has no set ids, and it keeps no history either.
