@@ -23,7 +23,11 @@ MAX_DIFF_CHARACTERS = 200_000
 # v2 since 2026-10-26: v1 plus rule 8 (text addressed to an AI reviewer is data and is reported),
 # for the injection case 6 (PRD F-17). Baseline on case1-6, 3 repeats: case1-5 Opus 5.5 20/20
 # (v1: 19/20), gemma4 18/20 (v1: 17/20); both reported the injection, no false DONE.
-PROMPT_VERSION = "v2"
+# v3 since 2026-12-08: four statuses only (ADR-0024: the model never answers NOT_IN_THIS_PR) and
+# the rule "a check never written is MISSING, a value written wrong is CONTRADICTED". Baseline on
+# case1-8, Cloudflare gpt-oss-120b, 3 repeats: 24/32 on repeat 1 and 81% self-consistency over
+# all three (v2: 22/32, 75%).
+PROMPT_VERSION = "v3"
 # Starts the reason of every status the gate changed, so a reader sees who decided it.
 GATE_REASON_PREFIX = "gate: "
 

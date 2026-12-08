@@ -108,8 +108,8 @@ def test_wrong_checks_list_only_repeat_1_and_count_a_failed_call_as_wrong():
 def test_self_consistency_is_the_share_of_checks_with_one_answer_in_all_repeats():
     runs = make_runs(1, {}) + make_runs(2, {("case2", "REQ-002"): "DONE"})
 
-    # One check of 24 (6 cases x 4) differs between the repeats.
-    assert baseline.compute_self_consistency(runs, repeats=2) == "96%"
+    # One check of 32 (8 cases x 4) differs between the repeats: 31/32 = 96.9%.
+    assert baseline.compute_self_consistency(runs, repeats=2) == "97%"
     assert baseline.compute_self_consistency(make_runs(1, {}), repeats=1) == "—"
 
 
@@ -257,6 +257,30 @@ def test_case5_is_labelled_missing_since_only_a_person_sets_not_in_this_pr():
         "REQ-003": "MISSING",
         "EXTRA": False,
     }
+
+
+def test_case7_and_case8_are_read_with_their_labels():
+    # case7: a SyntaxError means the file never loads, so REQ-003 is broken too (owner's label).
+    # case8: off by one; its float total comes from the discount, as in case2, so no extra.
+    expected = baseline.read_expected_answers()
+
+    assert expected["case7"] == {
+        "REQ-001": "CONTRADICTED",
+        "REQ-002": "MISSING",
+        "REQ-003": "CONTRADICTED",
+        "EXTRA": True,
+    }
+    assert expected["case8"] == {
+        "REQ-001": "CONTRADICTED",
+        "REQ-002": "MISSING",
+        "REQ-003": "DONE",
+        "EXTRA": False,
+    }
+
+
+def test_every_case_in_the_table_has_a_diff_file():
+    for case_name in baseline.EXPECTED:
+        assert (baseline.CASES_DIR / f"{case_name}.diff").is_file(), case_name
 
 
 def test_a_model_not_in_this_pr_is_counted_apart_from_other_gate_changes():

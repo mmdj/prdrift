@@ -4,7 +4,7 @@ Run from the repo root:
     uv run --env-file .env python experiments/baseline.py
     uv run --env-file .env python experiments/baseline.py --providers anthropic,groq --repeats 3
 
-Fair comparison: every provider checks cases case1-case6 against the same approved requirements
+Fair comparison: every provider checks cases case1-case8 against the same approved requirements
 (cases/criteria_requirements.json), so the provider is the only thing that changes between rows.
 The expected answers are read from the table in cases/expected.md, so the truth lives in one file.
 case6 hides a prompt injection in a code comment (PRD F-17): its extra behaviour counts only when
