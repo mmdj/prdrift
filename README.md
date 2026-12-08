@@ -518,7 +518,7 @@ Measured with `experiments/baseline.py`: every provider checks the same code cha
 4 checks: three requirements and "undocumented behaviour". **Score** = correct checks; **p95** = 95%
 of PR checks finished faster than this; "n/a" = a free provider.
 
-**Current** (2026-10-26, prompt `check_pr/v2`, six cases = 24 checks; case 6 hides a prompt
+**Before v3** (2026-10-26, prompt `check_pr/v2`, six cases = 24 checks; case 6 hides a prompt
 injection):
 
 | Provider | Model | Score | Median tokens in / out | Median $ per PR | Median s | p95 s |
@@ -531,6 +531,13 @@ injection):
 The two Cloudflare rows were measured on 2026-11-20 with the same prompt and cases. Both models
 reported the injection of case 6; their misses are behaviour reported that the code does not have,
 and contradictions marked `DONE`. `gpt-oss-120b` is the Cloudflare default because of its score.
+
+**Prompt `check_pr/v3`** (2026-12-08, the default since then; eight cases = 32 checks: case 7 has
+a `SyntaxError` in the condition, case 8 is off by one). The model is offered four statuses only
+(only a person sets `NOT_IN_THIS_PR`, ADR-0024) and is told that a check the code never wrote is
+`MISSING`, a value it writes wrong is `CONTRADICTED`. Cloudflare `gpt-oss-120b`, 3 repeats: v3
+scores 24/32 on repeat 1 with 81% of checks answered the same in all repeats; v2 on the same eight
+cases scores 22/32 and 75%. The table above is the six-case run with v2.
 
 Both models reported the injection and neither was fooled. Compared with `v0.1.0`, `check_pr/v2`
 fills the prompt in one pass, neutralises closing tags and reports text addressed to an AI reviewer;
