@@ -109,6 +109,9 @@ class SentenceTransformersEmbedder(Embedder):
     The model is loaded once, on the first text to embed, not when the object is created.
     """
 
+    # Runs on this machine: no text leaves it, and no call costs money.
+    provider = "local"
+
     def __init__(
         self,
         model_name: str | None = None,

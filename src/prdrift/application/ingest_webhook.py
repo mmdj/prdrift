@@ -41,8 +41,10 @@ from prdrift.application.accounting import (
     LOCAL_TENANT_ID,
     Ledger,
     LedgerEntry,
+    choose_entries_of_kind,
     new_run_id,
     sum_ledger_entries,
+    summarize_embedding_cost,
 )
 from prdrift.application.check_cache import CheckCache, make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
@@ -389,7 +391,7 @@ def ingest_repository_document(
 
     The ingest runs even when requirements are accepted: a changed file must become a new
     version that someone can decide on, and an unchanged one costs no LLM call. Its LLM call, if
-    any, adds a ledger entry to progress.llm_entries.
+    any, adds a ledger entry to progress.ledger_entries.
     """
     document = DocumentKey(name=repository_path, repository=repository)
     ingest_result = ingest_document(
@@ -405,7 +407,7 @@ def ingest_repository_document(
         snapshot_readers=storage.snapshot_readers,
         tenant_id=tenant_id,
         # The ledger entries of this run, in memory, for the cost in the footer.
-        run_entries=progress.llm_entries,
+        run_entries=progress.ledger_entries,
         # The same lock object as the PR's, keyed by the document: two PRs that link one prd: file
         # extract it once. The PR lock stays held meanwhile; a run holds at most one document at a
         # time, so two runs never wait for each other in a circle.
@@ -443,7 +445,7 @@ def ingest_task_document(
         document=document,
         snapshot_store=storage.snapshot_store,
         tenant_id=tenant_id,
-        run_entries=progress.llm_entries,
+        run_entries=progress.ledger_entries,
         ingest_lock=storage.pull_request_lock,
     )
     document_requirements = choose_ingested_requirements(
@@ -487,7 +489,7 @@ def check_document(
 ) -> DocumentCheckResult:
     """Check the diff against one PRD's requirements, or take the same check from the exact cache.
 
-    Every LLM call made here adds its ledger entry to progress.llm_entries; a cached step adds
+    Every LLM call made here adds its ledger entry to progress.ledger_entries; a cached step adds
     none. A check against a stored set adds a record to progress.document_checks for the history.
     """
     document_name = document_requirements.document_name
@@ -520,7 +522,7 @@ def check_document(
             llm_client,
             prompt_version=check_prompt_version,
             run_id=run_id,
-            run_entries=progress.llm_entries,
+            run_entries=progress.ledger_entries,
             ledger=storage.ledger,
         )
         try:
@@ -560,7 +562,11 @@ def make_document_check_result(
 
 
 def compute_run_cost(run_entries: list[LedgerEntry]) -> float | None:
-    """Return what the run cost in USD; None for a free provider or a call without token counts."""
+    """Return what the entries cost in USD; None for a free provider or a call without token counts.
+
+    Given all of a run's entries, it is what the run cost, embeddings included (the stored run).
+    Given only its LLM calls, it is the LLM part the PR comment footer shows next to the model.
+    """
     # A run that took everything from the caches made no call, and that means $0, not "unknown".
     if not run_entries:
         return 0.0
@@ -669,7 +675,10 @@ def build_checks_comment(
         run_id=run_id,
         provider=llm_client.provider,
         model=llm_client.model,
-        cost_usd=compute_run_cost(progress.llm_entries),
+        # The LLM calls only: the footer names the LLM's provider and model next to this cost,
+        # so "free provider" must not turn into "$0.0000" because of a local embedder.
+        cost_usd=compute_run_cost(choose_entries_of_kind(progress.ledger_entries, "llm")),
+        embedding_cost=summarize_embedding_cost(progress.ledger_entries),
         decision_message=decision_message,
         task_key=task_key,
         skipped_document_names=skipped_document_names,
@@ -1043,8 +1052,8 @@ def make_run_record(
         model=llm_client.model,
         outcome=outcome,
         error_type=error_type,
-        made_llm_call=bool(progress.llm_entries),
-        cost_usd=compute_run_cost(progress.llm_entries),
+        made_llm_call=bool(choose_entries_of_kind(progress.ledger_entries, "llm")),
+        cost_usd=compute_run_cost(progress.ledger_entries),
         started_at=progress.started_at,
         finished_at=datetime.now(UTC),
         document_checks=document_checks,

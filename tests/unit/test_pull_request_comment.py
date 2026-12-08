@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 
+from prdrift.domain.cost import EmbeddingCost
 from prdrift.domain.models import (
     CheckResult,
     DocumentCheckResult,
@@ -177,6 +178,29 @@ def test_a_run_with_no_llm_call_costs_zero_on_a_free_provider_too():
     footer = render([make_status()], cost_usd=0.0, provider="ollama").splitlines()[-1]
 
     assert "cost $0.0000" in footer
+
+
+def test_the_embeddings_cost_is_shown_apart_and_free_stays_free():
+    document_check = make_document_check("docs/prd.md", [make_status()])
+    body = render_pull_request_comment(
+        [document_check],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="cloudflare",
+        model="@cf/openai/gpt-oss-120b",
+        cost_usd=None,
+        embedding_cost=EmbeddingCost(provider="local", model="BAAI/bge-m3", cost_usd=0.0),
+    )
+
+    footer = body.splitlines()[-1]
+    assert footer.endswith(
+        "cloudflare/@cf/openai/gpt-oss-120b · cost n/a (free provider) · "
+        "embeddings local/BAAI/bge-m3 cost $0.0000</sub>"
+    )
+
+
+def test_a_run_without_embeddings_has_no_embeddings_in_the_footer():
+    assert "embeddings" not in render([make_status()]).splitlines()[-1]
 
 
 def test_a_long_body_is_cut_with_a_note_and_keeps_the_footer():

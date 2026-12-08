@@ -5,6 +5,7 @@ vectors are closest to it. Code is not here: its text and vectors live in memory
 (PRD OQ-11), where rank_by_similarity() in embedder.py is enough.
 """
 
+import logging
 import math
 from abc import abstractmethod
 from collections.abc import Sequence
@@ -14,6 +15,8 @@ from pydantic import BaseModel
 
 from prdrift.application.embedder import BadVectorError, Embedder, check_vectors
 from prdrift.application.snapshot_store import DocumentKey
+
+logger = logging.getLogger(__name__)
 
 # Rounding inside a model moves the length of its vectors a little away from 1.
 VECTOR_LENGTH_TOLERANCE = 0.01
@@ -114,3 +117,33 @@ def check_search_input(
     if limit < 0:
         raise ValueError(f"limit must not be negative, got {limit}")
     check_searchable_vectors([query_vector], expected_size, model)
+
+
+def search_sections(
+    section_index: SectionIndex,
+    embedder: Embedder,
+    tenant_id: str,
+    version: DocumentVersion,
+    question: str,
+    limit: int,
+) -> list[FoundSection]:
+    """Embed the question and return up to limit sections of the version, the closest first.
+
+    Only sections embedded by this embedder's model and revision are searched (ADR-0022,
+    ADR-0023 point 3). After a switch of PRDRIFT_EMBEDDER the stored vectors belong to the other
+    model: they are never used, the answer is empty, and a WARNING says the sections need to be
+    embedded again with this model.
+    """
+    model = EmbeddingModelKey.from_embedder(embedder)
+    query_vector = embedder.embed([question])[0]
+    found_sections = section_index.find_nearest(tenant_id, version, model, query_vector, limit)
+    if not found_sections and limit > 0:
+        logger.warning(
+            "document %s v%d has no sections embedded with %s (revision %s); vectors of another "
+            "embedder are never used: embed the sections again with this one",
+            version.document.name,
+            version.version_number,
+            model.name,
+            model.revision,
+        )
+    return found_sections

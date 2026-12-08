@@ -25,7 +25,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from prdrift.domain.cost import format_cost
+from prdrift.domain.cost import EmbeddingCost, format_cost, format_embedding_cost
 from prdrift.domain.models import (
     DocumentCheckResult,
     Requirement,
@@ -405,6 +405,7 @@ def render_pull_request_comment(
     provider: str,
     model: str,
     cost_usd: float | None,
+    embedding_cost: EmbeddingCost | None = None,
     decision_message: str | None = None,
     task_key: str | None = None,
     skipped_document_names: Sequence[str] = (),
@@ -415,6 +416,8 @@ def render_pull_request_comment(
     decision_message is the answer to /drift approve or /drift reject, shown above the sections.
     skipped_document_names are the documents linked by paths that the Jira card task_key replaced.
     checklist_sections come after the sections, one per document with an approved list.
+    cost_usd is the cost of the LLM calls; embedding_cost, when the run embedded texts, is shown
+    after it on its own (ADR-0023 point 8).
     """
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
     heading = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n"
@@ -432,8 +435,11 @@ def render_pull_request_comment(
     # run_id, provider and model are ours, not the model's, so they go in as they are.
     footer = (
         f"<sub>PRDrift · commit `{head_sha[:SHORT_COMMIT_SHA_CHARACTERS]}` · run `{run_id}` · "
-        f"{provider}/{model} · {format_cost(cost_usd, provider, model)}</sub>"
+        f"{provider}/{model} · {format_cost(cost_usd, provider, model)}"
     )
+    if embedding_cost is not None:
+        footer += f" · {format_embedding_cost(embedding_cost)}"
+    footer += "</sub>"
     if checklist_sections:
         full_checklists = render_checklist_sections(checklist_sections, is_cut=False)
         with_checklists = f"{main_part}\n\n{full_checklists}"

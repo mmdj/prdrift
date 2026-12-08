@@ -265,6 +265,9 @@ class FakeEmbedder(Embedder):
     close. Use it where a test needs vectors, not where it needs similar texts to be similar.
     """
 
+    # Like the local model: nothing leaves the machine and nothing costs money.
+    provider = "local"
+
     def __init__(
         self,
         vector_size: int = 8,

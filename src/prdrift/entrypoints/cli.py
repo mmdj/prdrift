@@ -47,8 +47,10 @@ from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
+    CallKind,
     LedgerEntry,
     LedgerTotals,
+    choose_entries_of_kind,
     iterate_ledger_entries,
     new_run_id,
     sum_ledger_entries,
@@ -337,6 +339,28 @@ def format_run_summary(run_id: str, totals: LedgerTotals, provider: str, model: 
     return (
         f"run {run_id}: {totals.input_tokens} in / {totals.output_tokens} out tokens, "
         f"{seconds:.1f} s, {format_cost(totals.cost_usd, provider, model)}"
+    )
+
+
+def format_embedding_summary(embedding_entries: list[LedgerEntry]) -> str:
+    """Return the line of a run's embeddings, apart from its LLM calls (ADR-0023 point 8).
+
+    The local model counts no tokens: the line says so instead of "0 in tokens", which would read
+    as a count.
+    """
+    totals = sum_ledger_entries(embedding_entries)
+    provider = embedding_entries[0].provider
+    model = embedding_entries[0].model
+    if all(entry.input_tokens is None for entry in embedding_entries):
+        token_text = "tokens not counted"
+    else:
+        token_text = f"{totals.input_tokens} in tokens"
+    if any(entry.token_count_note for entry in embedding_entries):
+        token_text += " (estimated)"
+    seconds = totals.total_duration_ms / 1000
+    return (
+        f"embeddings ({provider}/{model}): {token_text}, {seconds:.1f} s, "
+        f"{format_cost(totals.cost_usd, provider, model)}"
     )
 
 
@@ -660,18 +684,31 @@ def run_check(arguments: argparse.Namespace) -> None:
 
     # The entries in memory, not the ledger read back: an entry that could not be written
     # (accounting.py logged it) does not change what this check cost.
+    llm_entries = choose_entries_of_kind(run_entries, "llm")
     print(
         format_run_summary(
-            run_id, sum_ledger_entries(run_entries), llm_client.provider, llm_client.model
+            run_id, sum_ledger_entries(llm_entries), llm_client.provider, llm_client.model
         )
     )
+    embedding_entries = choose_entries_of_kind(run_entries, "embedding")
+    if embedding_entries:
+        print(format_embedding_summary(embedding_entries))
 
 
-def format_ledger_line(provider: str, model: str, totals: LedgerTotals) -> str:
-    """Return one line of "prdrift ledger": calls, tokens, money and median time of one model."""
+def format_ledger_line(call_kind: CallKind, provider: str, model: str, totals: LedgerTotals) -> str:
+    """Return one line of "prdrift ledger": calls, tokens, money and median time of one model.
+
+    An embedding line starts with "embeddings |", so its cost is never read as an LLM cost; one
+    embedding "call" there is the embeddings of one run.
+    """
     median_seconds = totals.median_duration_ms / 1000
+    if call_kind == "embedding":
+        kind_prefix = "embeddings | "
+    else:
+        kind_prefix = ""
     return (
-        f"{provider} | {model} | {totals.call_count} calls, {totals.failed_call_count} failed"
+        f"{kind_prefix}{provider} | {model} | {totals.call_count} calls, "
+        f"{totals.failed_call_count} failed"
         f" | {totals.input_tokens} in / {totals.output_tokens} out tokens"
         f" | {format_cost(totals.cost_usd, provider, model)} | median {median_seconds:.1f} s"
     )
@@ -685,8 +722,8 @@ def run_ledger(arguments: argparse.Namespace) -> None:
     if not totals_by_model:
         print("ledger is empty")
         return
-    for (provider, model), totals in totals_by_model.items():
-        print(format_ledger_line(provider, model, totals))
+    for (call_kind, provider, model), totals in totals_by_model.items():
+        print(format_ledger_line(call_kind, provider, model, totals))
 
 
 def run_import_ledger(arguments: argparse.Namespace) -> None:

@@ -3,6 +3,11 @@
 Run from the repo root (needs the optional group; the first run downloads every model):
     uv run --extra embeddings python experiments/embedding_models.py
     uv run --extra embeddings python experiments/embedding_models.py --models BAAI/bge-m3
+    uv run --env-file .env python experiments/embedding_models.py --models cloudflare:@cf/baai/bge-m3
+
+The name cloudflare:@cf/baai/bge-m3 measures bge-m3 on Cloudflare Workers AI (ADR-0023 point 7:
+the server switches only if it reaches the ADR-0022 bar too); it needs the two PRDRIFT_CLOUDFLARE_*
+variables, not the optional group, and has no size on disk or load time.
 
 The fixed set in experiments/data/embedding_pairs.json holds requirement lines whose meaning comes
 from cases/ and the PRD, written first in Hebrew and translated into English and Russian. Every line
@@ -36,7 +41,19 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import NamedTuple, cast
 
+from pydantic import SecretStr
+
 from prdrift import config
+from prdrift.adapters.llm.factory import (
+    CLOUDFLARE_ACCOUNT_ID_VARIABLE,
+    CLOUDFLARE_API_TOKEN_VARIABLE,
+    read_api_key,
+)
+from prdrift.adapters.retrieval.cloudflare_embedder import (
+    CLOUDFLARE_MODEL_NAME,
+    CLOUDFLARE_MODEL_REVISION,
+    CloudflareEmbedder,
+)
 from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     INSTALL_HINT,
     LoadedModel,
@@ -297,16 +314,53 @@ def measure_model(
     )
 
 
+def make_cloudflare_embedder() -> CloudflareEmbedder:
+    """Return the Cloudflare embedder from the two PRDrift variables; ValueError when one is missing."""
+    return CloudflareEmbedder(
+        api_token=SecretStr(read_api_key(CLOUDFLARE_API_TOKEN_VARIABLE)),
+        account_id=read_api_key(CLOUDFLARE_ACCOUNT_ID_VARIABLE),
+    )
+
+
+def measure_cloudflare_model(
+    pairs: Sequence[RequirementPair],
+    make_embedder: Callable[[], Embedder] = make_cloudflare_embedder,
+) -> ModelResult:
+    """Score bge-m3 on Cloudflare Workers AI; network time is part of the speed."""
+    try:
+        embedder = make_embedder()
+        embed_started = time.perf_counter()
+        retrieval, gaps = score_model(pairs, embedder)
+        embed_seconds = time.perf_counter() - embed_started
+    # Broad for the same reason as in measure_model: the reason goes into the model's row.
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Model %s not measured: %s", CLOUDFLARE_MODEL_NAME, error)
+        return ModelResult.not_measured(CLOUDFLARE_MODEL_NAME, describe_error(error))
+    text_count = len(TEXT_FIELDS) * len(pairs)
+    return ModelResult(
+        model_name=CLOUDFLARE_MODEL_NAME,
+        revision=CLOUDFLARE_MODEL_REVISION,
+        texts_per_second=text_count / max(embed_seconds, 1e-9),
+        retrieval=retrieval,
+        gaps=gaps,
+    )
+
+
 def measure_models(
     model_names: Sequence[str],
     pairs: Sequence[RequirementPair],
     load_model: Callable[[str], TextEncoder] = load_cached_model,
     describe_model: Callable[[str], tuple[str, float]] = describe_cached_model,
     download: Callable[[str], None] = download_model,
+    make_remote_embedder: Callable[[], Embedder] = make_cloudflare_embedder,
 ) -> list[ModelResult]:
     """Download and measure every model in order; one failed model does not stop the rest."""
     results = []
     for model_name in model_names:
+        if model_name == CLOUDFLARE_MODEL_NAME:
+            # Nothing to download: Cloudflare runs the model.
+            results.append(measure_cloudflare_model(pairs, make_remote_embedder))
+            continue
         try:
             download(model_name)
         # Broad for the same reason as in measure_model. The download error is the real reason:
@@ -347,6 +401,13 @@ def format_gap(gap: DistractorGap, pair_count: int) -> str:
     return f"{gap.mean_gap:+.3f} ({gap.distractor_wins}/{pair_count})"
 
 
+def format_optional(value: float | None, digits: int) -> str:
+    """Return a number with this many digits after the point, or "-" when it was not measured."""
+    if value is None:
+        return "-"
+    return f"{value:.{digits}f}"
+
+
 def format_report(results: Sequence[ModelResult], hardware: str, date: str, pair_count: int) -> str:
     """Return the Markdown report: date, hardware and one table row per model."""
     lines = [
@@ -375,8 +436,9 @@ def format_report(results: Sequence[ModelResult], hardware: str, date: str, pair
         ]
         gap_cells = [format_gap(result.gaps[language], pair_count) for language in GAP_LANGUAGES]
         lines.append(
-            f"| {result.model_name} | {result.revision} | {result.size_mb:.0f} "
-            f"| {result.load_seconds:.1f} | {result.texts_per_second:.0f} | "
+            f"| {result.model_name} | {result.revision} | {format_optional(result.size_mb, 0)} "
+            f"| {format_optional(result.load_seconds, 1)} "
+            f"| {format_optional(result.texts_per_second, 0)} | "
             + " | ".join(retrieval_cells + gap_cells)
             + " |"
         )
@@ -407,7 +469,9 @@ def main() -> None:
     config.configure_logging()
 
     pairs = read_pairs(arguments.pairs)
-    seed_torch()
+    # Only local models need PyTorch; a Cloudflare-only run works without the optional group.
+    if any(model_name != CLOUDFLARE_MODEL_NAME for model_name in arguments.models):
+        seed_torch()
 
     results = measure_models(arguments.models, pairs)
     now = datetime.now(UTC)

@@ -110,12 +110,29 @@ JIRA_API_TOKEN = os.environ.get("PRDRIFT_JIRA_API_TOKEN") or None
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-m3"
 EMBEDDING_MODEL = os.environ.get("PRDRIFT_EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
 
+# Where texts are embedded (ADR-0023): "local" runs EMBEDDING_MODEL on this CPU (development,
+# evals, zero egress); "cloudflare" sends them to bge-m3 on Cloudflare Workers AI (the cloud
+# worker). The two never mix: vectors of one are never compared with vectors of the other.
+EMBEDDER_VARIABLE = "PRDRIFT_EMBEDDER"
+EMBEDDER_KINDS = ("local", "cloudflare")
+DEFAULT_EMBEDDER = "local"
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
 # storage adapter, because both application and adapters need it and both may import config.
 # Tests pass their own folder (pytest's tmp_path).
 DATA_DIR = REPO_ROOT / "data"
+
+
+def read_embedder_kind() -> str:
+    """Return PRDRIFT_EMBEDDER, "local" when unset; fail fast on any other value."""
+    # Read at call time, not at import: tests and the server start set it after config is loaded.
+    embedder_kind = os.environ.get(EMBEDDER_VARIABLE) or DEFAULT_EMBEDDER
+    if embedder_kind not in EMBEDDER_KINDS:
+        allowed_kinds = " or ".join(EMBEDDER_KINDS)
+        raise ValueError(f"{EMBEDDER_VARIABLE} must be {allowed_kinds}, got {embedder_kind!r}")
+    return embedder_kind
 
 
 def read_llm_timeout_seconds() -> float:

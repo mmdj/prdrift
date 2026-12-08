@@ -377,3 +377,44 @@ def test_the_token_is_not_shown_when_the_embedder_is_printed():
     embedder = make_embedder(FakeWorkersAI())
 
     assert API_TOKEN not in repr(vars(embedder))
+
+
+# --- What a call sent, for the ledger -----------------------------------------------------------
+
+
+def test_usage_counts_the_texts_sent_and_cloudflares_tokens_per_request():
+    service = FakeWorkersAI()
+    texts = [f"text {number}" for number in range(MAX_TEXTS_PER_REQUEST + 1)]
+
+    embedded = make_embedder(service).embed_and_count([*texts, texts[0], "   "])
+
+    assert len(service.requests) == 2
+    # The repeat and the blank text are not sent, so they are not counted.
+    assert embedded.usage.text_count == MAX_TEXTS_PER_REQUEST + 1
+    # Every fake answer says 22 input tokens.
+    assert embedded.usage.input_tokens == 2 * 22
+    assert embedded.usage.token_count_note is None
+    assert len(embedded.vectors) == MAX_TEXTS_PER_REQUEST + 3
+
+
+def test_an_answer_without_a_token_count_is_counted_by_characters_and_says_so():
+    def answer_without_meta(request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["text"]
+        body = make_answer([make_vector(seed) for seed in range(len(texts))])
+        del body["result"]["meta"]
+        return httpx.Response(200, json=body)
+
+    embedded = make_embedder(answer_without_meta).embed_and_count(
+        ["abc", "\u05e9\u05dc\u05d5\u05dd"]
+    )
+
+    assert embedded.usage.input_tokens == 3 + 4
+    assert embedded.usage.token_count_note is not None
+    assert "estimated" in embedded.usage.token_count_note
+
+
+def test_no_texts_count_nothing():
+    embedded = make_embedder(FakeWorkersAI()).embed_and_count([])
+
+    assert embedded.vectors == []
+    assert (embedded.usage.text_count, embedded.usage.input_tokens) == (0, 0)

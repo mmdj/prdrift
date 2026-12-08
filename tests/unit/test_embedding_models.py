@@ -345,3 +345,45 @@ def test_without_pytorch_the_run_stops_with_the_install_command(monkeypatch):
 
 def test_describe_hardware_names_the_cpu_count():
     assert "logical CPUs" in describe_hardware()
+
+
+def test_the_cloudflare_model_is_measured_without_a_download_or_a_local_load():
+    pairs = [make_pair(number) for number in range(3)]
+    remote_embedder = FakeEmbedder(
+        model_name="cloudflare:@cf/baai/bge-m3", model_revision="cloudflare-2026-12"
+    )
+
+    def fail(_name):
+        raise AssertionError("a local step was called for the Cloudflare model")
+
+    [result] = measure_models(
+        ["cloudflare:@cf/baai/bge-m3"],
+        pairs,
+        load_model=fail,
+        describe_model=fail,
+        download=fail,
+        make_remote_embedder=lambda: remote_embedder,
+    )
+
+    assert result.error is None
+    assert (result.model_name, result.revision) == (
+        "cloudflare:@cf/baai/bge-m3",
+        "cloudflare-2026-12",
+    )
+    assert (result.size_mb, result.load_seconds) == (None, None)
+    assert result.retrieval is not None
+    row = format_report([result], "test CPU", "2026-12-07", len(pairs)).splitlines()[-1]
+    assert row.startswith("| cloudflare:@cf/baai/bge-m3 | cloudflare-2026-12 | - | - | ")
+
+
+def test_a_cloudflare_model_without_its_keys_is_a_not_measured_row():
+    def make_embedder_without_keys():
+        raise ValueError("PRDRIFT_CLOUDFLARE_API_TOKEN is not set")
+
+    [result] = measure_models(
+        ["cloudflare:@cf/baai/bge-m3"],
+        [make_pair(0)],
+        make_remote_embedder=make_embedder_without_keys,
+    )
+
+    assert result.error == "ValueError: PRDRIFT_CLOUDFLARE_API_TOKEN is not set"

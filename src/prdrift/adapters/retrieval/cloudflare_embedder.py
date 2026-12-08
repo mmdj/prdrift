@@ -18,8 +18,10 @@ import httpx
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from prdrift.application.embedder import (
+    EmbeddedTexts,
     Embedder,
     EmbeddingServiceError,
+    EmbeddingUsage,
     check_vectors,
     to_unit_rows,
 )
@@ -51,12 +53,35 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 CONNECT_TIMEOUT_SECONDS = 10.0
 # Cloudflare's own error text is shown up to this length, on one line.
 MAX_ERROR_TEXT_CHARACTERS = 200
+# The name Cloudflare gives the first cost metric of a bge-m3 answer (seen on 2026-12-06).
+INPUT_TOKENS_METRIC_NAME = "input_tokens"
+# Said in the ledger when an answer had no token count and the characters were counted instead.
+ESTIMATED_TOKENS_NOTE = (
+    "estimated for requests without a token count from Cloudflare: one token per character, "
+    "an upper bound for bge-m3"
+)
+
+
+class CloudflareUsageMeta(BaseModel):
+    """The "meta" part of an answer: what Cloudflare bills for the request."""
+
+    cost_metric_name_1: str | None = None
+    cost_metric_value_1: float | None = None
 
 
 class CloudflareEmbeddingResult(BaseModel):
     """The part of the answer the adapter reads: one vector per text, in request order."""
 
     data: list[list[float]]
+    meta: CloudflareUsageMeta | None = None
+
+    def read_input_tokens(self) -> int | None:
+        """Return the input tokens Cloudflare counted, or None when the answer does not say."""
+        if self.meta is None or self.meta.cost_metric_name_1 != INPUT_TOKENS_METRIC_NAME:
+            return None
+        if self.meta.cost_metric_value_1 is None:
+            return None
+        return round(self.meta.cost_metric_value_1)
 
 
 class CloudflareEmbeddingAnswer(BaseModel):
@@ -161,6 +186,7 @@ def raise_for_error_status(response: httpx.Response) -> None:
 class CloudflareEmbedder(Embedder):
     """Turns texts into unit vectors with bge-m3 on Cloudflare Workers AI."""
 
+    provider = "cloudflare"
     model_name = CLOUDFLARE_MODEL_NAME
 
     def __init__(
@@ -220,15 +246,29 @@ class CloudflareEmbedder(Embedder):
         Each distinct text is sent once, in requests of at most MAX_TEXTS_PER_REQUEST texts and
         MAX_CHARACTERS_PER_REQUEST characters.
         """
-        if not texts:
-            return []
+        return self.embed_and_count(texts).vectors
+
+    def embed_and_count(self, texts: Sequence[str]) -> EmbeddedTexts:
+        """Return the vectors of embed() with the texts sent and the input tokens Cloudflare counted.
+
+        A request whose answer has no token count is counted as one token per character, and the
+        usage says so: an upper bound never makes a run look cheaper than it was.
+        """
         # dict.fromkeys keeps the first position of every text and drops repeats.
         unique_texts = list(dict.fromkeys(texts))
         # Cloudflare refuses an empty text, and a blank one means nothing, so neither is sent.
         texts_with_meaning = [text for text in unique_texts if text.strip()]
         vector_by_text: dict[str, list[float]] = {}
+        input_tokens = 0
+        is_estimated = False
         for batch in split_into_batches(texts_with_meaning):
-            vector_by_text.update(zip(batch, self.embed_batch(batch), strict=True))
+            batch_vectors, batch_tokens = self.embed_batch(batch)
+            vector_by_text.update(zip(batch, batch_vectors, strict=True))
+            if batch_tokens is None:
+                input_tokens += sum(len(text) for text in batch)
+                is_estimated = True
+            else:
+                input_tokens += batch_tokens
 
         vectors = []
         for text in texts:
@@ -237,10 +277,19 @@ class CloudflareEmbedder(Embedder):
                 vectors.append(list(vector_by_text[text]))
             else:
                 vectors.append([0.0] * self.vector_size)
-        return vectors
+        if is_estimated:
+            token_count_note = ESTIMATED_TOKENS_NOTE
+        else:
+            token_count_note = None
+        usage = EmbeddingUsage(
+            text_count=len(texts_with_meaning),
+            input_tokens=input_tokens,
+            token_count_note=token_count_note,
+        )
+        return EmbeddedTexts(vectors=vectors, usage=usage)
 
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        """Return the unit vectors of one batch of split_into_batches() in one request."""
+    def embed_batch(self, texts: list[str]) -> tuple[list[list[float]], int | None]:
+        """Return the unit vectors of one batch in one request, and its input tokens if counted."""
         logger.debug("Cloudflare embeddings: %d texts", len(texts))
         sendable_texts = [make_sendable(text) for text in texts]
         try:
@@ -270,4 +319,4 @@ class CloudflareEmbedder(Embedder):
         check_vectors(answer.result.data, len(texts), self.vector_size, self.model_name)
         # Cloudflare's vectors are close to length 1 but not exactly (0.9998 was seen); scaling
         # them makes a cosine equal to a dot product, as for the local model.
-        return to_unit_rows(answer.result.data).tolist()
+        return to_unit_rows(answer.result.data).tolist(), answer.result.read_input_tokens()

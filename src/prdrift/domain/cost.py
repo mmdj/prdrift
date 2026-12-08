@@ -1,5 +1,7 @@
 """Money cost of one LLM call, from its token counts. Pure: no I/O, no SDK."""
 
+from pydantic import BaseModel
+
 TOKENS_PER_MILLION = 1_000_000
 
 # US dollars per one million tokens: (input price, output price), keyed by (provider, model).
@@ -24,12 +26,15 @@ PRICES_USD_PER_MILLION_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
 # look like a measured price in cost tables (ADR-0003 §5).
 # Cloudflare is free because the account is on the Workers Free plan: requests over the 10,000
 # Neurons a day are refused, not billed. On the Workers Paid plan they are billed ($0.011 per 1,000
-# Neurons), and cloudflare must leave this set and get prices.
+# Neurons), and cloudflare must leave this set and get prices, embeddings included:
+# ("cloudflare", "cloudflare:@cf/baai/bge-m3") costs $0.012 per million input tokens (ADR-0023).
 FREE_PROVIDERS = {"groq", "cloudflare"}
 # Ollama runs local models on this computer (free) and cloud models on its servers, paid per token
 # from usage credits since late 2026. A cloud model's name ends with one of these suffixes.
 OLLAMA_PROVIDERS = {"ollama", "ollama-openai"}
 OLLAMA_CLOUD_MODEL_SUFFIXES = (":cloud", "-cloud")
+# The provider name of an embedding model that runs on this machine (ADR-0023).
+LOCAL_EMBEDDING_PROVIDER = "local"
 
 
 def is_free_call(provider: str, model: str) -> bool:
@@ -64,6 +69,33 @@ def compute_cost_usd(
         return None
     input_price, output_price = PRICES_USD_PER_MILLION_TOKENS[(provider, model)]
     return (input_tokens * input_price + output_tokens * output_price) / TOKENS_PER_MILLION
+
+
+def compute_embedding_cost_usd(provider: str, model: str, input_tokens: int | None) -> float | None:
+    """Return the cost of a run's embeddings: 0.0 on this machine, else as for an LLM call.
+
+    An embedding call has input tokens only. The local model runs on our own CPU, so it costs
+    nothing per token, and 0.0 is a real price there, not "free provider" (ADR-0023 point 8).
+    """
+    if provider == LOCAL_EMBEDDING_PROVIDER:
+        return 0.0
+    return compute_cost_usd(provider, model, input_tokens, 0)
+
+
+class EmbeddingCost(BaseModel, frozen=True):
+    """What a run's embeddings cost, shown apart from its LLM calls (ADR-0023 point 8)."""
+
+    provider: str
+    model: str
+    # 0.0 for the local model; None on a free plan or when nobody counted the tokens.
+    cost_usd: float | None
+
+
+def format_embedding_cost(embedding_cost: EmbeddingCost) -> str:
+    """Return "embeddings local/BAAI/bge-m3 cost $0.0000" for a PR comment footer or a CLI line."""
+    provider = embedding_cost.provider
+    model = embedding_cost.model
+    return f"embeddings {provider}/{model} {format_cost(embedding_cost.cost_usd, provider, model)}"
 
 
 def format_cost(cost_usd: float | None, provider: str, model: str) -> str:

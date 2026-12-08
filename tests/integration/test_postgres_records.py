@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import Connection, Engine, create_engine, delete, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from prdrift.adapters.storage.delivery_status import STALE_DELIVERY_AFTER
 from prdrift.adapters.storage.postgres import (
@@ -28,6 +29,7 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresDeliveryLog,
     PostgresLedger,
     PostgresPullRequestCommentStore,
+    make_llm_call_values,
 )
 from prdrift.application.accounting import (
     LOCAL_TENANT_ID,
@@ -608,6 +610,43 @@ def test_line_with_a_broken_input_hash_is_refused_and_the_rest_imported(
     assert "input hash 'abc' is not a sha256" in caplog.text
 
 
+def test_an_embedding_entry_is_stored_and_summed_apart_from_llm_calls(connection):
+    ledger = PostgresLedger(connection)
+    llm_entry = make_entry(provider="cloudflare", model="@cf/openai/gpt-oss-120b", cost_usd=None)
+    embedding_entry = make_entry(
+        provider="cloudflare", model="cloudflare:@cf/baai/bge-m3", cost_usd=None
+    ).model_copy(
+        update={
+            "call_kind": "embedding",
+            "text_count": 142,
+            "output_tokens": None,
+            "token_count_note": "estimated: one token per character",
+        }
+    )
+    ledger.append_entry(llm_entry)
+    ledger.append_entry(embedding_entry)
+
+    totals = ledger.sum_by_model(LOCAL_TENANT_ID)
+
+    assert list(totals) == [
+        ("embedding", "cloudflare", "cloudflare:@cf/baai/bge-m3"),
+        ("llm", "cloudflare", "@cf/openai/gpt-oss-120b"),
+    ]
+    stored = connection.execute(
+        select(LlmCallRow.call_kind, LlmCallRow.text_count, LlmCallRow.token_count_note).where(
+            LlmCallRow.call_kind == "embedding"
+        )
+    ).one()
+    assert tuple(stored) == ("embedding", 142, "estimated: one token per character")
+
+
+def test_an_unknown_call_kind_is_refused_by_the_table(connection):
+    values = make_llm_call_values(make_entry()) | {"call_kind": "rerank"}
+
+    with pytest.raises(IntegrityError, match="call_kind_known"):
+        connection.execute(insert(LlmCallRow).values(values))
+
+
 def test_totals_of_another_tenant_are_not_counted(connection):
     PostgresLedger(connection).append_entry(make_entry())
     other_entry = make_entry().model_copy(update={"tenant_id": OTHER_TENANT_ID})
@@ -615,7 +654,7 @@ def test_totals_of_another_tenant_are_not_counted(connection):
 
     totals = PostgresLedger(connection).sum_by_model(LOCAL_TENANT_ID)
 
-    assert totals[("anthropic", "claude-opus")].call_count == 1
+    assert totals[("llm", "anthropic", "claude-opus")].call_count == 1
 
 
 # --- Our PR comments ----------------------------------------------------------------------------

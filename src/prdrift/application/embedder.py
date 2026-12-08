@@ -8,6 +8,7 @@ prdrift.adapters.retrieval implement Embedder; NumPy stays out of domain/, which
 
 from abc import abstractmethod
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
@@ -41,6 +42,31 @@ class BadVectorError(ValueError):
     """Vectors that cannot be compared or stored: too many or too few, NaN, Inf or a wrong length."""
 
 
+@dataclass(frozen=True)
+class EmbeddingUsage:
+    """What one embed() call sent to the model, for the ledger (ADR-0023 point 8)."""
+
+    # Distinct texts with meaning that the model embedded; repeats and blank texts are not sent.
+    text_count: int
+    # Input tokens as the provider counted them; None when nobody counted them.
+    input_tokens: int | None
+    # Set when input_tokens is an estimate, and says how it was made.
+    token_count_note: str | None = None
+
+
+@dataclass(frozen=True)
+class EmbeddedTexts:
+    """The vectors of one embed() call and what producing them took."""
+
+    vectors: list[list[float]]
+    usage: EmbeddingUsage
+
+
+def count_texts_to_embed(texts: Sequence[str]) -> int:
+    """Return how many distinct texts with meaning are in the list: what an embedder embeds."""
+    return len({text for text in texts if text.strip()})
+
+
 class Embedder(Protocol):
     """Any model that turns texts into vectors of one fixed size.
 
@@ -48,6 +74,8 @@ class Embedder(Protocol):
     as with LLMClient, so a type checker verifies the contract at the class.
     """
 
+    # Who runs the model, for the ledger: "local" for this machine, "cloudflare" for Workers AI.
+    provider: str
     # The model the vectors come from. Vectors of different models can never be compared, so it is
     # stored next to every vector.
     model_name: str
@@ -75,6 +103,26 @@ class Embedder(Protocol):
         A blank text gets a zero vector: it has no meaning, so it is similar to nothing.
         """
         ...
+
+    def close(self) -> None:
+        """Free what the embedder holds open, such as network connections; nothing by default.
+
+        The local model keeps no connection; the Cloudflare embedder closes its HTTP client.
+        """
+        # An explicit return: an empty body would make the method abstract for mypy.
+        return
+
+    def embed_and_count(self, texts: Sequence[str]) -> EmbeddedTexts:
+        """Return the vectors of embed() and what was sent; the token count is unknown here.
+
+        An adapter whose provider reports token counts (Cloudflare) overrides this method; the
+        local model costs nothing per token, so its count stays None.
+        """
+        vectors = self.embed(texts)
+        return EmbeddedTexts(
+            vectors=vectors,
+            usage=EmbeddingUsage(text_count=count_texts_to_embed(texts), input_tokens=None),
+        )
 
 
 def check_vectors(

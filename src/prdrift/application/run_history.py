@@ -62,8 +62,9 @@ class RunProgress:
     # sha256 and length of the diff: the diff itself is never stored (NFR-7).
     diff_hash: str | None = None
     diff_characters: int | None = None
-    # The ledger entries of every LLM call of this run, for its cost.
-    llm_entries: list[LedgerEntry] = field(default_factory=list)
+    # The ledger entries of this run, for its cost: every LLM call and, once the run embeds, the
+    # entry of its embeddings (LedgerEntry.call_kind tells them apart).
+    ledger_entries: list[LedgerEntry] = field(default_factory=list)
     document_checks: list[DocumentCheckRecord] = field(default_factory=list)
 
     def note_code_change(self, code_change: CodeChange) -> None:

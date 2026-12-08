@@ -1,5 +1,8 @@
 """Accounting wrapper: every LLM call goes through ask_with_accounting() and leaves one ledger entry.
 
+A run's embeddings go through an AccountedEmbedder and leave one entry for the whole run
+(ADR-0023 point 8): an embedding is not an LLM call, but it can cost money too.
+
 The ledger is where the entries go: a JSON Lines file (one JSON object per line, the default) or
 the Postgres table llm_calls, both behind the Ledger port below. Entries are only added, never
 changed (ADR-0003 §7.5). An entry records facts about the call: who, which prompt version, tokens,
@@ -9,22 +12,29 @@ The port lives here and not in a file of its own, because it speaks in LedgerEnt
 LedgerTotals; the file ledger stays here too, next to the functions that read and write the file.
 """
 
+import hashlib
 import logging
 import statistics
 import time
 import uuid
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from prdrift.application.embedder import Embedder
 from prdrift.application.llm_client import LLMAnswer, LLMClient, LLMResponseError
 from prdrift.application.storage_errors import StorageWriteError
-from prdrift.domain.cost import check_price_is_known, compute_cost_usd
+from prdrift.domain.cost import (
+    EmbeddingCost,
+    check_price_is_known,
+    compute_cost_usd,
+    compute_embedding_cost_usd,
+)
 from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
@@ -34,6 +44,12 @@ LEDGER_FILE_NAME = "ledger.jsonl"
 # One tenant until PRDrift serves several companies. The column exists from the first line, so
 # the old lines stay usable then (ADR-0003 §7.2).
 LOCAL_TENANT_ID = "local"
+# The prompt name of an embedding entry: embeddings have no prompt file.
+EMBEDDING_PROMPT_NAME = "embeddings"
+EMBEDDING_PROMPT_VERSION = "none"
+
+# "llm": one call of a language model with a prompt. "embedding": the embeddings of one run.
+CallKind = Literal["llm", "embedding"]
 
 
 class LedgerEntry(BaseModel):
@@ -66,6 +82,12 @@ class LedgerEntry(BaseModel):
     ok: bool
     # The exception class name when ok is False, e.g. "ValidationError" or "LLMProviderError".
     error_type: str | None
+    # The defaults below keep the lines written before embeddings were counted valid.
+    call_kind: CallKind = "llm"
+    # How many texts an embedding entry sent to the model; None for an LLM call.
+    text_count: int | None = None
+    # Set when input_tokens is an estimate, and says how it was made.
+    token_count_note: str | None = None
 
 
 class LedgerTotals(BaseModel):
@@ -82,8 +104,9 @@ class LedgerTotals(BaseModel):
     median_duration_ms: float
 
 
-# (provider, model) → the totals of its calls, for "prdrift ledger".
-TotalsByModel = dict[tuple[str, str], LedgerTotals]
+# (call kind, provider, model) → the totals of its calls, for "prdrift ledger". The kind keeps
+# embeddings apart from LLM calls (ADR-0023 point 8).
+TotalsByModel = dict[tuple[CallKind, str, str], LedgerTotals]
 
 
 class Ledger(Protocol):
@@ -96,7 +119,7 @@ class Ledger(Protocol):
 
     @abstractmethod
     def sum_by_model(self, tenant_id: str) -> TotalsByModel:
-        """Return the totals of the tenant's calls per (provider, model), sorted by both."""
+        """Return the totals of the tenant's calls per (call kind, provider, model), sorted."""
         ...
 
 
@@ -114,7 +137,7 @@ class JsonLinesLedger:
             raise StorageWriteError(f"cannot write the ledger file {self.path}") from error
 
     def sum_by_model(self, tenant_id: str) -> TotalsByModel:
-        """Return the totals of the tenant's lines per (provider, model)."""
+        """Return the totals of the tenant's lines per (call kind, provider, model)."""
         entries = [entry for entry in read_ledger(self.path) if entry.tenant_id == tenant_id]
         return sum_entries_by_model(entries)
 
@@ -287,12 +310,144 @@ def sum_ledger_entries(entries: list[LedgerEntry]) -> LedgerTotals:
 
 
 def sum_entries_by_model(entries: list[LedgerEntry]) -> TotalsByModel:
-    """Return the totals of the entries per (provider, model), sorted by both."""
+    """Return the totals of the entries per (call kind, provider, model), sorted by all three."""
     # defaultdict(list): a missing key starts as an empty list, so append() always works.
-    entries_by_model: defaultdict[tuple[str, str], list[LedgerEntry]] = defaultdict(list)
+    entries_by_model: defaultdict[tuple[CallKind, str, str], list[LedgerEntry]] = defaultdict(list)
     for entry in entries:
-        entries_by_model[(entry.provider, entry.model)].append(entry)
+        entries_by_model[(entry.call_kind, entry.provider, entry.model)].append(entry)
     return {
         provider_and_model: sum_ledger_entries(model_entries)
         for provider_and_model, model_entries in sorted(entries_by_model.items())
     }
+
+
+def choose_entries_of_kind(entries: list[LedgerEntry], call_kind: CallKind) -> list[LedgerEntry]:
+    """Return the entries of one kind, in order: a run's LLM calls or its embeddings."""
+    return [entry for entry in entries if entry.call_kind == call_kind]
+
+
+def summarize_embedding_cost(run_entries: list[LedgerEntry]) -> EmbeddingCost | None:
+    """Return the cost of the run's embeddings, or None when the run embedded nothing.
+
+    A run uses one embedder (ADR-0023 point 4), so its first embedding entry names it.
+    """
+    embedding_entries = choose_entries_of_kind(run_entries, "embedding")
+    if not embedding_entries:
+        return None
+    first_entry = embedding_entries[0]
+    return EmbeddingCost(
+        provider=first_entry.provider,
+        model=first_entry.model,
+        cost_usd=sum_ledger_entries(embedding_entries).cost_usd,
+    )
+
+
+class AccountedEmbedder(Embedder):
+    """The embedder of one run: counts what every embed() sends, for one ledger entry at the end.
+
+    A run makes one of these around the shared embedder and calls write_ledger_entry() when its
+    embeddings are done. One entry per run, not per request: the code of a large PR is hundreds of
+    requests, and the question a ledger answers is what the run's embeddings cost.
+    """
+
+    def __init__(self, embedder: Embedder, run_id: str) -> None:
+        self.embedder = embedder
+        self.run_id = run_id
+        self.provider = embedder.provider
+        self.model_name = embedder.model_name
+        self.call_count = 0
+        self.text_count = 0
+        self.input_tokens: int | None = 0
+        self.token_count_notes: list[str] = []
+        self.duration_ms = 0
+        # The type of the first failure; one failed request makes the run's entry ok=False.
+        self.error_type: str | None = None
+        # sha256 over every text sent, in order: shows that two runs embedded the same input.
+        self.input_hasher = hashlib.sha256()
+
+    @property
+    def model_revision(self) -> str:
+        """Return the revision of the wrapped embedder."""
+        return self.embedder.model_revision
+
+    @property
+    def vector_size(self) -> int:
+        """Return the vector size of the wrapped embedder."""
+        return self.embedder.vector_size
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return the wrapped embedder's vectors and add what this call sent to the run's count."""
+        self.call_count += 1
+        for text in texts:
+            # A NUL between texts: ["ab", "c"] and ["a", "bc"] must not give the same hash.
+            self.input_hasher.update(text.encode("utf-8", errors="replace") + b"\0")
+        start_time = time.perf_counter()
+        try:
+            embedded = self.embedder.embed_and_count(texts)
+        # BaseException, as in ask_with_accounting(): Ctrl+C is a failed call too.
+        except BaseException as error:
+            if self.error_type is None:
+                self.error_type = type(error).__name__
+            raise
+        finally:
+            self.duration_ms += round((time.perf_counter() - start_time) * 1000)
+        usage = embedded.usage
+        self.text_count += usage.text_count
+        if usage.input_tokens is None or self.input_tokens is None:
+            # One request without a count makes the run's count unknown, never too small.
+            self.input_tokens = None
+        else:
+            self.input_tokens += usage.input_tokens
+        if usage.token_count_note and usage.token_count_note not in self.token_count_notes:
+            self.token_count_notes.append(usage.token_count_note)
+        return embedded.vectors
+
+    def make_ledger_entry(self) -> LedgerEntry:
+        """Return the ledger entry of everything this run embedded so far."""
+        try:
+            model_version: str | None = self.embedder.model_revision
+        # The revision of a local model needs the model loaded; a run whose model failed to load
+        # still gets its entry, without the revision.
+        except Exception:  # noqa: BLE001
+            model_version = None
+        return LedgerEntry(
+            timestamp=datetime.now(UTC).isoformat(),
+            run_id=self.run_id,
+            tenant_id=LOCAL_TENANT_ID,
+            provider=self.provider,
+            model=self.model_name,
+            model_version=model_version,
+            prompt_name=EMBEDDING_PROMPT_NAME,
+            prompt_version=EMBEDDING_PROMPT_VERSION,
+            input_hash=self.input_hasher.hexdigest(),
+            input_tokens=self.input_tokens,
+            output_tokens=None,
+            cache_read_input_tokens=None,
+            cache_write_input_tokens=None,
+            duration_ms=self.duration_ms,
+            cost_usd=compute_embedding_cost_usd(self.provider, self.model_name, self.input_tokens),
+            stop_reason=None,
+            ok=self.error_type is None,
+            error_type=self.error_type,
+            call_kind="embedding",
+            text_count=self.text_count,
+            token_count_note="; ".join(self.token_count_notes) or None,
+        )
+
+    def write_ledger_entry(
+        self, *, run_entries: list[LedgerEntry], ledger: Ledger
+    ) -> LedgerEntry | None:
+        """Add the run's embedding entry to run_entries and the ledger; None if nothing was embedded.
+
+        A failed ledger write is logged with the whole entry, as for an LLM call: the vectors are
+        already made, and the run goes on.
+        """
+        if self.call_count == 0:
+            return None
+        entry = self.make_ledger_entry()
+        run_entries.append(entry)
+        try:
+            ledger.append_entry(entry)
+        except StorageWriteError:
+            logger.exception("ledger write failed; lost ledger line: %s", entry.model_dump_json())
+        return entry

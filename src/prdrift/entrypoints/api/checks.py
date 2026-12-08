@@ -11,6 +11,7 @@ from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers
 from prdrift.application.accounting import (
     Ledger,
     LedgerEntry,
+    choose_entries_of_kind,
     new_run_id,
     sum_ledger_entries,
 )
@@ -208,7 +209,9 @@ def create_check(
         logger.exception("run %s: unexpected error", run_id)
         return make_error_response(500, INTERNAL_ERROR_DETAIL, run_id)
 
-    run_totals = sum_ledger_entries(run_entries)
+    # The LLM calls only: tokens and cost here are the model's, and an embedding entry (none in
+    # this check yet) would mix its tokens into them (ADR-0023 point 8).
+    run_totals = sum_ledger_entries(choose_entries_of_kind(run_entries, "llm"))
     return CheckResponse(
         run_id=run_id,
         statuses=check_result.statuses,

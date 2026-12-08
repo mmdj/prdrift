@@ -59,7 +59,7 @@ from prdrift.adapters.storage.postgres import (
     make_document_id_query,
     save_repository_row,
 )
-from prdrift.application.accounting import LedgerEntry, LedgerTotals, TotalsByModel
+from prdrift.application.accounting import CallKind, LedgerEntry, LedgerTotals, TotalsByModel
 from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.publisher import PullRequestComment
 from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
@@ -120,6 +120,9 @@ def make_llm_call_values(entry: LedgerEntry) -> dict[str, Any]:
         "duration_ms": entry.duration_ms,
         "cost_usd": entry.cost_usd,
         "ok": entry.ok,
+        "call_kind": entry.call_kind,
+        "text_count": entry.text_count,
+        "token_count_note": entry.token_count_note,
     }
 
 
@@ -152,9 +155,10 @@ class PostgresLedger:
             raise StorageWriteError("cannot insert the ledger entry into llm_calls") from error
 
     def sum_by_model(self, tenant_id: str) -> TotalsByModel:
-        """Return the totals of the tenant's calls per (provider, model), in one GROUP BY query."""
+        """Return the totals of the tenant's calls per (call kind, provider, model), in one query."""
         query = (
             select(
+                LlmCallRow.call_kind,
                 LlmCallRow.provider,
                 LlmCallRow.model,
                 func.count().label("call_count"),
@@ -174,12 +178,15 @@ class PostgresLedger:
                 .label("median_duration_ms"),
             )
             .where(LlmCallRow.tenant_id == tenant_id)
-            .group_by(LlmCallRow.provider, LlmCallRow.model)
-            .order_by(LlmCallRow.provider, LlmCallRow.model)
+            .group_by(LlmCallRow.call_kind, LlmCallRow.provider, LlmCallRow.model)
+            .order_by(LlmCallRow.call_kind, LlmCallRow.provider, LlmCallRow.model)
         )
         with open_session(self.bind) as session:
             rows = session.execute(query).all()
-        return {(row.provider, row.model): convert_totals_row(row) for row in rows}
+        return {
+            (read_call_kind(row.call_kind), row.provider, row.model): convert_totals_row(row)
+            for row in rows
+        }
 
     def import_entries(self, entries: Iterable[LedgerEntry]) -> LedgerImportCounts:
         """Insert the entries the table does not have yet, IMPORT_BATCH_SIZE per transaction.
@@ -241,6 +248,13 @@ class PostgresLedger:
 def make_call_identity(values: dict[str, Any]) -> tuple[Any, ...]:
     """Return what tells one call from another: tenant, run, end time and prompt hash."""
     return (values["tenant_id"], values["run_id"], values["called_at"], values["input_hash"])
+
+
+def read_call_kind(stored_kind: str) -> CallKind:
+    """Return a stored call kind as a CallKind; the CHECK of the table allows no other value."""
+    if stored_kind == "embedding":
+        return "embedding"
+    return "llm"
 
 
 def convert_totals_row(row: Any) -> LedgerTotals:

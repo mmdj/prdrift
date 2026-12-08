@@ -51,9 +51,12 @@ dev = [
 [tool.pytest.ini_options]
 # The real_model test loads a 2.3 GB model and takes about 40 seconds, so it runs only by hand:
 # "uv run pytest -m real_model", after a change of the embedding model or its adapter.
-addopts = ["-m", "not real_model"]
+# The real_cloud test sends one request to Cloudflare Workers AI, also by hand:
+# "uv run --env-file .env pytest -m real_cloud", after a change of the Cloudflare embedder.
+addopts = ["-m", "not real_model and not real_cloud"]
 markers = [
     "real_model: loads a real embedding model; skipped without the optional embeddings group",
+    "real_cloud: sends a real request to Cloudflare Workers AI; skipped without its two variables",
 ]
 
 [tool.ruff]

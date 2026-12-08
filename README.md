@@ -595,3 +595,12 @@ uv run pytest -m real_model
 ```
 
 A plain `uv sync` removes the group again.
+
+The same model also runs on Cloudflare Workers AI, without the group and without a model on disk:
+set `PRDRIFT_EMBEDDER=cloudflare` and the two `PRDRIFT_CLOUDFLARE_*` settings (ADR-0023). The
+default is `local`. One test sends a real request there; run it by hand after a change of that
+embedder:
+
+```bash
+uv run --env-file .env pytest -m real_cloud
+```

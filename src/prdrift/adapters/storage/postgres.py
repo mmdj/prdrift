@@ -54,6 +54,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from prdrift.adapters.storage.delivery_status import DeliveryStatus
+from prdrift.application.accounting import CallKind
 from prdrift.application.run_history import RunOutcome, RunTrigger
 from prdrift.application.snapshot_store import (
     DecisionSource,
@@ -102,6 +103,8 @@ DECISION_SOURCES: tuple[str, ...] = get_args(DecisionSource)
 # below always match the domain models. The migration keeps its own copy (it must never change).
 SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 CATEGORIES: tuple[str, ...] = get_args(Category)
+# An LLM call or the embeddings of one run (ADR-0023 point 8).
+LEDGER_CALL_KINDS: tuple[str, ...] = get_args(CallKind)
 STATUSES: tuple[str, ...] = get_args(Status)
 RUN_TRIGGERS: tuple[str, ...] = get_args(RunTrigger)
 RUN_OUTCOMES: tuple[str, ...] = get_args(RunOutcome)
@@ -483,6 +486,9 @@ class LlmCallRow(Base):
         # per tenant and month, NFR-13).
         Index("ix_llm_calls_tenant_id_called_at", "tenant_id", "called_at"),
         CheckConstraint(make_sha256_check("input_hash"), name="input_hash_sha256"),
+        CheckConstraint(
+            make_allowed_values_check("call_kind", LEDGER_CALL_KINDS), name="call_kind_known"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -509,6 +515,12 @@ class LlmCallRow(Base):
     # numeric, not a float: a float loses cents when many small costs are summed.
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     ok: Mapped[bool]
+    # "llm" or "embedding"; the rows written before revision 0009 are LLM calls.
+    call_kind: Mapped[str] = mapped_column(server_default=sql_text("'llm'"))
+    # How many texts an embedding row sent; NULL for an LLM call.
+    text_count: Mapped[int | None]
+    # Set when input_tokens is an estimate, and says how it was made.
+    token_count_note: Mapped[str | None]
 
 
 class WebhookDeliveryRow(Base):

@@ -23,6 +23,7 @@ from fastapi import FastAPI
 
 from prdrift import config
 from prdrift.adapters.llm.factory import make_llm_client
+from prdrift.adapters.retrieval.factory import check_embedder_settings
 from prdrift.adapters.storage.factory import make_delivery_log
 from prdrift.entrypoints.api import checks, health, webhooks
 from prdrift.entrypoints.api.dependencies import get_settings, get_snapshot_store
@@ -31,7 +32,7 @@ from prdrift.entrypoints.api.health import PRDRIFT_VERSION
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Configure logging and check the LLM, storage and Jira settings once, at server start."""
+    """Configure logging and check the LLM, storage, Jira and embedder settings once, at start."""
     config.configure_logging()
     settings = get_settings()
     # Fail fast (ADR-0012): building the default client checks the provider name, the timeout
@@ -45,6 +46,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Jira is optional, but one or two of the three PRDRIFT_JIRA_* settings (or an http address)
     # is a mistake: it stops the server here, not every delivery with a 500.
     config.read_optional_jira_settings()
+    # The embedder too: an unknown PRDRIFT_EMBEDDER, or cloudflare without its two keys, stops the
+    # server here (ADR-0023 point 1). Nothing is built: the local model loads on its first text.
+    check_embedder_settings()
     # Deliveries older than 30 days no longer matter: GitHub repeats one within days. Once per
     # start is enough while the server is restarted often (M2); the file storage keeps a fixed
     # number of ids instead and deletes nothing here. With Postgres this is the first query, so a

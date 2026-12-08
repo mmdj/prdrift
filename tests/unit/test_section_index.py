@@ -1,5 +1,6 @@
 """Tests for the in-memory SectionIndex and the checks it shares with the PostgreSQL one."""
 
+import logging
 import math
 
 import pytest
@@ -11,6 +12,7 @@ from prdrift.application.section_index import (
     DocumentVersion,
     EmbeddedSection,
     EmbeddingModelKey,
+    search_sections,
 )
 from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from tests.fakes import FakeEmbedder
@@ -166,3 +168,31 @@ def test_the_model_key_comes_from_the_embedder():
     assert EmbeddingModelKey.from_embedder(embedder) == EmbeddingModelKey(
         name="some/model", revision="abc123"
     )
+
+
+# --- A switch of the embedder -------------------------------------------------------------------
+
+
+def test_after_a_switch_of_the_embedder_the_old_vectors_are_not_used_and_the_run_says_so(caplog):
+    local_embedder = FakeEmbedder(vector_size=8, model_name="BAAI/bge-m3", model_revision="abc123")
+    cloud_embedder = FakeEmbedder(
+        vector_size=8, model_name="cloudflare:@cf/baai/bge-m3", model_revision="cloudflare-2026-12"
+    )
+    index = InMemorySectionIndex(vector_size=8)
+    text = "The discount is capped at 50 percent."
+    [vector] = local_embedder.embed([text])
+    index.save_sections(
+        LOCAL_TENANT_ID,
+        VERSION,
+        EmbeddingModelKey.from_embedder(local_embedder),
+        [make_section("p-0000", vector, text)],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        found_by_cloud = search_sections(index, cloud_embedder, LOCAL_TENANT_ID, VERSION, text, 5)
+    found_locally = search_sections(index, local_embedder, LOCAL_TENANT_ID, VERSION, text, 5)
+
+    # The same text gives the same fake vector in both, so only the model key keeps them apart.
+    assert found_by_cloud == []
+    assert "pricing v1 has no sections embedded with cloudflare:@cf/baai/bge-m3" in caplog.text
+    assert [section.anchor_id for section in found_locally] == ["p-0000"]

@@ -341,8 +341,8 @@ def test_the_ledger_totals_count_only_the_tenants_own_calls(connection, other_te
     ledger = PostgresLedger(connection)
     ledger.append_entry(make_ledger_entry(LOCAL_TENANT_ID, "local-model"))
 
-    assert set(ledger.sum_by_model(LOCAL_TENANT_ID)) == {("ollama", "local-model")}
-    assert set(ledger.sum_by_model(OTHER_TENANT_ID)) == {("ollama", "other-model")}
+    assert set(ledger.sum_by_model(LOCAL_TENANT_ID)) == {("llm", "ollama", "local-model")}
+    assert set(ledger.sum_by_model(OTHER_TENANT_ID)) == {("llm", "ollama", "other-model")}
 
 
 def test_an_imported_call_of_one_tenant_is_new_for_another(connection, other_tenant_set_id):
