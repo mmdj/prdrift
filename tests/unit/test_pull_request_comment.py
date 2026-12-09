@@ -317,6 +317,49 @@ def test_a_prd_path_from_the_config_is_made_safe():
     assert "[x](y)" not in body
 
 
+def render_with_secret_filter(masked_secret_count: int, secret_store_paths=()) -> str:
+    """Render a comment of one PRD with the notes of the secret filter."""
+    return render_pull_request_comment(
+        [make_document_check("docs/prd.md", [make_status()])],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="anthropic",
+        model="m",
+        cost_usd=0.0,
+        masked_secret_count=masked_secret_count,
+        secret_store_paths=secret_store_paths,
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "note"),
+    [
+        (1, "1 secret was masked in the diff before analysis."),
+        (3, "3 secrets were masked in the diff before analysis."),
+    ],
+)
+def test_masked_secrets_are_counted_above_the_sections(count: int, note: str):
+    body = render_with_secret_filter(count)
+
+    assert note in body
+    assert body.index(note) < body.index("#### PRD: docs/prd.md")
+
+
+def test_no_masked_secret_and_no_secret_store_add_no_note():
+    body = render_with_secret_filter(0)
+
+    assert "masked" not in body
+    assert "secret stores" not in body
+
+
+def test_skipped_secret_stores_are_named_and_their_paths_made_safe():
+    body = render_with_secret_filter(0, (".env", "@team/[x](y).pem"))
+
+    assert "Skipped as secret stores, never sent for analysis: .env," in body
+    assert "@team" not in body
+    assert "[x](y)" not in body
+
+
 def test_the_problem_comment_has_the_marker_and_one_item_per_line():
     body = render_problem_comment("first problem\n  second problem\n", "run-abc")
 

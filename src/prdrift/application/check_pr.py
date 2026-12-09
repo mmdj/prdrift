@@ -11,6 +11,7 @@ from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutrali
 from prdrift.domain.grounding import find_status_problems
 from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 from prdrift.domain.requirements import collapse_whitespace
+from prdrift.domain.secret_filter import filter_diff
 from prdrift.domain.status_rules import replace_model_not_in_this_pr
 
 logger = logging.getLogger(__name__)
@@ -117,8 +118,20 @@ def check_pr(
 ) -> CheckResult:
     """Ask the model for the status of every requirement in this diff and return it checked.
 
-    The ledger entry of the call is added to run_entries (see ask_with_accounting()).
+    The ledger entry of the call is added to run_entries (see ask_with_accounting()). The diff
+    goes through the secret filter first (PRD NFR-6): secret-store files are left out and secret
+    values masked, so the model never sees them. A diff filtered by the caller comes through
+    unchanged. The requirements are not filtered: the PRD is the client's own document, not code.
     """
+    filtered_diff = filter_diff(diff)
+    if filtered_diff.masked_total or filtered_diff.secret_store_paths:
+        # Counts and paths only: a secret value is never logged.
+        logger.info(
+            "secret filter: masked per kind %s, secret-store files left out: %s",
+            filtered_diff.masked_counts,
+            list(filtered_diff.secret_store_paths),
+        )
+    diff = filtered_diff.text
     template = load_prompt(PROMPT_NAME, prompt_version)
     requirements_text = format_requirements_for_prompt(requirements)
     # Both blocks are untrusted text (the PRD and the PR author's code): a closing tag inside them
@@ -144,6 +157,6 @@ def check_pr(
         run_entries=run_entries,
         ledger=ledger,
     )
-    # The gate checks quotes against the original diff: a quote copied from the neutralised text
-    # still matches, because normalise_quote() folds "<\/" back to "</".
+    # The gate checks quotes against the filtered diff, which is what the model saw: a quote copied
+    # from the neutralised text still matches, because normalise_quote() folds "<\/" back to "</".
     return apply_status_gate(requirements, model_result, diff)

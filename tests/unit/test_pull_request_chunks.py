@@ -7,6 +7,8 @@ from collections.abc import Sequence
 import pytest
 
 from prdrift.application import pull_request_chunks
+from prdrift.application.accounting import JsonLinesLedger
+from prdrift.application.check_pr import check_pr
 from prdrift.application.diff_source import UnusableFileError
 from prdrift.application.embedder import BadVectorError
 from prdrift.application.pull_request_chunks import (
@@ -20,8 +22,8 @@ from prdrift.domain.code_chunks import (
     mark_changed_chunks,
     split_into_line_windows,
 )
-from prdrift.domain.diff import ChangedFile, LineRange
-from tests.fakes import FakeEmbedder
+from prdrift.domain.diff import ChangedFile, LineRange, parse_unified_diff
+from tests.fakes import FakeEmbedder, FakeLLMClient, make_requirement
 
 
 def chunk_into_three_line_windows(path: str, text: str) -> list[CodeChunk]:
@@ -178,6 +180,111 @@ def test_an_empty_file_gives_no_chunks():
         chunk_pull_request([make_changed_file("empty.py")], reader, chunk_into_three_line_windows)
         == []
     )
+
+
+# --- the secret filter before the cut ---
+
+# Built from parts, so that no real-looking key is one literal in the repository.
+AWS_KEY_ID = "AKIA" + "Z7QX" + "PLMN" * 3
+PRIVATE_KEY_BEGIN = "-----BEGIN RSA " + "PRIVATE KEY-----"
+PRIVATE_KEY_END = "-----END RSA " + "PRIVATE KEY-----"
+KEY_BODY_LINE = "MIIEpAIBAAKCAQEA" + "x9Lq" * 10
+
+
+def test_a_secret_store_file_is_never_read():
+    reader = RecordingFileReader({".env": f"KEY={AWS_KEY_ID}\n", "src/app.py": "x = 1\n"})
+    changed_files = [
+        make_changed_file(".env", change_kind="added"),
+        make_changed_file("config/env.txt", previous_path="config/.env", change_kind="renamed"),
+        make_changed_file("src/app.py"),
+    ]
+
+    chunks = chunk_pull_request(changed_files, reader, chunk_into_three_line_windows)
+
+    assert reader.read_paths == ["src/app.py"]
+    assert [chunk.chunk.path for chunk in chunks] == ["src/app.py"]
+
+
+def test_a_secret_on_a_changed_line_is_masked_and_its_chunk_stays_changed(caplog):
+    text = "\n".join(
+        [
+            "import os",
+            "",
+            "",
+            "",
+            f'KEY_ID = "{AWS_KEY_ID}"',
+            "",
+        ]
+    )
+    reader = RecordingFileReader({"src/keys.py": text})
+    changed_file = make_changed_file("src/keys.py", changed_line_ranges=((5, 5),))
+
+    with caplog.at_level("INFO", logger="prdrift.application.pull_request_chunks"):
+        chunks = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+
+    # The window of lines 4-6 starts at line 5 once its blank line is trimmed: the key line has
+    # kept its number.
+    assert [(chunk.chunk.start_line, chunk.has_changed_lines) for chunk in chunks] == [
+        (1, False),
+        (5, True),
+    ]
+    assert 'KEY_ID = "[REDACTED:aws_access_key_id]"' in chunks[1].chunk.text
+    assert all(AWS_KEY_ID not in chunk.chunk.text for chunk in chunks)
+    assert "{'aws_access_key_id': 1}" in caplog.text
+    assert AWS_KEY_ID not in caplog.text
+
+
+def test_a_private_key_block_keeps_every_line_in_its_place():
+    lines = ["a = 1", PRIVATE_KEY_BEGIN, KEY_BODY_LINE, KEY_BODY_LINE, PRIVATE_KEY_END, "b = 2"]
+    reader = RecordingFileReader({"src/key.py": "\n".join(lines) + "\n"})
+    changed_file = make_changed_file("src/key.py", changed_line_ranges=((6, 6),))
+
+    chunks = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+
+    assert [(chunk.chunk.start_line, chunk.chunk.end_line) for chunk in chunks] == [(1, 3), (4, 6)]
+    assert chunks[1].has_changed_lines
+    assert chunks[1].chunk.text.endswith("b = 2")
+    assert all(KEY_BODY_LINE not in chunk.chunk.text for chunk in chunks)
+
+
+def test_a_planted_secret_reaches_neither_the_llm_nor_the_embedder(tmp_path):
+    # Both ways out of one PR: the diff into the check prompt, the head files into embeddings.
+    diff = (
+        "diff --git a/.env b/.env\n"
+        "--- /dev/null\n"
+        "+++ b/.env\n"
+        "@@ -0,0 +1 @@\n"
+        f"+KEY={AWS_KEY_ID}\n"
+        "diff --git a/src/client.py b/src/client.py\n"
+        "--- a/src/client.py\n"
+        "+++ b/src/client.py\n"
+        "@@ -1 +1,2 @@\n"
+        " import boto3\n"
+        f'+key_id = "{AWS_KEY_ID}"\n'
+    )
+    head_files: dict[str, str | None] = {
+        ".env": f"KEY={AWS_KEY_ID}\n",
+        "src/client.py": f'import boto3\nkey_id = "{AWS_KEY_ID}"\n',
+    }
+    fake_llm = FakeLLMClient('{"statuses": [], "undocumented_behaviour": []}')
+    fake_embedder = FakeEmbedder()
+
+    check_pr(
+        [make_requirement()],
+        diff,
+        fake_llm,
+        run_entries=[],
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
+    )
+    chunks = chunk_pull_request(
+        parse_unified_diff(diff), RecordingFileReader(head_files), chunk_into_three_line_windows
+    )
+    embed_pull_request_chunks(chunks, fake_embedder)
+
+    sent_texts = fake_llm.prompts + [text for call in fake_embedder.calls for text in call]
+    assert sent_texts
+    assert all(AWS_KEY_ID not in text for text in sent_texts)
+    assert any("[REDACTED:aws_access_key_id]" in text for text in fake_embedder.calls[0])
 
 
 # --- embed_pull_request_chunks ---

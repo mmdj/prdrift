@@ -1701,3 +1701,100 @@ def test_a_lost_run_record_is_logged_and_the_comment_stays(tmp_path, llm_client,
 
     assert len(github.published) == 1
     assert "could not store the run record" in caplog.text
+
+
+# --- the secret filter (PRD NFR-6) ---
+
+# Built from parts, so that no real-looking key is one literal in the repository.
+AWS_KEY_ID = "AKIA" + "Z7QX" + "PLMN" * 3
+OTHER_AWS_KEY_ID = "AKIA" + "Q4RT" + "WXYZ" * 3
+
+
+def make_added_file_section(path, line):
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/{path}\n"
+        "@@ -0,0 +1 @@\n"
+        f"+{line}\n"
+    )
+
+
+def make_secret_github(key_id=AWS_KEY_ID, with_env_file=False):
+    """Return a PR that adds a key to src/client.py, and with_env_file also a src/.env."""
+    diff = DIFF + make_added_file_section("src/client.py", f'KEY_ID = "{key_id}"')
+    changed_files = ["src/pricing.py", "src/client.py"]
+    if with_env_file:
+        diff += make_added_file_section("src/.env", f"AWS_KEY={key_id}")
+        changed_files.append("src/.env")
+    return make_github(code_change=make_code_change(diff=diff, changed_files=tuple(changed_files)))
+
+
+def test_a_secret_in_the_diff_is_masked_and_counted_in_the_comment(tmp_path, llm_client):
+    github = make_secret_github(with_env_file=True)
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "1 secret was masked in the diff before analysis." in body
+    assert "Skipped as secret stores, never sent for analysis: src/.env." in body
+    assert AWS_KEY_ID not in body
+    assert "| REQ-001 | DONE |" in body
+    check_prompt = llm_client.prompts[-1]
+    assert '+KEY_ID = "[REDACTED:aws_access_key_id]"' in check_prompt
+    assert "src/.env" not in check_prompt
+    assert all(AWS_KEY_ID not in prompt for prompt in llm_client.prompts)
+
+
+def test_a_pull_request_of_only_a_secret_store_sends_nothing(tmp_path, llm_client):
+    diff = make_added_file_section("src/.env", f"AWS_KEY={AWS_KEY_ID}")
+    github = make_github(code_change=make_code_change(diff=diff, changed_files=("src/.env",)))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert llm_client.call_count == 0
+    body = github.published[0][2]
+    assert "check not run" in body
+    assert "every file this pull request changed is a secret store (src/.env)" in body
+    assert AWS_KEY_ID not in body
+
+
+def test_the_size_limit_reads_the_raw_diff_before_the_secret_filter(tmp_path, llm_client):
+    # Filtered, this diff would fit: the large .env section is dropped. The limit is checked
+    # first, so the filter's regular expressions never read more than the limit.
+    large_env_line = "X=" + "a" * MAX_DIFF_CHARACTERS
+    diff = DIFF + make_added_file_section("src/.env", large_env_line)
+    github = make_github(
+        code_change=make_code_change(diff=diff, changed_files=("src/pricing.py", "src/.env"))
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    assert f"more than the limit of {MAX_DIFF_CHARACTERS}" in github.published[0][2]
+    assert llm_client.call_count == 0
+
+
+def test_two_diffs_that_differ_only_in_a_secret_share_one_cache_entry(tmp_path, llm_client):
+    # The key is made from the filtered diff, so the raw one is never needed for a cache hit.
+    run_event(make_secret_github(key_id=AWS_KEY_ID), llm_client, tmp_path)
+    calls_after_first_run = llm_client.call_count
+
+    run_event(make_secret_github(key_id=OTHER_AWS_KEY_ID), llm_client, tmp_path)
+
+    assert llm_client.call_count == calls_after_first_run
+
+
+def test_the_run_history_keeps_the_masked_counts_and_never_the_value(tmp_path, llm_client):
+    run_history = run_with_history(make_secret_github(with_env_file=True), llm_client, tmp_path)
+
+    [(_, run)] = run_history.runs
+    assert run.masked_secret_counts == {"aws_access_key_id": 1}
+    assert AWS_KEY_ID not in repr(run)
+
+
+def test_a_run_with_no_secret_records_empty_counts(tmp_path, llm_client):
+    run_history = run_with_history(make_github(), llm_client, tmp_path)
+
+    [(_, run)] = run_history.runs
+    assert run.masked_secret_counts == {}

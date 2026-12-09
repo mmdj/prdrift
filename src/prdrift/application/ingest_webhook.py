@@ -117,6 +117,7 @@ from prdrift.domain.pull_request_comment import (
     render_problem_comment,
     render_pull_request_comment,
 )
+from prdrift.domain.secret_filter import FilteredDiff, filter_diff
 from prdrift.domain.status_rules import replace_model_not_in_this_pr
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,10 @@ class LinkedDocumentError(Exception):
 
 class DiffOverLimitError(Exception):
     """The diff is too long for one paid check; the message goes into the PR comment."""
+
+
+class OnlySecretStoresError(Exception):
+    """Every file the PR changed is a secret store, so nothing is sent; said in the PR comment."""
 
 
 def verify_github_signature(secret: str, body: bytes, header: str | None) -> bool:
@@ -594,6 +599,7 @@ def build_checks_comment(
     run_id: str,
     progress: RunProgress,
     pull_request_number: int,
+    filtered_diff: FilteredDiff,
     decision_message: str | None = None,
     task_key: str | None = None,
     read_tracker_task: TaskReader | None = None,
@@ -601,8 +607,10 @@ def build_checks_comment(
 ) -> str:
     """Check the diff against the PR's card and every linked PRD; one comment, a section each.
 
-    skipped_document_names are the documents linked by paths that the card replaced; the comment
-    names them, so a reviewer sees what this PR was not checked against.
+    filtered_diff is the PR's diff after the secret filter: the only diff text that is checked,
+    cached by key and counted in the comment. skipped_document_names are the documents linked by
+    paths that the card replaced; the comment names them, so a reviewer sees what this PR was not
+    checked against.
     """
     # The card, all registered names and all prd: files first: a bad one must stop the run before
     # any paid call.
@@ -656,7 +664,7 @@ def build_checks_comment(
     document_checks = [
         check_document(
             document_requirements=document_requirements,
-            diff=code_change.diff,
+            diff=filtered_diff.text,
             llm_client=llm_client,
             storage=storage,
             tenant_id=tenant_id,
@@ -688,6 +696,8 @@ def build_checks_comment(
         task_key=task_key,
         skipped_document_names=skipped_document_names,
         checklist_sections=checklist_sections,
+        masked_secret_count=filtered_diff.masked_total,
+        secret_store_paths=filtered_diff.secret_store_paths,
     )
 
 
@@ -888,12 +898,23 @@ def build_comment_for_event(
             return None
 
         # After the linking, so a large PR that no PRD covers stays silent. Before any LLM call:
-        # the PR author decides the size of this paid prompt (rule 4).
+        # the PR author decides the size of this paid prompt (rule 4). Before the secret filter
+        # too, so that its regular expressions never read more than the limit.
         diff_characters = len(code_change.diff)
         if diff_characters > MAX_DIFF_CHARACTERS:
             raise DiffOverLimitError(
                 f"the diff has {diff_characters} characters, more than the limit of "
                 f"{MAX_DIFF_CHARACTERS} for one check; the PR is not checked"
+            )
+        # Once per run and before any LLM call (PRD NFR-6): from here on only the filtered diff
+        # is used, so the exact-cache key, the prompt and the comment never need the raw one.
+        filtered_diff = filter_diff(code_change.diff)
+        progress.note_secret_filter(filtered_diff)
+        if filtered_diff.kept_file_count == 0 and filtered_diff.secret_store_paths:
+            raise OnlySecretStoresError(
+                "every file this pull request changed is a secret store ("
+                + ", ".join(filtered_diff.secret_store_paths)
+                + "): such files are never sent for analysis, so nothing is checked"
             )
 
         checks_comment = build_checks_comment(
@@ -909,6 +930,7 @@ def build_comment_for_event(
             run_id=run_id,
             progress=progress,
             pull_request_number=number,
+            filtered_diff=filtered_diff,
             decision_message=decision_message,
             task_key=task_key,
             read_tracker_task=read_tracker_task,
@@ -924,6 +946,7 @@ def build_comment_for_event(
         UnusableFileError,
         DiffTooLargeError,
         DiffOverLimitError,
+        OnlySecretStoresError,
         # The card of the branch is not found or has no "Done when" section: the PR's author can
         # fix the key or the card. Any other TrackerError (a rejected login, a timeout, Jira down)
         # is the server's problem, like GitHub being down: it goes to the log, the run is "failed"
@@ -1052,6 +1075,7 @@ def make_run_record(
         head_sha=progress.head_sha,
         diff_hash=progress.diff_hash,
         diff_characters=progress.diff_characters,
+        masked_secret_counts=progress.masked_secret_counts,
         check_prompt_version=check_prompt_version,
         provider=llm_client.provider,
         model=llm_client.model,

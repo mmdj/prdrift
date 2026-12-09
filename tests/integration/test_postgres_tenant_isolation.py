@@ -189,6 +189,7 @@ def make_run(repository: RepositoryKey, document_checks: list[DocumentCheckRecor
         head_sha="a" * 40,
         diff_hash=compute_sha256(DIFF.encode()),
         diff_characters=len(DIFF),
+        masked_secret_counts={},
         check_prompt_version="v5",
         provider="ollama",
         model="fake-model",

@@ -234,6 +234,7 @@ def make_published_run(run_id, document_checks):
         head_sha="a" * 40,
         diff_hash="0" * 64,
         diff_characters=10,
+        masked_secret_counts={},
         check_prompt_version="v1",
         provider="ollama",
         model="fake-model",
@@ -274,6 +275,23 @@ def test_a_status_of_a_requirement_outside_the_checked_set_is_left_out(
     assert "REQ-999 is not in requirement set" in caplog.text
 
 
+def test_a_run_keeps_its_masked_secret_counts(connection):
+    run_id = uuid.uuid4().hex
+    run = replace(make_published_run(run_id, []), masked_secret_counts={"aws_access_key_id": 2})
+
+    PostgresRunHistory(connection).save_run("local", run)
+
+    assert read_run(connection, run_id)["masked_secret_counts"] == {"aws_access_key_id": 2}
+
+
+def test_a_webhook_run_without_secrets_stores_empty_counts(connection, tmp_path):
+    storage = make_postgres_storage(connection, tmp_path)
+
+    run_id = run_and_return_id(make_github(), make_paid_client(), tmp_path, storage)
+
+    assert read_run(connection, run_id)["masked_secret_counts"] == {}
+
+
 def save_run_of_another_pull_request(connection, statuses):
     """Store a published run of PR 9 that checked the same set, with these statuses."""
     set_id = connection.execute(text("SELECT MAX(id) FROM requirement_sets")).scalar_one()
@@ -290,6 +308,7 @@ def save_run_of_another_pull_request(connection, statuses):
             head_sha="c" * 40,
             diff_hash="d" * 64,
             diff_characters=10,
+            masked_secret_counts={},
             check_prompt_version="v5",
             provider="ollama",
             model="fake-model",

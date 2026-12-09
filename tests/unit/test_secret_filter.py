@@ -4,9 +4,17 @@ Every made-up key is built here from parts, so that no real-looking key is ever 
 repository (secret scanners and GitHub push protection would flag it).
 """
 
+import time
+
 import pytest
 
-from prdrift.domain.secret_filter import is_secret_store_path, mask_secrets
+from prdrift.domain.diff import ChangedFile, parse_unified_diff
+from prdrift.domain.secret_filter import (
+    filter_diff,
+    is_secret_store_change,
+    is_secret_store_path,
+    mask_secrets,
+)
 
 AWS_KEY_ID = "AKIA" + "Z7QX" + "PLMN" * 3
 GITHUB_TOKEN = "ghp" + "_" + "a1B2c3D4e5" * 4
@@ -132,6 +140,40 @@ def test_a_secret_at_the_start_of_a_removed_diff_line_is_masked():
     result = mask_secrets(f"-{GITHUB_TOKEN}\n+token = os.environ['GITHUB_TOKEN']")
 
     assert result.text == "-[REDACTED:github_token]\n+token = os.environ['GITHUB_TOKEN']"
+
+
+@pytest.mark.parametrize(
+    ("line", "masked_line"),
+    [
+        (f"-{JWT}", "-[REDACTED:jwt]"),
+        (f"+{JWT}", "+[REDACTED:jwt]"),
+        (f"Authorization: Bearer {JWT}", "Authorization: Bearer [REDACTED:jwt]"),
+        (f"token=-{JWT}", "token=-[REDACTED:jwt]"),
+    ],
+)
+def test_a_jwt_is_masked_after_a_diff_marker_a_space_or_a_sign(line: str, masked_line: str):
+    assert mask_secrets(line).text == masked_line
+
+
+def test_a_jwt_glued_to_a_word_by_a_dash_stays():
+    # The price of a JWT rule that never reads a line twice: "abc-eyJ..." is one word, not a token.
+    line = f"id = 'abc-{JWT}'"
+
+    assert mask_secrets(line).text == line
+
+
+@pytest.mark.parametrize(
+    "unit", ["-eyJ", "--eyJ", "=-eyJ", " -eyJ", "-eyJabcdefghijk.", "-ghp_", "-sk-"]
+)
+def test_a_long_hostile_line_is_masked_in_linear_time(unit: str):
+    # One line of 400 000 characters, twice the diff limit. A rule that scans to the end of the
+    # line from each start takes minutes here; every rule must stay well under a second.
+    line = unit * (400_000 // len(unit))
+
+    started = time.perf_counter()
+    mask_secrets(line)
+
+    assert time.perf_counter() - started < 1.0
 
 
 def test_a_secret_after_a_dash_in_a_name_is_masked():
@@ -374,3 +416,178 @@ def test_a_secret_inside_a_longer_word_is_not_cut_out_of_it():
     text = "blob = 'Qm9vay" + AWS_KEY_ID + "Zz0'"
 
     assert mask_secrets(text).text == text
+
+
+# --- filter_diff ---
+
+
+def make_file_section(path: str, added_lines: list[str], header_lines: tuple[str, ...] = ()) -> str:
+    """Return one file section of a git diff that adds these lines to a new file."""
+    hunk = [f"@@ -0,0 +1,{len(added_lines)} @@", *(f"+{line}" for line in added_lines)]
+    lines = [
+        f"diff --git a/{path} b/{path}",
+        *header_lines,
+        "--- /dev/null",
+        f"+++ b/{path}",
+        *hunk,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+CODE_SECTION = make_file_section("src/pricing.py", ["def price(total):", "    return total * 0.9"])
+
+
+def test_a_diff_without_secrets_comes_back_unchanged():
+    result = filter_diff(CODE_SECTION)
+
+    assert result.text == CODE_SECTION
+    assert result.masked_counts == {}
+    assert result.secret_store_paths == ()
+    assert result.kept_file_count == 1
+
+
+def test_windows_line_ends_of_a_diff_come_back_unchanged():
+    diff = CODE_SECTION.replace("\n", "\r\n")
+
+    assert filter_diff(diff).text == diff
+
+
+def test_an_empty_diff_stays_empty():
+    result = filter_diff("")
+
+    assert result.text == ""
+    assert result.kept_file_count == 0
+    assert result.secret_store_paths == ()
+
+
+def test_a_secret_store_section_is_dropped_and_the_rest_is_masked():
+    env_section = make_file_section(".env", [f"AWS_KEY={AWS_KEY_ID}"], ("new file mode 100644",))
+    code_section = make_file_section("src/client.py", [f'TOKEN = "{GITHUB_TOKEN}"'])
+
+    result = filter_diff(CODE_SECTION + env_section + code_section)
+
+    assert result.secret_store_paths == (".env",)
+    assert result.kept_file_count == 2
+    assert result.masked_counts == {"github_token": 1}
+    assert "diff --git a/.env" not in result.text
+    assert AWS_KEY_ID not in result.text
+    assert GITHUB_TOKEN not in result.text
+    assert '+TOKEN = "[REDACTED:github_token]"' in result.text
+    assert result.text.startswith(CODE_SECTION)
+
+
+def test_a_diff_of_only_secret_stores_keeps_no_file():
+    env_section = make_file_section("deploy/.env.production", [f"KEY={AWS_KEY_ID}"])
+    pem_section = make_file_section("certs/server.pem", [PRIVATE_KEY_BEGIN])
+
+    result = filter_diff(env_section + pem_section)
+
+    assert result.kept_file_count == 0
+    assert result.secret_store_paths == ("deploy/.env.production", "certs/server.pem")
+    assert result.text == ""
+    assert result.masked_counts == {}
+
+
+def test_a_secret_store_renamed_to_an_ordinary_name_is_still_dropped():
+    renamed_section = "\n".join(
+        [
+            "diff --git a/config/.env b/config/env.txt",
+            "similarity index 90%",
+            "rename from config/.env",
+            "rename to config/env.txt",
+            "@@ -1 +1 @@",
+            f"-KEY={AWS_KEY_ID}",
+            f"+KEY={AWS_KEY_ID}x",
+        ]
+    )
+
+    result = filter_diff(renamed_section)
+
+    assert result.secret_store_paths == ("config/env.txt",)
+    assert AWS_KEY_ID not in result.text
+
+
+def test_a_deleted_secret_store_is_dropped_too():
+    deleted_section = "\n".join(
+        [
+            "diff --git a/.env b/.env",
+            "deleted file mode 100644",
+            "--- a/.env",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            f"-KEY={AWS_KEY_ID}",
+        ]
+    )
+
+    result = filter_diff(deleted_section)
+
+    assert result.secret_store_paths == (".env",)
+    assert result.text == ""
+
+
+def test_a_template_of_a_secret_store_is_kept():
+    template_section = make_file_section(".env.example", ["AWS_KEY="])
+
+    result = filter_diff(template_section)
+
+    assert result.text == template_section
+    assert result.secret_store_paths == ()
+
+
+def test_a_masked_secret_keeps_the_changed_line_ranges_of_its_file():
+    # The masked diff still parses to the same lines, so retrieval marks the same chunks.
+    section = make_file_section(
+        "src/keys.py", ["import os", PRIVATE_KEY_BEGIN, KEY_BODY_LINE, PRIVATE_KEY_END, "x = 1"]
+    )
+
+    result = filter_diff(section)
+
+    assert parse_unified_diff(result.text) == parse_unified_diff(section)
+    assert KEY_BODY_LINE not in result.text
+    assert result.masked_counts == {"private_key": 1}
+
+
+def test_filtering_a_filtered_diff_changes_nothing():
+    env_section = make_file_section(".env", [f"KEY={AWS_KEY_ID}"])
+    code_section = make_file_section("src/client.py", [f"KEY = '{AWS_KEY_ID}'", JWT])
+    filtered_once = filter_diff(env_section + code_section)
+
+    filtered_twice = filter_diff(filtered_once.text)
+
+    assert filtered_twice.text == filtered_once.text
+    assert filtered_twice.masked_counts == {}
+    assert filtered_twice.secret_store_paths == ()
+
+
+def test_text_before_the_first_file_header_is_kept_and_masked():
+    diff = f"note {GITHUB_TOKEN}\n" + CODE_SECTION
+
+    result = filter_diff(diff)
+
+    assert result.text == "note [REDACTED:github_token]\n" + CODE_SECTION
+
+
+@pytest.mark.parametrize(
+    ("path", "previous_path", "change_kind", "is_secret_store"),
+    [
+        ("src/app.py", None, "modified", False),
+        (".env", None, "added", True),
+        ("config/env.txt", "config/.env", "renamed", True),
+        ("config/.env", "config/env.txt", "renamed", True),
+        ("src/new.py", "src/old.py", "renamed", False),
+    ],
+)
+def test_a_change_is_a_secret_store_by_its_new_or_its_previous_name(
+    path: str, previous_path: str | None, change_kind: str, is_secret_store: bool
+):
+    changed_file = ChangedFile.model_validate(
+        {
+            "path": path,
+            "previous_path": previous_path,
+            "change_kind": change_kind,
+            "is_binary": False,
+            "changed_line_ranges": (),
+        }
+    )
+
+    assert is_secret_store_change(changed_file) is is_secret_store

@@ -57,6 +57,11 @@ SKIPPED_DOCUMENTS_NOTE = (
     "Not checked in this pull request, because the branch links Jira card {key}: {names} "
     "(linked by paths in .prdrift.yml). A branch without the card key is checked against them."
 )
+# Under the heading when the secret filter masked values in the diff (PRD NFR-6). Neither the values
+# nor their places are named: a public PR comment must not point readers to a leaked key.
+MASKED_SECRETS_NOTE = "{count} {secrets} masked in the diff before analysis."
+# Under the heading when the secret filter left whole files out; their paths are in the PR anyway.
+SECRET_STORES_NOTE = "Skipped as secret stores, never sent for analysis: {paths}."
 # Under the heading of a Jira card's section (PRD F-05): a person reads the list before it counts.
 TASK_SOURCE_NOTE = (
     "Requirements AI-extracted from the 'Done when' section of the card, not written by a human."
@@ -410,6 +415,8 @@ def render_pull_request_comment(
     task_key: str | None = None,
     skipped_document_names: Sequence[str] = (),
     checklist_sections: Sequence[ChecklistSection] = (),
+    masked_secret_count: int = 0,
+    secret_store_paths: Sequence[str] = (),
 ) -> str:
     """Return the Markdown body of the PR comment: marker, one section per PRD, footer.
 
@@ -417,7 +424,8 @@ def render_pull_request_comment(
     skipped_document_names are the documents linked by paths that the Jira card task_key replaced.
     checklist_sections come after the sections, one per document with an approved list.
     cost_usd is the cost of the LLM calls; embedding_cost, when the run embedded texts, is shown
-    after it on its own (ADR-0023 point 8).
+    after it on its own (ADR-0023 point 8). masked_secret_count and secret_store_paths say what
+    the secret filter kept from the model.
     """
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
     heading = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n"
@@ -430,6 +438,7 @@ def render_pull_request_comment(
             key=task_key, names=", ".join(skipped_document_names)
         )
         heading += f"{make_list_item(skipped_note)}\n\n"
+    heading += render_secret_filter_notes(masked_secret_count, secret_store_paths)
     main_part = f"{heading}{sections}"
     # The commit tells a reader when a newer push has made this comment out of date. head_sha,
     # run_id, provider and model are ours, not the model's, so they go in as they are.
@@ -453,6 +462,23 @@ def render_pull_request_comment(
         # Otherwise not even the notes fit, and they are left out: cut_to_comment_limit() would
         # cut into them, and half a "<!--" marker hides the rest of the comment on GitHub.
     return cut_to_comment_limit(main_part, footer, run_id)
+
+
+def render_secret_filter_notes(masked_secret_count: int, secret_store_paths: Sequence[str]) -> str:
+    """Return the lines that say what the secret filter kept from the model, or "" for nothing."""
+    notes = ""
+    if masked_secret_count > 0:
+        if masked_secret_count == 1:
+            secrets = "secret was"
+        else:
+            secrets = "secrets were"
+        masked_note = MASKED_SECRETS_NOTE.format(count=masked_secret_count, secrets=secrets)
+        notes += f"{make_list_item(masked_note)}\n\n"
+    if secret_store_paths:
+        # The paths come from the PR author's diff: made safe like any untrusted text.
+        stores_note = SECRET_STORES_NOTE.format(paths=", ".join(secret_store_paths))
+        notes += f"{make_list_item(stores_note)}\n\n"
+    return notes
 
 
 def render_checklist_sections(sections: Sequence[ChecklistSection], is_cut: bool) -> str:

@@ -122,6 +122,7 @@ def save_check(
             head_sha="a" * 40,
             diff_hash="d" * 64,
             diff_characters=10,
+            masked_secret_counts={},
             check_prompt_version="v5",
             provider="ollama",
             model="fake-model",

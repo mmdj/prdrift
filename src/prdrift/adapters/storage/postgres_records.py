@@ -537,6 +537,7 @@ class PostgresRunHistory:
                         head_sha=run.head_sha,
                         diff_hash=run.diff_hash,
                         diff_characters=run.diff_characters,
+                        masked_secret_counts=run.masked_secret_counts,
                         check_prompt_version=run.check_prompt_version,
                         provider=run.provider,
                         model=run.model,

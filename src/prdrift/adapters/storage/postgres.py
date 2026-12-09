@@ -660,6 +660,10 @@ class AnalysisRunRow(Base):
     # Hash and size of the diff; the diff itself is never stored (NFR-7).
     diff_hash: Mapped[str | None]
     diff_characters: Mapped[int | None]
+    # Secret values masked in the diff per kind, such as {"aws_access_key_id": 1}; never a value.
+    masked_secret_counts: Mapped[dict[str, int]] = mapped_column(
+        JSONB, server_default=sql_text("'{}'::jsonb")
+    )
     check_prompt_version: Mapped[str]
     provider: Mapped[str]
     model: Mapped[str]

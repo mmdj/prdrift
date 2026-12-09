@@ -244,3 +244,69 @@ def test_the_gate_log_counts_model_not_in_this_pr(tmp_path, caplog):
         run_check_with_answer(answer_text, requirements, tmp_path)
 
     assert "1 NOT_IN_THIS_PR from the model set to MISSING" in caplog.text
+
+
+# --- the secret filter on the way to the model ---
+
+# Built from parts, so that no real-looking key is one literal in the repository.
+AWS_KEY_ID = "AKIA" + "Z7QX" + "PLMN" * 3
+SECRET_DIFF = (
+    "diff --git a/.env b/.env\n"
+    "--- /dev/null\n"
+    "+++ b/.env\n"
+    "@@ -0,0 +1 @@\n"
+    f"+AWS_KEY={AWS_KEY_ID}\n"
+    "diff --git a/src/client.py b/src/client.py\n"
+    "--- a/src/client.py\n"
+    "+++ b/src/client.py\n"
+    "@@ -1 +1,2 @@\n"
+    " import boto3\n"
+    f'+key_id = "{AWS_KEY_ID}"\n'
+)
+
+
+def test_a_secret_in_the_diff_never_reaches_the_model(tmp_path, caplog):
+    answer_text = (
+        '{"statuses": [{"req_id": "REQ-001", "status": "DONE", "reason": "the key is set",'
+        ' "diff_quote": "key_id = \\"[REDACTED:aws_access_key_id]\\""}],'
+        ' "undocumented_behaviour": []}'
+    )
+    fake_client = FakeLLMClient(answer_text)
+    requirement = make_requirement(req_id="REQ-001", text="The client sets a key id.")
+
+    with caplog.at_level("INFO", logger="prdrift.application.check_pr"):
+        check_result = check_pr(
+            [requirement],
+            SECRET_DIFF,
+            fake_client,
+            run_entries=[],
+            ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
+        )
+
+    [prompt] = fake_client.prompts
+    assert AWS_KEY_ID not in prompt
+    assert "diff --git a/.env" not in prompt
+    assert '+key_id = "[REDACTED:aws_access_key_id]"' in prompt
+    # The gate reads the diff the model saw, so a quote of the masked line is grounded.
+    assert check_result.statuses[0].status == "DONE"
+    assert AWS_KEY_ID not in caplog.text
+    assert "masked per kind {'aws_access_key_id': 1}" in caplog.text
+    assert "['.env']" in caplog.text
+
+
+def test_a_secret_in_a_requirement_quote_stays_because_the_prd_is_not_code(tmp_path):
+    # The PRD is the client's own document; the filter is for the PR author's code only.
+    fake_client = FakeLLMClient('{"statuses": [], "undocumented_behaviour": []}')
+    requirement = make_requirement(
+        req_id="REQ-001", text="Use the shared key.", quote=f"Use the key {AWS_KEY_ID}."
+    )
+
+    check_pr(
+        [requirement],
+        "+pass",
+        fake_client,
+        run_entries=[],
+        ledger=JsonLinesLedger(tmp_path / "ledger.jsonl"),
+    )
+
+    assert f"Use the key {AWS_KEY_ID}." in fake_client.prompts[0]

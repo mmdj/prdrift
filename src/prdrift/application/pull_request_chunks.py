@@ -8,6 +8,7 @@ experiments/pull_request_chunk_timing.py measures it.
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from itertools import batched
 
@@ -23,6 +24,7 @@ from prdrift.application.embedder import (
 )
 from prdrift.domain.code_chunks import PullRequestChunk, mark_changed_chunks
 from prdrift.domain.diff import ChangedFile
+from prdrift.domain.secret_filter import SecretKind, is_secret_store_change, mask_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -56,14 +58,23 @@ def chunk_pull_request(
     The caller passes the files left after ignored_paths and the noise filter (ADR-0015), so only
     those are read. A deleted file, a binary file and a file that is gone or unusable at the head
     give no chunks; that is logged, never an error, because the rest of the PR can still be checked.
+    The secret filter runs before the cut (PRD NFR-6): a secret-store file is never read, and the
+    secret values of the others are masked line for line, so no chunk holds a secret and the
+    changed-line ranges still point to the right lines.
     """
     pull_request_chunks: list[PullRequestChunk] = []
     chunked_file_count = 0
+    masked_counts: Counter[SecretKind] = Counter()
     for changed_file in changed_files:
+        if is_secret_store_change(changed_file):
+            logger.info("%s: a secret store, not read and not chunked", changed_file.path)
+            continue
         text = read_text_to_chunk(changed_file, read_head_file)
         if text is None:
             continue
-        chunks = chunk_file(changed_file.path, text)
+        masked_text = mask_secrets(text)
+        masked_counts.update(masked_text.masked_counts)
+        chunks = chunk_file(changed_file.path, masked_text.text)
         pull_request_chunks.extend(mark_changed_chunks(chunks, changed_file.changed_line_ranges))
         chunked_file_count += 1
     changed_chunk_count = sum(chunk.has_changed_lines for chunk in pull_request_chunks)
@@ -74,6 +85,9 @@ def chunk_pull_request(
         chunked_file_count,
         len(changed_files),
     )
+    if masked_counts:
+        # Counts only: a secret value is never logged.
+        logger.info("PR code: secret values masked before chunking: %s", dict(masked_counts))
     return pull_request_chunks
 
 

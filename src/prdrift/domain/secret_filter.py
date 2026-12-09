@@ -19,6 +19,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from prdrift.domain.diff import FILE_HEADER_PREFIX, ChangedFile, parse_file_section
+
 SecretKind = Literal[
     "private_key",
     "aws_access_key_id",
@@ -108,10 +110,15 @@ VALUE_PATTERNS: tuple[tuple[SecretKind, re.Pattern[str]], ...] = (
         re.compile(r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_-])"),
     ),
     # Header and payload of a JWT are base64 of a JSON object, so both start with "eyJ" ('{"').
+    # Its parts may hold "-", so unlike the other rules a JWT starts after a "-" only when that
+    # "-" is not inside a word: at the start of a line (the diff marker) or after a sign such as
+    # "=". Otherwise a long line of "-eyJ" would start a new search at every "-eyJ" and scan to
+    # the end of the line each time: minutes of work for one line, which the PR author controls.
     (
         "jwt",
         re.compile(
-            r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+            r"(?:(?<![A-Za-z0-9_-])|(?<=^-)|(?<=[^A-Za-z0-9_-]-))"
+            r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
         ),
     ),
 )
@@ -128,6 +135,22 @@ class MaskedText(BaseModel, frozen=True):
     @property
     def masked_total(self) -> int:
         """Return how many secret values were masked in the whole text."""
+        return sum(self.masked_counts.values())
+
+
+class FilteredDiff(BaseModel, frozen=True):
+    """A diff ready to be sent: secret-store files dropped, secret values masked in the rest."""
+
+    text: str
+    masked_counts: dict[SecretKind, int]
+    # The paths of the dropped file sections, in diff order; a path is not a secret, the PR shows it.
+    secret_store_paths: tuple[str, ...]
+    # File sections left in the text; 0 with secret-store paths means nothing is left to check.
+    kept_file_count: int
+
+    @property
+    def masked_total(self) -> int:
+        """Return how many secret values were masked in the whole diff."""
         return sum(self.masked_counts.values())
 
 
@@ -214,3 +237,74 @@ def mask_secret_values(body: str, masked_counts: Counter[SecretKind]) -> str:
         if replaced_count:
             masked_counts[kind] += replaced_count
     return body
+
+
+def filter_diff(diff: str) -> FilteredDiff:
+    """Return the diff without its secret-store file sections and with the other secrets masked.
+
+    A diff with no secret comes back as the same text, so an exact-cache key made from it does
+    not change. Filtering a filtered diff changes nothing: a marker matches no secret pattern.
+    """
+    lines_before_files, file_sections = split_into_file_sections_keeping_line_ends(diff)
+    kept_lines = list(lines_before_files)
+    secret_store_paths: list[str] = []
+    kept_file_count = 0
+    for section in file_sections:
+        secret_store_path = find_secret_store_path(section)
+        if secret_store_path is None:
+            kept_lines.extend(section)
+            kept_file_count += 1
+        else:
+            secret_store_paths.append(secret_store_path)
+    masked_text = mask_secrets("\n".join(kept_lines))
+    return FilteredDiff(
+        text=masked_text.text,
+        masked_counts=masked_text.masked_counts,
+        secret_store_paths=tuple(secret_store_paths),
+        kept_file_count=kept_file_count,
+    )
+
+
+def split_into_file_sections_keeping_line_ends(
+    diff: str,
+) -> tuple[list[str], list[list[str]]]:
+    """Return the lines before the first file header, and the file sections.
+
+    Unlike split_into_file_sections() of domain/diff.py, nothing is dropped or changed, Windows
+    line ends included: joined again, the parts give back the diff exactly.
+    """
+    # Normally empty: a git diff starts with its first "diff --git" line.
+    lines_before_files: list[str] = []
+    file_sections: list[list[str]] = []
+    for line in diff.split("\n"):
+        if line.startswith(FILE_HEADER_PREFIX):
+            file_sections.append([line])
+        elif file_sections:
+            file_sections[-1].append(line)
+        else:
+            lines_before_files.append(line)
+    return lines_before_files, file_sections
+
+
+def find_secret_store_path(section: list[str]) -> str | None:
+    """Return the path of a diff file section that is a secret store, or None for any other file.
+
+    A section whose path cannot be read is kept, and its values are masked like any other text.
+    """
+    # The diff parser expects lines without a Windows line end; the section keeps its own.
+    changed_file = parse_file_section([line.removesuffix("\r") for line in section])
+    if changed_file is None or not is_secret_store_change(changed_file):
+        return None
+    return changed_file.path
+
+
+def is_secret_store_change(changed_file: ChangedFile) -> bool:
+    """Return True when the changed file is a secret store under its new or its previous name.
+
+    A rename counts by both names: "config/.env" renamed to "config/env.txt" still holds secrets.
+    """
+    if is_secret_store_path(changed_file.path):
+        return True
+    return changed_file.previous_path is not None and is_secret_store_path(
+        changed_file.previous_path
+    )

@@ -22,6 +22,7 @@ from prdrift.application.accounting import LedgerEntry
 from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from prdrift.domain.checklist import JudgedStatus
 from prdrift.domain.models import CheckResult, CodeChange
+from prdrift.domain.secret_filter import FilteredDiff, SecretKind
 from prdrift.domain.snapshot import compute_sha256
 
 # How a run ended. published: the check (or the answer to a command) is in the PR comment.
@@ -62,6 +63,8 @@ class RunProgress:
     # sha256 and length of the diff: the diff itself is never stored (NFR-7).
     diff_hash: str | None = None
     diff_characters: int | None = None
+    # How many secret values of each kind the secret filter masked in the diff; never the values.
+    masked_secret_counts: dict[SecretKind, int] = field(default_factory=dict)
     # The ledger entries of this run, for its cost: every LLM call and, once the run embeds, the
     # entry of its embeddings (LedgerEntry.call_kind tells them apart).
     ledger_entries: list[LedgerEntry] = field(default_factory=list)
@@ -73,6 +76,10 @@ class RunProgress:
         self.head_sha = code_change.head_sha
         self.diff_hash = compute_sha256(code_change.diff.encode("utf-8"))
         self.diff_characters = len(code_change.diff)
+
+    def note_secret_filter(self, filtered_diff: FilteredDiff) -> None:
+        """Remember how many secret values of each kind were masked, but not the values."""
+        self.masked_secret_counts = dict(filtered_diff.masked_counts)
 
     def add_document_check(self, document_check: DocumentCheckRecord) -> None:
         """Remember one document check; a second check of the same set is dropped.
@@ -102,6 +109,8 @@ class RunRecord:
     head_sha: str | None
     diff_hash: str | None
     diff_characters: int | None
+    # Secret values masked in the diff before it was sent, per kind; empty when none were found.
+    masked_secret_counts: dict[SecretKind, int]
     check_prompt_version: str
     provider: str
     model: str
