@@ -1,0 +1,152 @@
+# Retrieval gate: how to find the best setup (method)
+
+Status: accepted by the owner, 2026-12-10. Gate of DRIFT-49, PRD F-10, ADR-0022 re-opened.
+Cards: DRIFT-86 (tooling), DRIFT-87 (held-out sets), DRIFT-88 (screen, confirm, decision).
+
+## 1. Starting point
+
+- Gate: recall@5 >= 0.95 per language (en, he), from the miss-cost test (r_min, B = 0.05, D = 0.9).
+- First recall run (2026-12-09, `experiments/code_retrieval.py`, pool = 809 chunks of src/prdrift
+  at ba6755a, query = requirement text): bge-m3 en 0.90 / he 0.80, MiniLM en 0.85 / he 0.50.
+- bge-m3 misses: places 12, 12, 21, 24, 34, 125. Most are "near" (12-34), one is a real meaning
+  failure (C13 he, 125).
+- Data: 20 single-chunk + 8 multi-chunk positives per language. One pair = 0.05 of recall@5.
+
+## 2. What can change (the levers)
+
+Goal (owner, 2026-12-10): the best **method** for any PRD and any code, not the best numbers on
+our pairs. Every lever below is a rule that applies to any customer's code (how a chunk is shown,
+how a query is built, how vectors are searched); nothing is tuned to particular chunks. The method
+is chosen on our pairs, then checked on many other PRDs and codebases (stage 2).
+
+Two tracks (owner, 2026-12-10):
+- **English track (main):** search runs in English. A non-English requirement, card comment or
+  chat line is first translated to English by the LLM; the best English or code embedding model
+  searches. Most PRDs in the target market are written in English; Hebrew comes in comments.
+- **Multilingual track (only if it earns it):** the requirement is searched as written, with a
+  multilingual model. It becomes a customer setting only if its numbers are close to the English
+  track; otherwise Hebrew is handled by translation alone.
+
+Every lever is tagged with where its cost falls: **E** = a new embedding of the pool (minutes of
+CPU or an API call), **O** = offline on cached vectors (seconds, free), **L** = LLM calls.
+
+| # | Lever | Values to try | Cost | Why it may help |
+|---|---|---|---|---|
+| L1 | Embedding model | see section 3 | E | the main suspect: bge-m3 is a general text model, not a code model |
+| L2 | Chunk text | raw text; header `path :: symbol` + raw text | E | the model sees the file and function name, the words a requirement uses |
+| L3 | Query language | original (en / he); he translated to English by the LLM | L (one call per requirement, cached) | he is 0.10 below en on every model; code is English |
+| L4 | Query content | requirement text; + PRD quote; + LLM keyword expansion (likely names of functions and files) | L for expansion | Part 2 will send the quote anyway; expansion bridges words to identifiers |
+| L5 | Search method | dense only; BM25 only; hybrid (Reciprocal Rank Fusion of both) | O | exact identifiers are where dense search is weak |
+| L6 | Reranker on top-30 | none; bge-reranker-v2-m3; Qwen3-Reranker-0.6B; paid (voyage rerank) | O + CPU or API | reads query and chunk together; often fixes places 6-30 |
+| L5b | Two-step search | chunks directly; files first (rank files by their best chunk), then chunks inside the top files | O | a requirement often names the area (comments, webhooks) better than the function |
+| L7 | Chunks shown (k) | 5; 10; 20 | O to measure, but L to re-run the miss-cost test | coupled with r_min; only as the last step |
+
+Fixed on purpose (changing them after seeing results would be tuning to the test):
+the threshold 0.95, the pool (whole repository), the pairs file, the chunker.
+A "realistic pool" (only the files of one PR) may be reported as a second line, never as the gate.
+
+## 3. Candidate embedding models (checked on the web 2026-12-10)
+
+| Model | Where | Price | Notes |
+|---|---|---|---|
+| BAAI/bge-m3 | local, Cloudflare | free | baseline, 8k tokens, multilingual |
+| Qwen3-Embedding-0.6B | local, Cloudflare `@cf/qwen/qwen3-embedding-0.6b` | free | newer multilingual model (100+ languages), instruction-aware, code in training |
+| voyage-code-4 | Voyage API | $0.12 / M tokens (free tier on Voyage accounts) | code-specialised, released 2026-08, trained on issue-fixing PRs; Hebrew queries not documented |
+| voyage-4 | Voyage API | $0.06 / M tokens | general multilingual, control for voyage-code-4 on Hebrew |
+| Qwen3-Embedding-4B | local | free, slow on CPU | only if 0.6B is close and the trend says size helps |
+| paraphrase-multilingual-MiniLM | local | free | dropped: 0.50 on Hebrew, not a code model |
+
+Left out: jina-code-embeddings (CC-BY-NC, not usable in a paid product), EmbeddingGemma-300m
+(512-token input, our chunks are up to ~1,000 tokens), Gemini Embedding 2 / OpenAI / Cohere
+(general models; voyage-4 stands in for "a strong paid general model"; add one only if voyage-4
+beats voyage-code-4, which would say "general beats code-specialised" for our data).
+One whole run on the pool is about 250k tokens, so every paid model costs cents.
+
+## 4. Method: wide screen, prune, confirm on fresh data
+
+The risk with 20 pairs is the winner's curse: try 100 setups on the same 20 pairs and one will
+reach 0.95 by luck. So the search and the proof use different data.
+
+### Stage 0 - tooling (no new numbers)
+
+- `code_retrieval.py` saves vectors per (model, chunk-text format) to a git-ignored cache keyed by
+  the chunk text hash, and queries per (model, query variant). Everything marked O in section 2 is
+  then computed from the cache with no model calls.
+- More metrics per setup: recall@5, recall@10, recall@20, MRR, median and worst place. With 20
+  pairs, recall@5 moves in steps of 0.05; MRR and places show progress that recall hides.
+- Cost per setup: seconds per PR of 300 chunks, dollars per 1,000 PRs, and "code leaves the
+  machine: yes / no" (BYOK and privacy matter to customers).
+
+### Stage 1 - wide screen on the current pairs (the dev set)
+
+- Before the screen, delete the vector cache (`experiments/results/vector_cache/`) and embed on an
+  otherwise idle machine: the cache keeps the time it took, and the "seconds per PR" column comes
+  from it.
+
+1. Embed the pool: 4 models (bge-m3, Qwen3-0.6B, voyage-code-4, voyage-4) x 2 chunk formats (L2)
+   = 8 pool embeddings.
+2. Queries: 3 variants (original, he->en translation, + keyword expansion), plus the quote variant
+   once the pairs have quotes. Translation and expansion: one LLM call per requirement, cached.
+3. Offline grid: 8 pools x 3 query variants x 3 search methods (L5) = 72 setups, seconds each.
+4. Rerankers (L6) only on the 5 best setups of step 3: 2 local rerankers x 5 = 10 more setups.
+5. Prune: keep the Pareto front (no other setup is both better on quality and cheaper), quality =
+   MRR and recall@10 on the weaker language. Name at most 3 finalists **in writing** before stage 2.
+
+### Stage 2 - confirm on held-out sets (many PRDs and codebases)
+
+- **Seen before freezing (2026-12-10).** While the tooling was built, one tool-check run of the
+  whole grid for bge-m3 and MiniLM was read on the dev pairs (hybrid lifted English to 0.95 and
+  dropped Hebrew to 0.30; the header format lifted English MRR from 0.67 to 0.76). So the
+  held-out pairs are chosen by fixed rules, not by hand: set (a) takes SWE-bench Verified tasks by
+  seeded random sampling (seed and filter written in the set file), and the answer keys of
+  sets (b) and (c) are written from the code and its history only, before any setup runs on them.
+
+- Before stage 1 results are read, build held-out pairs files from **other repositories**, pinned
+  to commits, frozen and never used for tuning: (a) issue -> code pairs from SWE-bench Verified
+  (several Python repositories: the issue is the requirement, the functions its fix changed are
+  the implementing chunks); (b) the owner's own project outside PRDrift (the slova flashcards page
+  and the slova-mcp worker, JavaScript) with a "human PRD": short, general phrases, not detailed,
+  written like a real product owner would; the detailed spec of that project is used only to
+  build the answer key (which code implements which requirement), never as the PRD; (c) a private C# codebase of the owner's with a long commit
+  history and no PRD: a "human PRD" is written for a few of its features (vague and global
+  requirements, small errors, contradictions), with a separate answer key of what is really
+  built. Set (c) is a hypothesis check only: its code, PRD and pairs stay outside this repo, and
+  its code goes to no outside service (owner, 2026-12-10: local only). Retrieval runs with local
+  embedding models and rerankers; an outside LLM may see the human PRD (translation, query
+  expansion) but never the code. Only retrieval is measured on set (c): no LLM judge (owner,
+  2026-12-10: a local gpt-oss-20b is not an acceptable judge). Runs of 2-3 hours are accepted;
+  the cloud embedding time is extrapolated from the local/Cloudflare ratio measured on the same
+  chunks of this repo. The full check with the LLM judge runs on sets (a) and (b) only. Hebrew texts are translated and checked.
+- voyage-code-4 was trained on issue-fixing PRs, so on set (a) it may have seen the answers; set
+  (b) is the fair check for it.
+- Local Qwen3-Embedding-0.6B is measured for quality first; only if it is a finalist, its speed is
+  checked on Cloudflare on a small sample.
+- Run the 3 finalists once on it. The gate decision uses the held-out numbers; the dev numbers
+  are reported beside them. Each number gets a bootstrap 90% interval (with 20 pairs, 20/20 still
+  means "at least about 0.86"), so the report says how sure the result is.
+
+### Stage 3 - only if no finalist passes
+
+- Try k = 10 or 20 (L7) with the best finalist, then re-run the miss-cost test for that k (132
+  calls) before using it: r_min was measured for 5 chunks.
+- Still failing: Part 2 is built with "retrieval as a hint" (the requirement-to-code mode with a
+  price warning, deferred idea "large diff modes"), or an agent search, which is a new ADR.
+
+## 5. Budget and stop rules
+
+- Money: at most $2 of API calls for all stages (Voyage free tier first). LLM calls for
+  translation and expansion: about 76 on the free Cloudflare quota.
+- Time: stage 0 about half a day, stage 1 one evening of runs, the held-out pairs about 2 hours
+  of writing, stage 2 under an hour.
+- Stop early: if a free setup passes 0.95 on both languages in stage 1, the paid models stay in
+  the screen only as a comparison, and stage 2 confirms the free one first.
+- Language scope: if the English track with translation clearly wins, Hebrew search is dropped from
+  the gate and the product rule becomes "every non-English text gets an English search text, made
+  once and cached".
+
+## 6. Decisions written before the runs
+
+- Finalists: at most 3, named after stage 1 and before stage 2.
+- Threshold 0.95 per language, unchanged; held-out numbers decide.
+- A setup that sends code to a new provider needs the owner's yes before it becomes the default,
+  even if it wins.
