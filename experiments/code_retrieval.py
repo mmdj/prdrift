@@ -2,9 +2,10 @@
 
 Run from the repo root (local models need the optional group; the first run downloads them):
     uv run --extra embeddings python -m experiments.code_retrieval
-    uv run --extra embeddings python -m experiments.code_retrieval --models BAAI/bge-m3 \
-        --formats raw --methods dense
-    uv run --env-file .env python -m experiments.code_retrieval --models cloudflare:@cf/baai/bge-m3
+    uv run --extra embeddings --env-file .env python -m experiments.code_retrieval \
+        --models BAAI/bge-m3 voyage:voyage-code-4 --variants original english keywords \
+        --rerankers BAAI/bge-reranker-v2-m3 --rerank-setups BAAI/bge-m3,header,dense,english
+    uv run --extra embeddings python -m experiments.code_retrieval --local-only
 
 This is the recall run of the retrieval gate (PRD F-10; method in
 experiments/retrieval_gate_method.md). It reads the pairs file of experiments/miss_cost.py and
@@ -12,17 +13,29 @@ cuts the same code: every Python file under src/prdrift as it was in commit SOUR
 home files that live in a diff (cases/case2.diff). The pool is every chunk of that code, so the
 search is harder than in a real PR, where only the changed files are searched.
 
-A setup is one embedding model, one chunk-text format and one search method:
+A setup is one embedding model, one chunk-text format, one query variant and one search method:
+- models: local sentence-transformers models (bge-m3, Qwen3-Embedding-0.6B with its query task
+  line), bge-m3 on Cloudflare ("cloudflare:@cf/baai/bge-m3") and Voyage ("voyage:voyage-code-4",
+  "voyage:voyage-4", key VOYAGE_API_KEY); see retrieval_models.py;
 - formats: "raw" (the code as it is) and "header" (a first line "path :: symbol", then the code);
+- query variants: "original" (as written), "english" (translated by the LLM; English stays as
+  it is), "keywords" (English + likely code names from the LLM, query_rewrite.py) and "quote"
+  (as written + the PRD quote, only for pairs that carry one);
 - methods: dense (vectors), bm25 (shared words, no model), hybrid (both, fused by Reciprocal Rank
-  Fusion) and two-step (files first, then chunks inside the best files); see retrieval_search.py.
-The requirement is the query ("query" role), every chunk a candidate ("passage" role; only E5
-models use the roles). Negatives are skipped: they have no implementing chunk.
+  Fusion) and two-step (files first, then chunks inside the best files); see retrieval_search.py;
+- a reranker can reorder the top 30 of chosen setups (--rerank-setups model,format,method,variant).
+The requirement is the query ("query" role), every chunk a candidate ("passage" role). Negatives
+are skipped: they have no implementing chunk. A requirement without a query of some variant (a
+failed LLM rewrite, no quote) is left out of that variant's rows, and the report names it.
+
+--local-only lets no request leave the machine: remote models are refused before any work, and
+the LLM rewrites are taken only from those saved by an earlier run.
 
 Vectors are cached in experiments/results/vector_cache/ (git-ignored), one file per model,
 revision and kind of text, keyed by the SHA-256 of each text: a rerun with the same inputs calls no
-model, and a new search method costs seconds. A chunk text that appears twice is embedded once and
-ranked once, so a copy cannot push the true chunk down.
+model, and a new search method costs seconds. Reranker scores and LLM rewrites are saved the same
+way. A chunk text that appears twice is embedded once and ranked once, so a copy cannot push the
+true chunk down.
 
 Per setup and language the report gives recall@5/10/20, MRR (mean of 1 / place), the median and
 worst place of the implementing chunk, the multi-chunk shares (all parts / any part in the top 5),
@@ -33,9 +46,9 @@ to experiments/results/code_retrieval_{UTC time}.md (git-ignored) and to stdout.
 
 import argparse
 import functools
-import hashlib
 import logging
 import math
+import os
 import re
 import time
 from collections.abc import Callable, Sequence
@@ -46,6 +59,7 @@ from pathlib import Path
 import numpy as np
 
 from experiments.embedding_models import (
+    LOCAL_MODEL_SETTINGS,
     describe_cached_model,
     describe_error,
     describe_hardware,
@@ -65,6 +79,20 @@ from experiments.miss_cost import (
     has_commit,
     read_gate_items,
 )
+from experiments.query_rewrite import RewriteResults, rewrite_queries
+from experiments.retrieval_models import (
+    CHARACTERS_PER_TOKEN,
+    QUERY_INSTRUCTIONS,
+    RERANK_DEPTH,
+    RERANKER_MODELS,
+    VOYAGE_API_KEY_VARIABLE,
+    VOYAGE_MODEL_PREFIX,
+    InstructedQueryEmbedder,
+    RerankScores,
+    VoyageEmbedder,
+    make_reranker,
+    rerank_top,
+)
 from experiments.retrieval_search import (
     RECALL_CUTOFFS,
     BM25Index,
@@ -76,6 +104,7 @@ from experiments.retrieval_search import (
     summarize_places,
 )
 from prdrift import config
+from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client, read_api_key
 from prdrift.adapters.retrieval.cloudflare_embedder import (
     CLOUDFLARE_MODEL_NAME,
     CLOUDFLARE_MODEL_REVISION,
@@ -85,8 +114,11 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     SentenceTransformersEmbedder,
     TextEncoder,
 )
+from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
 from prdrift.application.embedder import Embedder, rank_by_similarity
+from prdrift.application.llm_client import LLMClient
 from prdrift.domain.code_chunks import CodeChunk
+from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +128,7 @@ GATE_MODELS = (
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
 )
 TEXT_FORMATS = ("raw", "header")
+QUERY_VARIANTS = ("original", "english", "keywords", "quote")
 SEARCH_METHODS = ("dense", "bm25", "hybrid", "two-step")
 # BM25 uses no embedding model: its rows carry this name instead.
 BM25_MODEL_NAME = "(no model)"
@@ -105,10 +138,15 @@ TWO_STEP_FILE_COUNT = 3
 # Cost columns: a PR of this many chunks, priced per this many PRs.
 CHUNKS_PER_PR = 300
 PRS_PER_PRICE = 1_000
-# A rough rule for code and English text; enough for a price column, not for a bill.
-CHARACTERS_PER_TOKEN = 4
 # List prices in dollars per million input tokens on a paid plan; a local model costs nothing.
-EMBEDDING_PRICES_USD_PER_MILLION_TOKENS = {CLOUDFLARE_MODEL_NAME: 0.012}
+EMBEDDING_PRICES_USD_PER_MILLION_TOKENS = {
+    CLOUDFLARE_MODEL_NAME: 0.012,
+    "voyage:voyage-code-4": 0.12,
+    "voyage:voyage-4": 0.06,
+}
+# One rewrite model for the whole screen: saved rewrites are keyed by model, so every run must
+# ask the same one to read them back (and a mix of two models would make variants unequal).
+REWRITE_PROVIDER = "anthropic"
 RESULTS_DIR = Path("experiments/results")
 CACHE_DIR = RESULTS_DIR / "vector_cache"
 
@@ -129,12 +167,14 @@ class ChunkPool:
 
 @dataclass(frozen=True)
 class CacheKey:
-    """What a cached vector depends on besides its text: model, model revision and kind of text."""
+    """What a cached vector depends on besides its text: model, revision, kind and settings."""
 
     model_name: str
     revision: str
     # "chunks-raw", "chunks-header", "queries-en-original", ...
     kind: str
+    # How a local model was run (number format, input limit); empty for an API model.
+    settings: str = ""
 
 
 @dataclass(frozen=True)
@@ -156,6 +196,42 @@ class ModelSource:
     passage_embedder: Embedder
     query_embedder: Embedder
     is_remote: bool
+    # Added to the cache kind of queries when the model changes them (a query task line).
+    query_kind_suffix: str = ""
+    # How a local model is run; part of every cache key of its vectors.
+    settings: str = ""
+
+
+@dataclass(frozen=True)
+class QuerySet:
+    """The queries of one language and variant, and the requirements left without one."""
+
+    # Item id -> query text, in the order of the positives.
+    texts: dict[str, str]
+    # Item id -> why it has no query of this variant.
+    dropped: dict[str, str]
+
+
+@dataclass(frozen=True)
+class RerankSetup:
+    """One setup whose top 30 a reranker reorders, as given on the command line."""
+
+    model_name: str
+    text_format: str
+    method: str
+    query_variant: str
+
+
+@dataclass
+class RunSettings:
+    """What one run measures beyond the model list."""
+
+    text_formats: list[str]
+    methods: list[str]
+    query_variants: list[str] = field(default_factory=lambda: ["original"])
+    rerank_scores: list[RerankScores] = field(default_factory=list)
+    rerank_setups: list[RerankSetup] = field(default_factory=list)
+    cache_dir: Path = CACHE_DIR
 
 
 @dataclass(frozen=True)
@@ -183,6 +259,14 @@ class SetupResult:
     seconds_per_pr: float | None
     dollars_per_thousand_prs: float | None
     is_remote: bool
+    query_variant: str = "original"
+    # Item id -> why the requirement is not in this row.
+    dropped: dict[str, str] = field(default_factory=dict)
+    # For a reranked row: how many queries got a different top 5 than without the reranker.
+    changed_top_count: int | None = None
+    # For a reranked row: the reranker's own seconds per requirement (its top 30), measured when
+    # the scores were made; None when no saved score carries a time.
+    rerank_seconds_per_query: float | None = None
 
 
 @dataclass
@@ -191,6 +275,8 @@ class RunResults:
 
     rows: list[SetupResult] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
+    # Setups that got no row, with the reason (every requirement lacked a query of the variant).
+    notes: list[str] = field(default_factory=list)
 
 
 def label_chunk(chunk: CodeChunk) -> str:
@@ -243,12 +329,14 @@ def format_chunk_texts(pool: ChunkPool, text_format: str) -> list[str]:
 
 def hash_text(text: str) -> str:
     """Return the SHA-256 of a text as hex: the cache key of its vector."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return compute_sha256(text.encode("utf-8"))
 
 
 def make_cache_path(cache_dir: Path, key: CacheKey) -> Path:
-    """Return the cache file of one model, revision and kind; unsafe characters become "_"."""
+    """Return the cache file of one key; unsafe characters become "_"."""
     parts = [key.model_name, key.revision[:12], key.kind]
+    if key.settings:
+        parts.append(key.settings)
     safe_parts = [re.sub(r"[^A-Za-z0-9.-]+", "_", part) for part in parts]
     return cache_dir / f"{'__'.join(safe_parts)}.npz"
 
@@ -280,8 +368,13 @@ def read_vector_cache(cache_dir: Path, key: CacheKey) -> VectorCache:
     if not path.exists():
         return VectorCache(key)
     with np.load(path, allow_pickle=False) as stored:
+        # Files written before settings were part of the key have none.
+        stored_settings = str(stored["settings"]) if "settings" in stored.files else ""
         stored_key = CacheKey(
-            str(stored["model_name"]), str(stored["revision"]), str(stored["kind"])
+            str(stored["model_name"]),
+            str(stored["revision"]),
+            str(stored["kind"]),
+            stored_settings,
         )
         if stored_key != key:
             logger.warning("Cache file %s was made for %s, not %s: ignored", path, stored_key, key)
@@ -297,18 +390,38 @@ def read_vector_cache(cache_dir: Path, key: CacheKey) -> VectorCache:
 
 
 def write_vector_cache(cache_dir: Path, cache: VectorCache) -> None:
-    """Write one cache file, its key inside next to the vectors."""
+    """Write one cache file, its key inside next to the vectors.
+
+    The file is written beside the old one and then put in its place in one step (os.replace),
+    so a run stopped in the middle of a write leaves the old file whole, never a broken one.
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
+    path = make_cache_path(cache_dir, cache.key)
+    # np.savez adds ".npz" to a name without it, so the temporary name keeps that ending.
+    temporary_path = path.with_name(f"{path.stem}.partial.npz")
     np.savez(
-        make_cache_path(cache_dir, cache.key),
+        temporary_path,
         model_name=np.array(cache.key.model_name),
         revision=np.array(cache.key.revision),
         kind=np.array(cache.key.kind),
+        settings=np.array(cache.key.settings),
         hashes=np.array(list(cache.vectors_by_hash)),
         vectors=np.array(list(cache.vectors_by_hash.values()), dtype=np.float64),
         embedded_seconds=np.array(cache.embedded_seconds),
         embedded_count=np.array(cache.embedded_count),
     )
+    os.replace(temporary_path, path)
+
+
+SAVE_EVERY_TEXTS = 100
+"""How many newly embedded texts are written to the cache at a time."""
+
+
+def count_waited_seconds(embedder: Embedder) -> float:
+    """Return the seconds an embedder has spent waiting for a rate limit (0 for the others)."""
+    if isinstance(embedder, VoyageEmbedder):
+        return embedder.waited_seconds
+    return 0.0
 
 
 def embed_with_cache(
@@ -327,13 +440,26 @@ def embed_with_cache(
     )
     if missing:
         logger.info("%s, %s: embedding %d new texts", key.model_name, key.kind, len(missing))
+    # Saved part by part: a stopped run (sleep, shutdown, an API error) keeps what it embedded.
+    for start in range(0, len(missing), SAVE_EVERY_TEXTS):
+        part = missing[start : start + SAVE_EVERY_TEXTS]
+        waited_before = count_waited_seconds(embedder)
         started = time.perf_counter()
-        new_vectors = embedder.embed(missing)
-        cache.embedded_seconds += time.perf_counter() - started
-        cache.embedded_count += len(missing)
-        for text, vector in zip(missing, new_vectors, strict=True):
+        new_vectors = embedder.embed(part)
+        # Rate-limit waits of a free tier say nothing about the model's speed: leave them out.
+        waited = count_waited_seconds(embedder) - waited_before
+        cache.embedded_seconds += time.perf_counter() - started - waited
+        cache.embedded_count += len(part)
+        for text, vector in zip(part, new_vectors, strict=True):
             cache.vectors_by_hash[hash_text(text)] = [float(value) for value in vector]
         write_vector_cache(cache_dir, cache)
+        logger.info(
+            "%s, %s: %d of %d saved",
+            key.model_name,
+            key.kind,
+            start + len(part),
+            len(missing),
+        )
     return EmbeddedTexts(
         vectors=[cache.vectors_by_hash[text_hash] for text_hash in hashes],
         seconds_per_text=cache.seconds_per_text,
@@ -363,7 +489,7 @@ def score_rankings(
             continue
         single_places[item.item_id] = list(ranking).index(part_indexes[0]) + 1
     if not single_places:
-        raise ValueError("the pairs file has no single-chunk positive")
+        raise ValueError("no single-chunk positive to score")
     all_parts_share = None
     any_part_share = None
     if multi_count:
@@ -412,94 +538,262 @@ def estimate_dollars_per_thousand_prs(model_name: str, chunk_texts: Sequence[str
     return price * average_tokens * CHUNKS_PER_PR * PRS_PER_PRICE / 1_000_000
 
 
+def build_query_set(
+    positives: Sequence[GateItem], language: str, variant: str, rewrites: RewriteResults
+) -> QuerySet:
+    """Return the query of every positive for one language and variant, or why it has none."""
+    texts: dict[str, str] = {}
+    dropped: dict[str, str] = {}
+    for item in positives:
+        original = item.texts[language]
+        rewrite = rewrites.rewrites.get(original)
+        missing_rewrite = rewrites.failures.get(original, "no LLM rewrite was asked for")
+        # English needs no translation: the original is already the English text.
+        if variant == "original" or (variant == "english" and language == "en"):
+            texts[item.item_id] = original
+        elif variant == "english":
+            if rewrite is None:
+                dropped[item.item_id] = missing_rewrite
+            else:
+                texts[item.item_id] = rewrite.english_text
+        elif variant == "keywords":
+            if rewrite is None:
+                dropped[item.item_id] = missing_rewrite
+            else:
+                english = original if language == "en" else rewrite.english_text
+                texts[item.item_id] = f"{english}\n{' '.join(rewrite.keywords)}"
+        elif variant == "quote":
+            quote = item.quotes.get(language)
+            if quote is None:
+                dropped[item.item_id] = "the pair carries no quote"
+            else:
+                texts[item.item_id] = f"{original}\n{quote}"
+        else:
+            raise ValueError(
+                f"unknown query variant {variant!r}; known: {', '.join(QUERY_VARIANTS)}"
+            )
+    return QuerySet(texts, dropped)
+
+
+def list_rewrite_texts(items: Sequence[GateItem], query_variants: Sequence[str]) -> list[str]:
+    """Return the requirement texts the chosen variants need an LLM rewrite of."""
+    texts = []
+    for item in items:
+        if item.is_negative:
+            continue
+        for language in LANGUAGES:
+            needs_english = "english" in query_variants and language != "en"
+            if needs_english or "keywords" in query_variants:
+                texts.append(item.texts[language])
+    return list(dict.fromkeys(texts))
+
+
+def shorten_model_name(model_name: str) -> str:
+    """Return the last part of a model name, for a method label such as "dense+bge-reranker"."""
+    return model_name.rsplit("/", maxsplit=1)[-1]
+
+
+@dataclass(frozen=True)
+class SetupInput:
+    """Everything one setup row is made from, before scoring."""
+
+    model_name: str
+    revision: str
+    is_remote: bool
+    text_format: str
+    method: str
+    language: str
+    query_variant: str
+    query_set: QuerySet
+    positives: list[GateItem]
+    rankings: list[list[int]]
+    chunk_texts: list[str]
+    seconds_per_pr: float | None
+    dollars_per_thousand_prs: float | None
+
+
+def make_setup_rows(setup: SetupInput, pool: ChunkPool, settings: RunSettings) -> list[SetupResult]:
+    """Return the row of one setup, and one more row per reranker chosen for it."""
+    base_row = SetupResult(
+        model_name=setup.model_name,
+        revision=setup.revision,
+        text_format=setup.text_format,
+        method=setup.method,
+        language=setup.language,
+        scores=score_rankings(setup.positives, pool, setup.rankings),
+        seconds_per_pr=setup.seconds_per_pr,
+        dollars_per_thousand_prs=setup.dollars_per_thousand_prs,
+        is_remote=setup.is_remote,
+        query_variant=setup.query_variant,
+        dropped=setup.query_set.dropped,
+    )
+    rows = [base_row]
+    chosen = RerankSetup(setup.model_name, setup.text_format, setup.method, setup.query_variant)
+    if chosen not in settings.rerank_setups:
+        return rows
+    for scores in settings.rerank_scores:
+        reranked = [
+            rerank_top(ranking, setup.query_set.texts[item.item_id], setup.chunk_texts, scores)
+            for item, ranking in zip(setup.positives, setup.rankings, strict=True)
+        ]
+        changed_top_count = sum(
+            1
+            for before, after in zip(setup.rankings, reranked, strict=True)
+            if set(before[:TOP_K]) != set(after[:TOP_K])
+        )
+        pair_seconds: list[float] = []
+        for item, ranking in zip(setup.positives, setup.rankings, strict=True):
+            top_texts = [setup.chunk_texts[index] for index in ranking[:RERANK_DEPTH]]
+            pair_seconds += scores.find_seconds(setup.query_set.texts[item.item_id], top_texts)
+        rerank_seconds_per_query = None
+        if pair_seconds:
+            rerank_seconds_per_query = sum(pair_seconds) / len(pair_seconds) * RERANK_DEPTH
+        rows.append(
+            SetupResult(
+                model_name=setup.model_name,
+                revision=setup.revision,
+                text_format=setup.text_format,
+                method=f"{setup.method}+{shorten_model_name(scores.reranker.model_name)}",
+                language=setup.language,
+                scores=score_rankings(setup.positives, pool, reranked),
+                seconds_per_pr=setup.seconds_per_pr,
+                dollars_per_thousand_prs=setup.dollars_per_thousand_prs,
+                is_remote=setup.is_remote,
+                query_variant=setup.query_variant,
+                dropped=setup.query_set.dropped,
+                changed_top_count=changed_top_count,
+                rerank_seconds_per_query=rerank_seconds_per_query,
+            )
+        )
+    return rows
+
+
+def has_single_chunk_positive(positives: Sequence[GateItem]) -> bool:
+    """Say whether any positive lives in one chunk: recall needs at least one."""
+    return any(not item.is_multi_chunk for item in positives)
+
+
 def measure_source(
     source: ModelSource,
     positives: Sequence[GateItem],
     pool: ChunkPool,
-    text_formats: Sequence[str],
-    methods: Sequence[str],
+    settings: RunSettings,
+    rewrites: RewriteResults,
     bm25_indexes: dict[str, BM25Index],
-    cache_dir: Path,
+    notes: list[str],
 ) -> list[SetupResult]:
-    """Score one model in every format, language and vector-based method."""
+    """Score one model in every format, language, query variant and vector-based method."""
     rows = []
-    for text_format in text_formats:
+    vector_methods = [method for method in settings.methods if method != "bm25"]
+    for text_format in settings.text_formats:
         chunk_texts = format_chunk_texts(pool, text_format)
         chunks = embed_with_cache(
             chunk_texts,
             source.passage_embedder,
-            CacheKey(source.model_name, source.revision, f"chunks-{text_format}"),
-            cache_dir,
+            CacheKey(source.model_name, source.revision, f"chunks-{text_format}", source.settings),
+            settings.cache_dir,
         )
         seconds_per_pr = None
         if chunks.seconds_per_text is not None:
             seconds_per_pr = chunks.seconds_per_text * CHUNKS_PER_PR
         dollars = estimate_dollars_per_thousand_prs(source.model_name, chunk_texts)
         for language in LANGUAGES:
-            query_texts = [item.texts[language] for item in positives]
-            queries = embed_with_cache(
-                query_texts,
-                source.query_embedder,
-                CacheKey(source.model_name, source.revision, f"queries-{language}-original"),
-                cache_dir,
-            )
-            for method in methods:
-                if method == "bm25":
-                    continue
-                rankings = [
-                    rank_for_method(
-                        method,
-                        query_vector,
-                        query_text,
-                        chunks.vectors,
-                        bm25_indexes[text_format],
-                        pool,
+            for variant in settings.query_variants:
+                query_set = build_query_set(positives, language, variant, rewrites)
+                kept = [item for item in positives if item.item_id in query_set.texts]
+                if not has_single_chunk_positive(kept):
+                    notes.append(
+                        f"{source.model_name} {text_format} {variant} {language}: "
+                        "no single-chunk requirement has a query of this variant"
                     )
-                    for query_vector, query_text in zip(queries.vectors, query_texts, strict=True)
-                ]
-                rows.append(
-                    SetupResult(
+                    continue
+                query_texts = [query_set.texts[item.item_id] for item in kept]
+                queries = embed_with_cache(
+                    query_texts,
+                    source.query_embedder,
+                    CacheKey(
+                        source.model_name,
+                        source.revision,
+                        f"queries-{language}-{variant}{source.query_kind_suffix}",
+                        source.settings,
+                    ),
+                    settings.cache_dir,
+                )
+                for method in vector_methods:
+                    rankings = [
+                        rank_for_method(
+                            method,
+                            query_vector,
+                            query_text,
+                            chunks.vectors,
+                            bm25_indexes[text_format],
+                            pool,
+                        )
+                        for query_vector, query_text in zip(
+                            queries.vectors, query_texts, strict=True
+                        )
+                    ]
+                    setup = SetupInput(
                         model_name=source.model_name,
                         revision=source.revision,
+                        is_remote=source.is_remote,
                         text_format=text_format,
                         method=method,
                         language=language,
-                        scores=score_rankings(positives, pool, rankings),
+                        query_variant=variant,
+                        query_set=query_set,
+                        positives=kept,
+                        rankings=rankings,
+                        chunk_texts=chunk_texts,
                         seconds_per_pr=seconds_per_pr,
                         dollars_per_thousand_prs=dollars,
-                        is_remote=source.is_remote,
                     )
-                )
+                    rows.extend(make_setup_rows(setup, pool, settings))
     return rows
 
 
 def measure_bm25(
     positives: Sequence[GateItem],
     pool: ChunkPool,
-    text_formats: Sequence[str],
+    settings: RunSettings,
+    rewrites: RewriteResults,
     bm25_indexes: dict[str, BM25Index],
+    notes: list[str],
 ) -> list[SetupResult]:
-    """Score BM25 alone in every format and language: it needs no model."""
+    """Score BM25 alone in every format, language and query variant: it needs no model."""
     rows = []
-    for text_format in text_formats:
+    for text_format in settings.text_formats:
+        chunk_texts = format_chunk_texts(pool, text_format)
         for language in LANGUAGES:
-            rankings = [
-                rank_by_scores(bm25_indexes[text_format].score(item.texts[language]))
-                for item in positives
-            ]
-            rows.append(
-                SetupResult(
+            for variant in settings.query_variants:
+                query_set = build_query_set(positives, language, variant, rewrites)
+                kept = [item for item in positives if item.item_id in query_set.texts]
+                if not has_single_chunk_positive(kept):
+                    notes.append(
+                        f"{BM25_MODEL_NAME} {text_format} {variant} {language}: "
+                        "no single-chunk requirement has a query of this variant"
+                    )
+                    continue
+                rankings = [
+                    rank_by_scores(bm25_indexes[text_format].score(query_set.texts[item.item_id]))
+                    for item in kept
+                ]
+                setup = SetupInput(
                     model_name=BM25_MODEL_NAME,
                     revision="-",
+                    is_remote=False,
                     text_format=text_format,
                     method="bm25",
                     language=language,
-                    scores=score_rankings(positives, pool, rankings),
+                    query_variant=variant,
+                    query_set=query_set,
+                    positives=kept,
+                    rankings=rankings,
+                    chunk_texts=chunk_texts,
                     seconds_per_pr=0.0,
                     dollars_per_thousand_prs=0.0,
-                    is_remote=False,
                 )
-            )
+                rows.extend(make_setup_rows(setup, pool, settings))
     return rows
 
 
@@ -509,7 +803,11 @@ def open_local_model(
     load_model: Callable[[str], TextEncoder] = load_cached_model,
     describe_model: Callable[[str], tuple[str, float]] = describe_cached_model,
 ) -> ModelSource:
-    """Return a local model; it is loaded only when a text is missing from the cache."""
+    """Return a local model; it is loaded only when a text is missing from the cache.
+
+    A model with a query task line (Qwen3-Embedding) gets it before every query, and the cache
+    kind of its queries names the line, so a changed line never reuses old vectors.
+    """
     download(model_name)
     revision, _size_mb = describe_model(model_name)
 
@@ -518,16 +816,24 @@ def open_local_model(
     def load_once(_name: str) -> LoadedModel:
         return LoadedModel(load_model(model_name), revision=revision)
 
+    query_embedder: Embedder = SentenceTransformersEmbedder(
+        model_name, text_role="query", load_model=load_once
+    )
+    query_kind_suffix = ""
+    instruction = QUERY_INSTRUCTIONS.get(model_name)
+    if instruction is not None:
+        query_embedder = InstructedQueryEmbedder(query_embedder, instruction)
+        query_kind_suffix = f"-instructed-{hash_text(instruction)[:8]}"
     return ModelSource(
         model_name=model_name,
         revision=revision,
         passage_embedder=SentenceTransformersEmbedder(
             model_name, text_role="passage", load_model=load_once
         ),
-        query_embedder=SentenceTransformersEmbedder(
-            model_name, text_role="query", load_model=load_once
-        ),
+        query_embedder=query_embedder,
         is_remote=False,
+        query_kind_suffix=query_kind_suffix,
+        settings=LOCAL_MODEL_SETTINGS,
     )
 
 
@@ -545,45 +851,82 @@ def open_cloudflare_model(
     )
 
 
+def open_voyage_model(model_name: str) -> ModelSource:
+    """Return a Voyage model: chunks as documents, requirements as queries."""
+    api_key = read_api_key(VOYAGE_API_KEY_VARIABLE)
+    passage_embedder = VoyageEmbedder(api_key, model_name, input_type="document")
+    return ModelSource(
+        model_name=model_name,
+        revision=passage_embedder.model_revision,
+        passage_embedder=passage_embedder,
+        query_embedder=VoyageEmbedder(api_key, model_name, input_type="query"),
+        is_remote=True,
+    )
+
+
+def is_remote_model(model_name: str) -> bool:
+    """Say whether a model runs outside this machine, so the code it embeds leaves it."""
+    return model_name == CLOUDFLARE_MODEL_NAME or model_name.startswith(VOYAGE_MODEL_PREFIX)
+
+
+def refuse_remote_models(model_names: Sequence[str]) -> None:
+    """Stop a local-only run before any work when a model would send code off this machine."""
+    remote_models = [model_name for model_name in model_names if is_remote_model(model_name)]
+    if remote_models:
+        raise SystemExit(
+            f"--local-only: these models run outside this machine: {', '.join(remote_models)}"
+        )
+
+
+def open_model_by_name(model_name: str) -> ModelSource:
+    """Return the source of a model name: Cloudflare, Voyage, or a local model."""
+    if model_name == CLOUDFLARE_MODEL_NAME:
+        return open_cloudflare_model()
+    if model_name.startswith(VOYAGE_MODEL_PREFIX):
+        return open_voyage_model(model_name)
+    return open_local_model(model_name)
+
+
 def run_setups(
     model_names: Sequence[str],
     items: Sequence[GateItem],
     pool: ChunkPool,
-    text_formats: Sequence[str],
-    methods: Sequence[str],
-    cache_dir: Path = CACHE_DIR,
-    open_model: Callable[[str], ModelSource] | None = None,
+    settings: RunSettings,
+    rewrites: RewriteResults | None = None,
+    open_model: Callable[[str], ModelSource] = open_model_by_name,
 ) -> RunResults:
     """Score every requested setup; one model that fails does not stop the others."""
+    rewrites = rewrites or RewriteResults()
     positives = [item for item in items if not item.is_negative]
     bm25_indexes = {
         text_format: BM25Index(format_chunk_texts(pool, text_format))
-        for text_format in text_formats
+        for text_format in settings.text_formats
     }
     results = RunResults()
-    if "bm25" in methods:
-        results.rows.extend(measure_bm25(positives, pool, text_formats, bm25_indexes))
-    vector_methods = [method for method in methods if method != "bm25"]
-    if not vector_methods:
+    if "bm25" in settings.methods:
+        results.rows.extend(
+            measure_bm25(positives, pool, settings, rewrites, bm25_indexes, results.notes)
+        )
+    if all(method == "bm25" for method in settings.methods):
         return results
     for model_name in model_names:
+        source = None
         try:
-            if open_model is not None:
-                source = open_model(model_name)
-            elif model_name == CLOUDFLARE_MODEL_NAME:
-                source = open_cloudflare_model()
-            else:
-                source = open_local_model(model_name)
+            source = open_model(model_name)
             results.rows.extend(
                 measure_source(
-                    source, positives, pool, text_formats, vector_methods, bm25_indexes, cache_dir
+                    source, positives, pool, settings, rewrites, bm25_indexes, results.notes
                 )
             )
-        # Broad on purpose: a download, load or memory error of one model must not stop the
-        # comparison of the others; the reason goes into the report.
+        # Broad on purpose: a download, load, network or memory error of one model must not stop
+        # the comparison of the others; the reason goes into the report.
         except Exception as error:  # noqa: BLE001
             logger.warning("Model %s not measured: %s", model_name, error)
             results.errors[model_name] = describe_error(error)
+        finally:
+            if source is not None:
+                source.passage_embedder.close()
+                source.query_embedder.close()
     return results
 
 
@@ -604,11 +947,16 @@ def format_row(row: SetupResult) -> str:
     )
     leaves_cell = "yes" if row.is_remote else "no"
     return (
-        f"| {row.model_name} | {row.text_format} | {row.method} | {row.language} | {recall_cells} "
-        f"| {single.mrr:.2f} | {single.median_place:g} | {single.worst_place} | {multi_cell} "
-        f"| {format_optional(row.seconds_per_pr, 1)} "
+        f"| {row.model_name} | {row.text_format} | {row.query_variant} | {row.method} "
+        f"| {row.language} | {recall_cells} | {single.mrr:.2f} | {single.median_place:g} "
+        f"| {single.worst_place} | {multi_cell} | {format_optional(row.seconds_per_pr, 1)} "
         f"| {format_optional(row.dollars_per_thousand_prs, 3)} | {leaves_cell} |"
     )
+
+
+def name_row(row: SetupResult) -> str:
+    """Return the setup of a row in one line, for the lists under the table."""
+    return f"{row.model_name} {row.text_format} {row.query_variant} {row.method} {row.language}"
 
 
 def describe_misses(row: SetupResult) -> str:
@@ -619,15 +967,35 @@ def describe_misses(row: SetupResult) -> str:
     return ", ".join(f"{item_id} {place}" for place, item_id in reversed(misses)) or "none"
 
 
+def describe_reranking(row: SetupResult) -> str:
+    """Return what a reranker changed in the top 5, and its own time per requirement."""
+    query_count = len(row.scores.single_places) + row.scores.multi_count
+    if row.changed_top_count == 0:
+        change = "top 5 unchanged for every query: the reranker changed nothing that counts"
+    else:
+        change = f"top 5 changed for {row.changed_top_count} of {query_count} queries"
+    if row.rerank_seconds_per_query is None:
+        time_note = "its time was not measured (scores saved without one)"
+    else:
+        time_note = (
+            f"{row.rerank_seconds_per_query:.1f} s per requirement "
+            f"({RERANK_DEPTH} chunks) on this machine"
+        )
+    return f"{change}; {time_note}"
+
+
 def format_report(results: RunResults, pool: ChunkPool, hardware: str, now: datetime) -> str:
-    """Return the Markdown report: settings, one row per setup and language, then the misses."""
+    """Return the Markdown report: settings, one row per setup and language, then the details."""
     recall_headers = " | ".join(f"recall@{cutoff}" for cutoff in RECALL_CUTOFFS)
     lines = [
         f"# Code retrieval recall (retrieval gate, PRD F-10), {now.strftime('%Y-%m-%d %H:%M')} UTC",
         "",
         f"- pairs file: {PAIRS_PATH.relative_to(PAIRS_PATH.parents[2]).as_posix()}",
         f"- code of commit: {SOURCE_COMMIT}; pool: {len(pool.texts)} distinct chunk texts",
-        f"- query = requirement text as written; two-step keeps the best {TWO_STEP_FILE_COUNT} files",
+        (
+            f"- two-step keeps the best {TWO_STEP_FILE_COUNT} files; a reranker reorders the top "
+            f"{RERANK_DEPTH}; its own time is not in the cost columns but in the Rerankers section"
+        ),
         (
             f"- cost: seconds per PR of {CHUNKS_PER_PR} chunks on this machine (measured when the "
             f"vectors were made), dollars per {PRS_PER_PRICE:,} PRs at the list price "
@@ -636,10 +1004,10 @@ def format_report(results: RunResults, pool: ChunkPool, hardware: str, now: date
         f"- hardware: {hardware}",
         "",
         (
-            f"| Model | Format | Method | Lang | {recall_headers} | MRR | median | worst "
+            f"| Model | Format | Query | Method | Lang | {recall_headers} | MRR | median | worst "
             f"| multi all / any | s per PR | $ per {PRS_PER_PRICE:,} PRs | code leaves machine |"
         ),
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [format_row(row) for row in results.rows]
     for model_name, reason in results.errors.items():
@@ -647,45 +1015,117 @@ def format_report(results: RunResults, pool: ChunkPool, hardware: str, now: date
     revisions = sorted({(row.model_name, row.revision) for row in results.rows})
     lines += ["", "## Model revisions", ""]
     lines += [f"- {model_name}: {revision}" for model_name, revision in revisions]
-    lines += ["", "## Single-chunk positives outside the top 5 (id place)", ""]
-    lines += [
-        f"- {row.model_name} {row.text_format} {row.method} {row.language}: {describe_misses(row)}"
+    reranked_rows = [row for row in results.rows if row.changed_top_count is not None]
+    if reranked_rows:
+        lines += ["", "## Rerankers", ""]
+        lines += [f"- {name_row(row)}: {describe_reranking(row)}" for row in reranked_rows]
+    dropped_lines = [
+        f"- {name_row(row)}: {item_id} ({reason})"
         for row in results.rows
+        for item_id, reason in row.dropped.items()
     ]
+    if dropped_lines or results.notes:
+        lines += ["", "## Requirements left out of a row", ""]
+        lines += dropped_lines + [f"- {note}" for note in results.notes]
+    lines += ["", "## Single-chunk positives outside the top 5 (id place)", ""]
+    lines += [f"- {name_row(row)}: {describe_misses(row)}" for row in results.rows]
     return "\n".join(lines) + "\n"
 
 
 def check_choices(values: Sequence[str], known: Sequence[str], name: str) -> list[str]:
-    """Return the values; any unknown one stops the run before work starts."""
+    """Return the values without repeats; any unknown one stops the run before work starts."""
     unknown = [value for value in values if value not in known]
     if unknown:
         raise SystemExit(f"unknown {name}: {', '.join(unknown)}; known: {', '.join(known)}")
-    return list(values)
+    return list(dict.fromkeys(values))
+
+
+def parse_rerank_setup(value: str, model_names: Sequence[str]) -> RerankSetup:
+    """Return a setup given as "model,format,method,variant"; a wrong one stops the run."""
+    parts = value.split(",")
+    if len(parts) != 4:
+        raise SystemExit(f"--rerank-setups {value!r}: expected model,format,method,variant")
+    model_name, text_format, method, variant = parts
+    if model_name not in [*model_names, BM25_MODEL_NAME]:
+        raise SystemExit(f"--rerank-setups {value!r}: model {model_name!r} is not in --models")
+    check_choices([text_format], TEXT_FORMATS, "format")
+    check_choices([method], SEARCH_METHODS, "method")
+    check_choices([variant], QUERY_VARIANTS, "query variant")
+    return RerankSetup(model_name, text_format, method, variant)
+
+
+def make_rewrite_client(
+    provider: str,
+    is_local_only: bool,
+    make_client: Callable[[str], LLMClient] = make_llm_client,
+) -> tuple[LLMClient | None, Ledger | None]:
+    """Return the LLM client and ledger for rewrites; a local-only run gets neither.
+
+    Without a client, rewrite_queries() reads only the rewrites saved by earlier runs, so no
+    requirement text leaves the machine.
+    """
+    if is_local_only:
+        return None, None
+    return make_client(provider), JsonLinesLedger(config.DATA_DIR / LEDGER_FILE_NAME)
+
+
+def parse_arguments() -> argparse.Namespace:
+    """Read the command line."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--models", nargs="+", default=list(GATE_MODELS))
+    parser.add_argument("--formats", nargs="+", default=list(TEXT_FORMATS))
+    parser.add_argument("--variants", nargs="+", default=["original"])
+    parser.add_argument("--methods", nargs="+", default=list(SEARCH_METHODS))
+    parser.add_argument("--rerankers", nargs="*", default=[])
+    parser.add_argument("--rerank-setups", nargs="*", default=[])
+    parser.add_argument(
+        "--provider",
+        default=REWRITE_PROVIDER,
+        choices=list(DEFAULT_MODELS),
+        help=f"LLM of the query rewrites (default: {REWRITE_PROVIDER}, the one of the whole screen)",
+    )
+    parser.add_argument("--local-only", action="store_true")
+    parser.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
+    return parser.parse_args()
 
 
 def main() -> None:
     """Score the requested setups on the pairs file and write the report."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--models", nargs="+", default=list(GATE_MODELS))
-    parser.add_argument("--formats", nargs="+", default=list(TEXT_FORMATS))
-    parser.add_argument("--methods", nargs="+", default=list(SEARCH_METHODS))
-    parser.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
-    arguments = parser.parse_args()
+    arguments = parse_arguments()
     config.configure_logging()
-    text_formats = check_choices(arguments.formats, TEXT_FORMATS, "format")
-    methods = check_choices(arguments.methods, SEARCH_METHODS, "method")
-
+    # The helper modules of the experiments log their progress (Voyage batches) at INFO too.
+    logging.getLogger("experiments").setLevel(config.LOG_LEVEL)
+    model_names = list(dict.fromkeys(arguments.models))
+    if arguments.local_only:
+        refuse_remote_models(model_names)
+    settings = RunSettings(
+        text_formats=check_choices(arguments.formats, TEXT_FORMATS, "format"),
+        methods=check_choices(arguments.methods, SEARCH_METHODS, "method"),
+        query_variants=check_choices(arguments.variants, QUERY_VARIANTS, "query variant"),
+        rerank_scores=[
+            RerankScores(make_reranker(name))
+            for name in check_choices(arguments.rerankers, RERANKER_MODELS, "reranker")
+        ],
+        rerank_setups=[parse_rerank_setup(value, model_names) for value in arguments.rerank_setups],
+        cache_dir=arguments.cache_dir,
+    )
     if not has_commit(SOURCE_COMMIT):
-        parser.error(f"commit {SOURCE_COMMIT} is not in this clone")
+        raise SystemExit(f"commit {SOURCE_COMMIT} is not in this clone")
     items = read_gate_items()
     chunks_by_path = add_diff_files(chunk_repository_at_commit(SOURCE_COMMIT), items)
     pool = build_chunk_pool(chunks_by_path, items)
-    if any(model_name != CLOUDFLARE_MODEL_NAME for model_name in arguments.models):
+
+    rewrite_texts = list_rewrite_texts(items, settings.query_variants)
+    rewrites = RewriteResults()
+    if rewrite_texts:
+        llm_client, ledger = make_rewrite_client(arguments.provider, arguments.local_only)
+        rewrites = rewrite_queries(
+            rewrite_texts, DEFAULT_MODELS[arguments.provider], llm_client, ledger
+        )
+    if any(not is_remote_model(model_name) for model_name in model_names):
         seed_torch()
 
-    results = run_setups(
-        arguments.models, items, pool, text_formats, methods, cache_dir=arguments.cache_dir
-    )
+    results = run_setups(model_names, items, pool, settings, rewrites)
     now = datetime.now(UTC)
     report = format_report(results, pool, describe_hardware(), now)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

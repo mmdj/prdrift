@@ -225,6 +225,14 @@ def score_model(
     return retrieval, gaps
 
 
+MAX_SEQUENCE_TOKENS = 8192
+"""The longest input a local embedding model reads; bge-m3 has this limit itself."""
+LOCAL_MODEL_NUMBER_FORMAT = "float32"
+# What a local model's vectors depend on besides its name and revision: cached vectors keep it in
+# their key, so a change here never reuses vectors made the old way.
+LOCAL_MODEL_SETTINGS = f"{LOCAL_MODEL_NUMBER_FORMAT} max {MAX_SEQUENCE_TOKENS} tokens"
+
+
 def load_cached_model(model_name: str) -> TextEncoder:
     """Load a model from the local Hugging Face cache on the CPU, without the network."""
     try:
@@ -234,7 +242,16 @@ def load_cached_model(model_name: str) -> TextEncoder:
         raise EmbeddingsNotInstalledError(
             f"sentence-transformers is not installed; {INSTALL_HINT}"
         ) from error
-    model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    # float32: some models (Qwen3) ship in bfloat16, which is many times slower on a CPU.
+    model = SentenceTransformer(
+        model_name,
+        device="cpu",
+        local_files_only=True,
+        model_kwargs={"dtype": LOCAL_MODEL_NUMBER_FORMAT},
+    )
+    # A chunk never needs more; Qwen3 allows 32k tokens, which only costs memory and time.
+    if model.max_seq_length is None or model.max_seq_length > MAX_SEQUENCE_TOKENS:
+        model.max_seq_length = MAX_SEQUENCE_TOKENS
     # The library's encode() is wider than TextEncoder, so mypy cannot match the two by itself.
     return cast(TextEncoder, model)
 

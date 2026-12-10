@@ -100,6 +100,9 @@ reach 0.95 by luck. So the search and the proof use different data.
   held-out pairs are chosen by fixed rules, not by hand: set (a) takes SWE-bench Verified tasks by
   seeded random sampling (seed and filter written in the set file), and the answer keys of
   sets (b) and (c) are written from the code and its history only, before any setup runs on them.
+  A second tool check (the same day) printed one row by accident: voyage-code-4, raw, original
+  query, dense, on the dev pairs (recall@5 en 1.00 / he 0.95). The same rules hold for it: no
+  setup is picked or dropped on dev-pair numbers, only on the frozen held-out sets.
 
 - Before stage 1 results are read, build held-out pairs files from **other repositories**, pinned
   to commits, frozen and never used for tuning: (a) issue -> code pairs from SWE-bench Verified
@@ -114,13 +117,24 @@ reach 0.95 by luck. So the search and the proof use different data.
   its code goes to no outside service (owner, 2026-12-10: local only). Retrieval runs with local
   embedding models and rerankers; an outside LLM may see the human PRD (translation, query
   expansion) but never the code. Only retrieval is measured on set (c): no LLM judge (owner,
-  2026-12-10: a local gpt-oss-20b is not an acceptable judge). Runs of 2-3 hours are accepted;
+  2026-12-10: a local gpt-oss-20b is not an acceptable judge). How the tool keeps to this: the
+  LLM rewrites of set (c) (English text, keywords) are made first by a run that lists local
+  models only and no --local-only, so only the human PRD text goes out; every retrieval run on
+  set (c) then uses --local-only, which refuses remote models and reads those saved rewrites
+  (one rewrite model for the whole screen, so the saved ones are found). Runs of 2-3 hours are accepted;
   the cloud embedding time is extrapolated from the local/Cloudflare ratio measured on the same
   chunks of this repo. The full check with the LLM judge runs on sets (a) and (b) only. Hebrew texts are translated and checked.
+- Every held-out pair carries the PRD quote of its requirement (`quote_en`, `quote_he` in the
+  pairs file), so the quote variant (L4) is screened there: the dev pairs have none, and on
+  them that variant gives no rows.
 - voyage-code-4 was trained on issue-fixing PRs, so on set (a) it may have seen the answers; set
   (b) is the fair check for it.
 - Local Qwen3-Embedding-0.6B is measured for quality first; only if it is a finalist, its speed is
   checked on Cloudflare on a small sample.
+- Audit view (owner, 2026-12-10): a whole-repository code <-> PRD audit has no 5-minute PR limit,
+  so the same held-out runs also report the finalists with k = 20 and a reranker, without a time
+  filter, with cost and time scaled to 300 requirements and 10,000 chunks. It decides whether a
+  setup is good enough for an audit, apart from the PR gate; it reuses the cached vectors.
 - Run the 3 finalists once on it. The gate decision uses the held-out numbers; the dev numbers
   are reported beside them. Each number gets a bootstrap 90% interval (with 20 pairs, 20/20 still
   means "at least about 0.86"), so the report says how sure the result is.
@@ -135,7 +149,9 @@ reach 0.95 by luck. So the search and the proof use different data.
 ## 5. Budget and stop rules
 
 - Money: at most $2 of API calls for all stages (Voyage free tier first). LLM calls for
-  translation and expansion: about 76 on the free Cloudflare quota.
+  translation and expansion go to Anthropic, one model for the whole screen (the free Cloudflare
+  quota ran out on the first try): 56 calls for the dev pairs cost $0.27 (2026-12-10), and each
+  saved rewrite is never asked again.
 - Time: stage 0 about half a day, stage 1 one evening of runs, the held-out pairs about 2 hours
   of writing, stage 2 under an hour.
 - Stop early: if a free setup passes 0.95 on both languages in stage 1, the paid models stay in

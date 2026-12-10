@@ -33,7 +33,6 @@ has an answer.
 """
 
 import argparse
-import hashlib
 import io
 import json
 import logging
@@ -57,6 +56,7 @@ from prdrift.domain.code_chunks import CodeChunk
 from prdrift.domain.diff import parse_unified_diff
 from prdrift.domain.models import Requirement
 from prdrift.domain.requirements import validate_stored_requirement
+from prdrift.domain.snapshot import compute_sha256
 from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -111,6 +111,9 @@ class GateItem:
     texts: dict[str, str]
     # A diff whose new file is the home file (cases/case2.diff); None for a file of SOURCE_ROOT.
     from_diff: str | None = None
+    # The PRD quote of the requirement per language ("quote_en", "quote_he" in the pairs file),
+    # when the pair carries one; the "quote" query variant of code_retrieval.py uses it.
+    quotes: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_multi_chunk(self) -> bool:
@@ -210,6 +213,11 @@ def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
                 parts=parts,
                 texts={language: stored_item[language] for language in LANGUAGES},
                 from_diff=stored_item.get("from_diff"),
+                quotes={
+                    language: stored_item[f"quote_{language}"]
+                    for language in LANGUAGES
+                    if stored_item.get(f"quote_{language}")
+                },
             )
         )
     return items
@@ -452,7 +460,7 @@ def make_answer_key(call_input: CallInput, model_name: str, prompt_version: str)
             format_chunks_as_diff(call_input.chunks),
         ]
     )
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return compute_sha256(content.encode("utf-8"))
 
 
 def read_saved_answers(path: Path) -> dict[str, dict[str, Any]]:

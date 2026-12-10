@@ -1,0 +1,489 @@
+"""Models the retrieval gate experiments compare beside the PRDrift adapters (retrieval gate method).
+
+- VoyageEmbedder: the Voyage AI embedding API (voyage-code-4, voyage-4); the key is read from
+  VOYAGE_API_KEY in .env. Code sent here leaves the machine. The account has no payment method,
+  so its free tier allows 3 requests and 10,000 tokens a minute: batches are cut by an estimate of
+  their tokens, requests are spaced by RequestPacer, and an HTTP 429 is waited out and retried.
+  The waits are counted apart, so the measured embedding time leaves them out.
+- InstructedQueryEmbedder: puts a task line before every query, as Qwen3-Embedding expects
+  ("Instruct: ...\\nQuery:..."); chunks are embedded without it.
+- Rerankers that read a query and a chunk together and give a score: bge-reranker-v2-m3 (a
+  cross-encoder) and Qwen3-Reranker-0.6B (a small LLM asked "yes" or "no"). Both run on this CPU.
+  rerank_top() reorders the top of a ranking by those scores; their scores are saved, keyed by
+  model, its settings (revision, number format, input limit, task line), query and chunk, so a
+  rerun scores nothing twice and a changed setting never reuses old scores. Each saved score
+  carries the seconds it took, so the report can give the reranker's own time.
+
+Experiment code only: nothing in src/ imports it.
+"""
+
+import json
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from functools import cached_property
+from pathlib import Path
+from typing import Any, Protocol
+
+import httpx
+
+from experiments.embedding_models import describe_cached_model
+from prdrift.application.embedder import Embedder
+from prdrift.domain.snapshot import compute_sha256
+
+logger = logging.getLogger(__name__)
+
+VOYAGE_API_KEY_VARIABLE = "VOYAGE_API_KEY"
+VOYAGE_EMBEDDINGS_URL = "https://api.voyageai.com/v1/embeddings"
+# Our model names: the prefix says the model runs at Voyage, as "cloudflare:" does for Cloudflare.
+VOYAGE_MODEL_PREFIX = "voyage:"
+VOYAGE_MODELS = ("voyage:voyage-code-4", "voyage:voyage-4")
+VOYAGE_BATCH_SIZE = 32
+VOYAGE_TIMEOUT_SECONDS = 60.0
+# Free tier (no payment method on the account): 3 requests and 10,000 tokens a minute.
+VOYAGE_FREE_REQUESTS_PER_MINUTE = 3
+VOYAGE_FREE_TOKENS_PER_MINUTE = 10_000
+# One request may carry a third of the minute's tokens, so three in a row fit the minute.
+VOYAGE_MAX_TOKENS_PER_REQUEST = VOYAGE_FREE_TOKENS_PER_MINUTE // VOYAGE_FREE_REQUESTS_PER_MINUTE
+# One second over 60 / 3, so clock jitter never puts a fourth request into the same minute.
+VOYAGE_SECONDS_BETWEEN_REQUESTS = 60 / VOYAGE_FREE_REQUESTS_PER_MINUTE + 1
+# One rough token estimate for every experiment (Voyage batches, price columns): code averages
+# about 3 characters a token. Voyage counts with its own tokenizer; a low guess there costs only
+# an HTTP 429, which is waited out and retried.
+CHARACTERS_PER_TOKEN = 3
+VOYAGE_RETRY_LIMIT = 5
+VOYAGE_RETRY_WAIT_SECONDS = 60.0
+
+QWEN3_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+# The task line Qwen3-Embedding puts before a query; chunks get none (its model card).
+QUERY_INSTRUCTIONS = {
+    QWEN3_EMBEDDING_MODEL: "Given a software requirement, retrieve the source code that implements it",
+}
+
+BGE_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
+QWEN3_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"
+RERANKER_MODELS = (BGE_RERANKER_MODEL, QWEN3_RERANKER_MODEL)
+# How deep a reranker reads into a ranking: the chunks after it keep their places.
+RERANK_DEPTH = 30
+# Longer inputs are cut: on a CPU a reranker pays for every token of every pair.
+RERANKER_MAX_TOKENS = 1024
+RERANKER_BATCH_SIZE = 8
+# Both rerankers are loaded in float32: Qwen3-Reranker ships in bfloat16, which is many times
+# slower on a CPU and gives slightly different scores.
+RERANKER_NUMBER_FORMAT = "float32"
+QWEN3_RERANKER_INSTRUCTION = "Given a software requirement, judge whether this code implements it"
+RERANK_SCORES_DIR = Path("experiments/results/rerank_scores")
+
+
+def estimate_tokens(text: str) -> int:
+    """Return a rough token count of a text, from its length (at least 1)."""
+    return max(1, len(text) // CHARACTERS_PER_TOKEN)
+
+
+def split_into_batches(texts: Sequence[str], max_count: int, max_tokens: int) -> list[list[str]]:
+    """Cut texts into batches of at most max_count texts and max_tokens estimated tokens.
+
+    A text that alone is over max_tokens goes in a batch of its own: the API, not this
+    estimate, decides whether it is too long.
+    """
+    batches: list[list[str]] = []
+    batch: list[str] = []
+    batch_tokens = 0
+    for text in texts:
+        tokens = estimate_tokens(text)
+        if batch and (len(batch) == max_count or batch_tokens + tokens > max_tokens):
+            batches.append(batch)
+            batch = []
+            batch_tokens = 0
+        batch.append(text)
+        batch_tokens += tokens
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+class RequestPacer:
+    """Keeps requests a set number of seconds apart and counts the seconds spent waiting."""
+
+    def __init__(
+        self,
+        seconds_between_requests: float,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.seconds_between_requests = seconds_between_requests
+        self.clock = clock
+        self.sleep = sleep
+        self.last_request_at: float | None = None
+        self.waited_seconds = 0.0
+
+    def wait(self, seconds: float) -> None:
+        """Sleep and count the seconds, so timings can leave them out."""
+        self.sleep(seconds)
+        self.waited_seconds += seconds
+
+    def wait_turn(self) -> None:
+        """Sleep until the next request is allowed, then mark it as sent now."""
+        if self.last_request_at is not None:
+            seconds_left = self.last_request_at + self.seconds_between_requests - self.clock()
+            if seconds_left > 0:
+                self.wait(seconds_left)
+        self.last_request_at = self.clock()
+
+
+# One pacer for the whole run: both roles and both Voyage models share one account's limit.
+FREE_TIER_PACER = RequestPacer(VOYAGE_SECONDS_BETWEEN_REQUESTS)
+
+
+def read_retry_after(response: httpx.Response) -> float:
+    """Return the seconds a 429 answer asks to wait, or one minute when it does not say."""
+    try:
+        return float(response.headers["Retry-After"])
+    except KeyError, ValueError:
+        return VOYAGE_RETRY_WAIT_SECONDS
+
+
+class VoyageEmbedder(Embedder):
+    """Turns texts into vectors with the Voyage AI API, as documents or as queries."""
+
+    provider = "voyage"
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str,
+        input_type: str,
+        client: httpx.Client | None = None,
+        pacer: RequestPacer = FREE_TIER_PACER,
+    ) -> None:
+        if not model_name.startswith(VOYAGE_MODEL_PREFIX):
+            raise ValueError(f"a Voyage model name starts with {VOYAGE_MODEL_PREFIX!r}")
+        if input_type not in ("document", "query"):
+            raise ValueError(f"input_type must be 'document' or 'query', got {input_type!r}")
+        self.model_name = model_name
+        self.api_model = model_name.removeprefix(VOYAGE_MODEL_PREFIX)
+        self.input_type = input_type
+        self.api_key = api_key
+        self.client = client or httpx.Client(timeout=VOYAGE_TIMEOUT_SECONDS)
+        self.pacer = pacer
+        self.size: int | None = None
+
+    @property
+    def waited_seconds(self) -> float:
+        """Return the seconds spent waiting for the rate limit so far (shared pacer)."""
+        return self.pacer.waited_seconds
+
+    @property
+    def model_revision(self) -> str:
+        """Return the API model name: Voyage gives a new name to new weights."""
+        return self.api_model
+
+    @property
+    def vector_size(self) -> int:
+        """Return the size seen in the last answer; 1024, the API default, before any call."""
+        return self.size or 1024
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return one vector per text, sent in batches; an HTTP error stops the whole call."""
+        vectors: list[list[float]] = []
+        batches = split_into_batches(texts, VOYAGE_BATCH_SIZE, VOYAGE_MAX_TOKENS_PER_REQUEST)
+        for number, batch in enumerate(batches, start=1):
+            logger.info("Voyage %s: batch %d of %d", self.api_model, number, len(batches))
+            response = self.post_batch(batch)
+            rows = sorted(response.json()["data"], key=lambda row: row["index"])
+            if len(rows) != len(batch):
+                raise RuntimeError(
+                    f"Voyage {self.api_model}: {len(rows)} vectors for {len(batch)} texts"
+                )
+            vectors.extend([float(value) for value in row["embedding"]] for row in rows)
+        if vectors:
+            self.size = len(vectors[0])
+        return vectors
+
+    def post_batch(self, batch: list[str]) -> httpx.Response:
+        """Send one batch in its turn; wait out an HTTP 429 and try again a few times."""
+        for attempt in range(1, VOYAGE_RETRY_LIMIT + 1):
+            self.pacer.wait_turn()
+            response = self.client.post(
+                VOYAGE_EMBEDDINGS_URL,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={"input": batch, "model": self.api_model, "input_type": self.input_type},
+            )
+            if response.status_code != httpx.codes.TOO_MANY_REQUESTS:
+                break
+            if attempt == VOYAGE_RETRY_LIMIT:
+                # The last try failed too: waiting again would only delay the error.
+                break
+            seconds = read_retry_after(response)
+            logger.warning("Voyage %s: rate limited, waiting %.0f s", self.api_model, seconds)
+            self.pacer.wait(seconds)
+        # The body names the problem (a bad key, a too-long input); the key is never in it.
+        if response.status_code != httpx.codes.OK:
+            raise RuntimeError(
+                f"Voyage {self.api_model}: HTTP {response.status_code}: {response.text[:200]}"
+            )
+        return response
+
+    def close(self) -> None:
+        """Close the HTTP client."""
+        self.client.close()
+
+
+class InstructedQueryEmbedder(Embedder):
+    """Wraps an embedder and puts "Instruct: {task}\\nQuery:" before every text it embeds."""
+
+    def __init__(self, embedder: Embedder, instruction: str) -> None:
+        self.embedder = embedder
+        self.instruction = instruction
+        self.provider = embedder.provider
+        self.model_name = embedder.model_name
+
+    @property
+    def model_revision(self) -> str:
+        """Return the revision of the wrapped model."""
+        return self.embedder.model_revision
+
+    @property
+    def vector_size(self) -> int:
+        """Return the vector size of the wrapped model."""
+        return self.embedder.vector_size
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """Embed every text with the task line in front of it."""
+        return self.embedder.embed(
+            [f"Instruct: {self.instruction}\nQuery:{text}" for text in texts]
+        )
+
+
+def find_model_revision(
+    model_name: str, describe_model: Callable[[str], tuple[str, float]] = describe_cached_model
+) -> str:
+    """Return the cached revision of a Hugging Face model, downloading the model when missing."""
+    try:
+        revision, _size_mb = describe_model(model_name)
+    except FileNotFoundError:
+        from huggingface_hub import snapshot_download
+
+        logger.info("Downloading %s into the Hugging Face cache (first run only)", model_name)
+        snapshot_download(model_name)
+        revision, _size_mb = describe_model(model_name)
+    return revision
+
+
+class Reranker(Protocol):
+    """Anything that scores how well each document answers a query; higher is better."""
+
+    model_name: str
+
+    @property
+    def settings(self) -> str:
+        """Return everything besides the name that changes a score (revision, format, limits)."""
+        ...
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return one score per document, in input order."""
+        ...
+
+
+class CrossEncoderReranker:
+    """bge-reranker-v2-m3: a cross-encoder that reads query and document as one input."""
+
+    def __init__(self, model_name: str = BGE_RERANKER_MODEL) -> None:
+        self.model_name = model_name
+        self.model: Any = None
+
+    @cached_property
+    def settings(self) -> str:
+        """Return the revision, number format and input limit the scores depend on."""
+        revision = find_model_revision(self.model_name)
+        return f"{revision} {RERANKER_NUMBER_FORMAT} max {RERANKER_MAX_TOKENS} tokens"
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return the cross-encoder score of every (query, document) pair."""
+        if self.model is None:
+            # Imported here: the optional group is missing in CI, which imports this file.
+            from sentence_transformers import CrossEncoder
+
+            self.model = CrossEncoder(
+                self.model_name,
+                device="cpu",
+                max_length=RERANKER_MAX_TOKENS,
+                model_kwargs={"dtype": RERANKER_NUMBER_FORMAT},
+            )
+        pairs = [(query, document) for document in documents]
+        scores = self.model.predict(pairs, batch_size=RERANKER_BATCH_SIZE, show_progress_bar=False)
+        return [float(value) for value in scores]
+
+
+class Qwen3Reranker:
+    """Qwen3-Reranker-0.6B: a small LLM asked whether the document meets the query.
+
+    The score is the probability of "yes" against "no" for the next token, the way its model card
+    computes it.
+    """
+
+    prefix = (
+        "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query "
+        'and the Instruct provided. Note that the answer can only be "yes" or "no".'
+        "<|im_end|>\n<|im_start|>user\n"
+    )
+    suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+    def __init__(self, model_name: str = QWEN3_RERANKER_MODEL) -> None:
+        self.model_name = model_name
+        self.tokenizer: Any = None
+        self.model: Any = None
+
+    @cached_property
+    def settings(self) -> str:
+        """Return the revision, number format, input limit and task line the scores depend on."""
+        revision = find_model_revision(self.model_name)
+        instruction_hash = compute_sha256(QWEN3_RERANKER_INSTRUCTION.encode("utf-8"))
+        return (
+            f"{revision} {RERANKER_NUMBER_FORMAT} max {RERANKER_MAX_TOKENS} tokens "
+            f"task {instruction_hash[:8]}"
+        )
+
+    def load(self) -> None:
+        """Load the tokenizer and the model once, on the first score."""
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, padding_side="left")
+        self.model = AutoModelForCausalLM.from_pretrained(
+            self.model_name, dtype=RERANKER_NUMBER_FORMAT
+        ).eval()
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return the probability of "yes" for every document."""
+        import torch
+
+        if self.model is None:
+            self.load()
+        yes_id = self.tokenizer.convert_tokens_to_ids("yes")
+        no_id = self.tokenizer.convert_tokens_to_ids("no")
+        prefix_ids = self.tokenizer.encode(self.prefix, add_special_tokens=False)
+        suffix_ids = self.tokenizer.encode(self.suffix, add_special_tokens=False)
+        body_limit = RERANKER_MAX_TOKENS - len(prefix_ids) - len(suffix_ids)
+        scores: list[float] = []
+        for start in range(0, len(documents), RERANKER_BATCH_SIZE):
+            bodies = [
+                f"<Instruct>: {QWEN3_RERANKER_INSTRUCTION}\n<Query>: {query}\n<Document>: {document}"
+                for document in documents[start : start + RERANKER_BATCH_SIZE]
+            ]
+            encoded = self.tokenizer(
+                bodies, truncation=True, max_length=body_limit, add_special_tokens=False
+            )
+            encoded["input_ids"] = [prefix_ids + ids + suffix_ids for ids in encoded["input_ids"]]
+            encoded.pop("attention_mask", None)
+            batch = self.tokenizer.pad(encoded, padding=True, return_tensors="pt")
+            with torch.no_grad():
+                last_logits = self.model(**batch).logits[:, -1, :]
+            yes_no = torch.stack([last_logits[:, no_id], last_logits[:, yes_id]], dim=1)
+            scores.extend(torch.softmax(yes_no, dim=1)[:, 1].tolist())
+        return scores
+
+
+def make_reranker(model_name: str) -> Reranker:
+    """Return the reranker of one known model name; an unknown name stops the run."""
+    if model_name == BGE_RERANKER_MODEL:
+        return CrossEncoderReranker(model_name)
+    if model_name == QWEN3_RERANKER_MODEL:
+        return Qwen3Reranker(model_name)
+    raise ValueError(f"unknown reranker {model_name!r}; known: {', '.join(RERANKER_MODELS)}")
+
+
+def hash_pair(model_name: str, settings: str, query: str, document: str) -> str:
+    """Return the key of one saved reranker score: the reranker, its settings and the pair."""
+    # A NUL line between the parts: no query or code text holds one, so two pairs never merge.
+    content = f"{model_name}\n\0\n{settings}\n\0\n{query}\n\0\n{document}"
+    return compute_sha256(content.encode("utf-8"))
+
+
+@dataclass
+class RerankScores:
+    """The saved scores of one reranker, read once and appended to as new pairs are scored.
+
+    Every new score is saved with the seconds it took (its batch's time shared out evenly), so
+    the reranker's own cost can be reported from saved scores too.
+    """
+
+    reranker: Reranker
+    directory: Path = RERANK_SCORES_DIR
+    scores_by_key: dict[str, float] = field(default_factory=dict)
+    seconds_by_key: dict[str, float] = field(default_factory=dict)
+    is_loaded: bool = False
+    clock: Callable[[], float] = time.perf_counter
+
+    @property
+    def path(self) -> Path:
+        """Return the file of this reranker's scores."""
+        file_name = self.reranker.model_name.replace("/", "_")
+        return self.directory / f"{file_name}.jsonl"
+
+    def make_key(self, query: str, document: str) -> str:
+        """Return the key of one pair for this reranker and its settings."""
+        return hash_pair(self.reranker.model_name, self.reranker.settings, query, document)
+
+    def load(self) -> None:
+        """Read the saved scores once."""
+        if self.is_loaded:
+            return
+        self.is_loaded = True
+        if self.path.is_file():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    stored = json.loads(line)
+                    self.scores_by_key[stored["key"]] = float(stored["score"])
+                    if "seconds" in stored:
+                        self.seconds_by_key[stored["key"]] = float(stored["seconds"])
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return a score per document: saved ones as they are, the rest from the reranker."""
+        self.load()
+        keys = [self.make_key(query, document) for document in documents]
+        missing = [
+            document
+            for document, key in zip(documents, keys, strict=True)
+            if key not in self.scores_by_key
+        ]
+        if missing:
+            started = self.clock()
+            new_scores = self.reranker.score(query, missing)
+            seconds_per_pair = (self.clock() - started) / len(missing)
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as scores_file:
+                for document, new_score in zip(missing, new_scores, strict=True):
+                    key = self.make_key(query, document)
+                    self.scores_by_key[key] = new_score
+                    self.seconds_by_key[key] = seconds_per_pair
+                    line = {"key": key, "score": new_score, "seconds": seconds_per_pair}
+                    scores_file.write(json.dumps(line) + "\n")
+        return [self.scores_by_key[key] for key in keys]
+
+    def find_seconds(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return the saved scoring time of each pair that has one."""
+        keys = [self.make_key(query, document) for document in documents]
+        return [self.seconds_by_key[key] for key in keys if key in self.seconds_by_key]
+
+
+def rerank_top(
+    ranking: Sequence[int],
+    query: str,
+    texts: Sequence[str],
+    scores: RerankScores,
+    depth: int = RERANK_DEPTH,
+) -> list[int]:
+    """Return the ranking with its first depth candidates reordered by the reranker.
+
+    Equal scores keep the order of the first ranking; the candidates after depth keep their
+    places.
+    """
+    top = list(ranking[:depth])
+    top_scores = scores.score(query, [texts[index] for index in top])
+    # sorted() is stable, so equal scores keep the first ranking's order.
+    reordered = [
+        index
+        for _score, index in sorted(zip(top_scores, top, strict=True), key=lambda pair: -pair[0])
+    ]
+    return reordered + list(ranking[depth:])
