@@ -309,6 +309,19 @@ def test_scores_saved_before_timing_have_no_seconds(tmp_path: Path) -> None:
     assert reranker.calls == []
 
 
+def test_a_cut_saved_score_is_scored_again(tmp_path: Path) -> None:
+    reranker = CountingReranker()
+    whole_key = hash_pair(reranker.model_name, reranker.settings, "key", "key")
+    (tmp_path / "counting-reranker.jsonl").write_text(
+        json.dumps({"key": whole_key, "score": 5.0}) + '\n{"key": "cut", "sco', encoding="utf-8"
+    )
+    scores = RerankScores(reranker, directory=tmp_path)
+
+    assert scores.score("key", ["key", "key key"]) == [5.0, 2.0]
+    assert reranker.calls == [["key key"]]
+    assert RerankScores(reranker, directory=tmp_path).score("key", ["key key"]) == [2.0]
+
+
 def test_model_revision_is_downloaded_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     downloaded: list[str] = []
 

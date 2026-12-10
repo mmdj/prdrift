@@ -257,6 +257,17 @@ def test_no_answers_file_means_no_saved_answers(tmp_path: Path) -> None:
     assert read_saved_answers(tmp_path / "missing.jsonl") == {}
 
 
+def test_a_cut_answer_line_is_skipped_and_the_whole_ones_are_kept(tmp_path: Path) -> None:
+    call_input = CallInput("C01", "he", "miss", "text", (make_chunk("a.py", 1),), 0)
+    key = make_answer_key(call_input, "cloudflare/model", "v4")
+    answers_path = tmp_path / "answers.jsonl"
+    save_answer(answers_path, key, CallResult(call_input, status="DONE", reason="r"))
+    with answers_path.open("a", encoding="utf-8") as answers_file:
+        answers_file.write('{"key": "cut", "sta')
+
+    assert list(read_saved_answers(answers_path)) == [key]
+
+
 def test_multi_chunk_numbers_stay_out_of_the_threshold() -> None:
     results = [
         make_result("en", "hit", "DONE"),

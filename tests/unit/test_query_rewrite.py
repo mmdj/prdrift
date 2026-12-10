@@ -102,6 +102,22 @@ def test_without_a_client_only_saved_rewrites_are_used(tmp_path: Path) -> None:
     assert "may not call the LLM" in results.failures["new"]
 
 
+def test_a_cut_saved_rewrite_is_asked_again(tmp_path: Path) -> None:
+    path = tmp_path / "rewrites.jsonl"
+    save_rewrite(
+        path,
+        make_rewrite_key("model", PROMPT_VERSION, "saved"),
+        QueryRewrite(english_text="Saved.", keywords=["saved"]),
+    )
+    with path.open("a", encoding="utf-8") as rewrites_file:
+        rewrites_file.write('{"key": "cut", "rew')
+
+    results = rewrite_queries(["saved", "new"], "model", None, None, path)
+
+    assert results.rewrites["saved"].english_text == "Saved."
+    assert "may not call the LLM" in results.failures["new"]
+
+
 def test_a_rewrite_of_another_model_or_prompt_is_not_reused(tmp_path: Path) -> None:
     path = tmp_path / "rewrites.jsonl"
     save_rewrite(

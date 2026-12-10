@@ -17,7 +17,6 @@
 Experiment code only: nothing in src/ imports it.
 """
 
-import json
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -29,6 +28,7 @@ from typing import Any, Protocol
 import httpx
 
 from experiments.embedding_models import describe_cached_model
+from experiments.json_lines import append_json_line, read_json_lines
 from prdrift.application.embedder import Embedder
 from prdrift.domain.snapshot import compute_sha256
 
@@ -430,13 +430,10 @@ class RerankScores:
         if self.is_loaded:
             return
         self.is_loaded = True
-        if self.path.is_file():
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    stored = json.loads(line)
-                    self.scores_by_key[stored["key"]] = float(stored["score"])
-                    if "seconds" in stored:
-                        self.seconds_by_key[stored["key"]] = float(stored["seconds"])
+        for stored in read_json_lines(self.path):
+            self.scores_by_key[stored["key"]] = float(stored["score"])
+            if "seconds" in stored:
+                self.seconds_by_key[stored["key"]] = float(stored["seconds"])
 
     def score(self, query: str, documents: Sequence[str]) -> list[float]:
         """Return a score per document: saved ones as they are, the rest from the reranker."""
@@ -451,14 +448,12 @@ class RerankScores:
             started = self.clock()
             new_scores = self.reranker.score(query, missing)
             seconds_per_pair = (self.clock() - started) / len(missing)
-            self.directory.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as scores_file:
-                for document, new_score in zip(missing, new_scores, strict=True):
-                    key = self.make_key(query, document)
-                    self.scores_by_key[key] = new_score
-                    self.seconds_by_key[key] = seconds_per_pair
-                    line = {"key": key, "score": new_score, "seconds": seconds_per_pair}
-                    scores_file.write(json.dumps(line) + "\n")
+            for document, new_score in zip(missing, new_scores, strict=True):
+                key = self.make_key(query, document)
+                self.scores_by_key[key] = new_score
+                self.seconds_by_key[key] = seconds_per_pair
+                record = {"key": key, "score": new_score, "seconds": seconds_per_pair}
+                append_json_line(self.path, record)
         return [self.scores_by_key[key] for key in keys]
 
     def find_seconds(self, query: str, documents: Sequence[str]) -> list[float]:

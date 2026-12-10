@@ -8,7 +8,6 @@ experiments/results/query_rewrites.jsonl (git-ignored), keyed by model, prompt v
 so a rerun calls nothing. Without an LLM client (a local-only run) only saved answers are used.
 """
 
-import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -17,6 +16,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from experiments.embedding_models import describe_error
+from experiments.json_lines import append_json_line, read_json_lines
 from prdrift.application.accounting import Ledger, LedgerEntry, ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient, LLMProviderError
 from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
@@ -52,22 +52,15 @@ def make_rewrite_key(model_name: str, prompt_version: str, text: str) -> str:
 
 def read_saved_rewrites(path: Path) -> dict[str, QueryRewrite]:
     """Return the saved rewrites by key; no file means none yet."""
-    if not path.is_file():
-        return {}
-    rewrites = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            stored = json.loads(line)
-            rewrites[stored["key"]] = QueryRewrite.model_validate(stored["rewrite"])
-    return rewrites
+    return {
+        stored["key"]: QueryRewrite.model_validate(stored["rewrite"])
+        for stored in read_json_lines(path)
+    }
 
 
 def save_rewrite(path: Path, key: str, rewrite: QueryRewrite) -> None:
     """Append one rewrite to the saved rewrites."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps({"key": key, "rewrite": rewrite.model_dump()}, ensure_ascii=False)
-    with path.open("a", encoding="utf-8") as rewrites_file:
-        rewrites_file.write(line + "\n")
+    append_json_line(path, {"key": key, "rewrite": rewrite.model_dump()})
 
 
 def ask_for_rewrite(llm_client: LLMClient, text: str, ledger: Ledger) -> QueryRewrite:

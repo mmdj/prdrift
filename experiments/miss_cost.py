@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from experiments.json_lines import append_json_line, read_json_lines
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.adapters.retrieval.tree_sitter_chunker import chunk_source_file
@@ -465,14 +466,7 @@ def make_answer_key(call_input: CallInput, model_name: str, prompt_version: str)
 
 def read_saved_answers(path: Path) -> dict[str, dict[str, Any]]:
     """Return the saved answers by key; no file means no answers yet."""
-    if not path.is_file():
-        return {}
-    answers = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            answer = json.loads(line)
-            answers[answer["key"]] = answer
-    return answers
+    return {answer["key"]: answer for answer in read_json_lines(path)}
 
 
 def save_answer(path: Path, key: str, result: CallResult) -> None:
@@ -488,9 +482,7 @@ def save_answer(path: Path, key: str, result: CallResult) -> None:
         "is_gate_changed": result.is_gate_changed,
         "saved_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as answers_file:
-        answers_file.write(json.dumps(answer, ensure_ascii=False) + "\n")
+    append_json_line(path, answer)
 
 
 def make_saved_result(call_input: CallInput, answer: dict[str, Any]) -> CallResult:
