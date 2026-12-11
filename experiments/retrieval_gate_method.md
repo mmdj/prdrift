@@ -124,6 +124,11 @@ reach 0.95 by luck. So the search and the proof use different data.
   (one rewrite model for the whole screen, so the saved ones are found). Runs of 2-3 hours are accepted;
   the cloud embedding time is extrapolated from the local/Cloudflare ratio measured on the same
   chunks of this repo. The full check with the LLM judge runs on sets (a) and (b) only. Hebrew texts are translated and checked.
+- **Set (c) cancelled (owner, 2026-12-11).** The private C# code belongs to the owner's employer,
+  and Claude, which writes the human PRDs and builds the answer keys, sends every file it reads to
+  its own API, so it may not read that code; the owner chose not to build the set by hand. The
+  held-out step uses sets (a) and (b) only. `--local-only` stays: it is the tool for any later
+  set whose code must not leave the machine.
 - Every held-out pair carries the PRD quote of its requirement (`quote_en`, `quote_he` in the
   pairs file), so the quote variant (L4) is screened there: the dev pairs have none, and on
   them that variant gives no rows.
