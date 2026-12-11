@@ -99,7 +99,7 @@ reach 0.95 by luck. So the search and the proof use different data.
   dropped Hebrew to 0.30; the header format lifted English MRR from 0.67 to 0.76). So the
   held-out pairs are chosen by fixed rules, not by hand: set (a) takes SWE-bench Verified tasks by
   seeded random sampling (seed and filter written in the set file), and the answer keys of
-  sets (b) and (c) are written from the code and its history only, before any setup runs on them.
+  set (b) are written from the code and its history only, before any setup runs on them.
   A second tool check (the same day) printed one row by accident: voyage-code-4, raw, original
   query, dense, on the dev pairs (recall@5 en 1.00 / he 0.95). The same rules hold for it: no
   setup is picked or dropped on dev-pair numbers, only on the frozen held-out sets.
@@ -110,25 +110,16 @@ reach 0.95 by luck. So the search and the proof use different data.
   the implementing chunks); (b) the owner's own project outside PRDrift (the slova flashcards page
   and the slova-mcp worker, JavaScript) with a "human PRD": short, general phrases, not detailed,
   written like a real product owner would; the detailed spec of that project is used only to
-  build the answer key (which code implements which requirement), never as the PRD; (c) a private C# codebase of the owner's with a long commit
-  history and no PRD: a "human PRD" is written for a few of its features (vague and global
-  requirements, small errors, contradictions), with a separate answer key of what is really
-  built. Set (c) is a hypothesis check only: its code, PRD and pairs stay outside this repo, and
-  its code goes to no outside service (owner, 2026-12-10: local only). Retrieval runs with local
-  embedding models and rerankers; an outside LLM may see the human PRD (translation, query
-  expansion) but never the code. Only retrieval is measured on set (c): no LLM judge (owner,
-  2026-12-10: a local gpt-oss-20b is not an acceptable judge). How the tool keeps to this: the
-  LLM rewrites of set (c) (English text, keywords) are made first by a run that lists local
-  models only and no --local-only, so only the human PRD text goes out; every retrieval run on
-  set (c) then uses --local-only, which refuses remote models and reads those saved rewrites
-  (one rewrite model for the whole screen, so the saved ones are found). Runs of 2-3 hours are accepted;
-  the cloud embedding time is extrapolated from the local/Cloudflare ratio measured on the same
-  chunks of this repo. The full check with the LLM judge runs on sets (a) and (b) only. Hebrew texts are translated and checked.
-- **Set (c) cancelled (owner, 2026-12-11).** The private C# code belongs to the owner's employer,
-  and Claude, which writes the human PRDs and builds the answer keys, sends every file it reads to
-  its own API, so it may not read that code; the owner chose not to build the set by hand. The
-  held-out step uses sets (a) and (b) only. `--local-only` stays: it is the tool for any later
-  set whose code must not leave the machine.
+  build the answer key (which code implements which requirement), never as the PRD. Runs of 2-3
+  hours are accepted; the cloud embedding time is extrapolated from the local/Cloudflare ratio
+  measured on the same chunks of this repo. The full check with the LLM judge runs on both sets.
+  Hebrew texts are translated and checked.
+- **Set (c) cancelled (owner, 2026-12-11).** It was planned on a private C# codebase of the
+  owner's employer, with a "human PRD" for a few of its features and retrieval only. Claude, which
+  writes the human PRDs and builds the answer keys, sends every file it reads to its own API, so it
+  may not read that code, and the owner chose not to build the set by hand. The held-out step uses
+  sets (a) and (b) only. `--local-only` (no request leaves the machine; LLM rewrites only from an
+  earlier run) stays: it is the tool for any later set whose code must not leave the machine.
 - Every held-out pair carries the PRD quote of its requirement (`quote_en`, `quote_he` in the
   pairs file), so the quote variant (L4) is screened there: the dev pairs have none, and on
   them that variant gives no rows.
@@ -184,7 +175,8 @@ reach 0.95 by luck. So the search and the proof use different data.
   quota ran out on the first try): 56 calls for the dev pairs cost $0.27 (2026-12-10), and each
   saved rewrite is never asked again.
 - Time: stage 0 about half a day, stage 1 one evening of runs, the held-out pairs about 2 hours
-  of writing, stage 2 under an hour.
+  of writing; stage 2 takes hours of embedding for set (a) (on a rented cloud GPU or through
+  Voyage, see "Cost of set (a)") and minutes for set (b).
 - Stop early: if a free setup passes 0.95 on both languages in stage 1, the paid models stay in
   the screen only as a comparison, and stage 2 confirms the free one first.
 - Language scope: if the English track with translation clearly wins, Hebrew search is dropped from
