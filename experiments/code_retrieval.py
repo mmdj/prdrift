@@ -12,6 +12,9 @@ experiments/retrieval_gate_method.md). It reads the pairs file of experiments/mi
 cuts the same code: every Python file under src/prdrift as it was in commit SOURCE_COMMIT, plus the
 home files that live in a diff (cases/case2.diff). The pool is every chunk of that code, so the
 search is harder than in a real PR, where only the changed files are searched.
+With --pairs, a held-out pairs file of other projects (experiments/data/heldout_a_swe_bench_pairs.json)
+is read instead: each pair names its repository and commit, and is searched only in the package
+of its own codebase (codebase_pool.py clones and checks it out once into data/heldout_repos/).
 
 A setup is one embedding model, one chunk-text format, one query variant and one search method:
 - models: local sentence-transformers models (bge-m3, Qwen3-Embedding-0.6B with its query task
@@ -58,6 +61,7 @@ from pathlib import Path
 
 import numpy as np
 
+from experiments.codebase_pool import Codebase, chunk_codebase
 from experiments.embedding_models import (
     LOCAL_MODEL_SETTINGS,
     describe_cached_model,
@@ -78,6 +82,7 @@ from experiments.miss_cost import (
     find_implementing_chunk,
     has_commit,
     read_gate_items,
+    read_package_paths,
 )
 from experiments.query_rewrite import RewriteResults, rewrite_queries
 from experiments.retrieval_models import (
@@ -149,6 +154,8 @@ EMBEDDING_PRICES_USD_PER_MILLION_TOKENS = {
 REWRITE_PROVIDER = "anthropic"
 RESULTS_DIR = Path("experiments/results")
 CACHE_DIR = RESULTS_DIR / "vector_cache"
+# The key of the one BM25 index of a pool without codebases (this repository's pairs).
+WHOLE_POOL = ""
 
 
 @dataclass(frozen=True)
@@ -163,6 +170,10 @@ class ChunkPool:
     symbols: list[str | None]
     # Item id -> the text indexes of its implementing chunks (one for a single-chunk positive).
     part_indexes: dict[str, list[int]]
+    # For pairs of other projects (held-out sets): the codebase each item searches, and the text
+    # indexes of every codebase. Empty for this repository's pairs: they search the whole pool.
+    codebase_by_item: dict[str, str] = field(default_factory=dict)
+    indexes_by_codebase: dict[str, list[int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -313,6 +324,66 @@ def build_chunk_pool(
             indexes.append(index_by_text[chunk.text])
         part_indexes[item.item_id] = indexes
     return ChunkPool(texts, labels, paths, symbols, part_indexes)
+
+
+def build_codebase_pool(
+    chunks_by_codebase: dict[str, dict[str, list[CodeChunk]]],
+    codebase_by_item: dict[str, str],
+    items: Sequence[GateItem],
+) -> ChunkPool:
+    """Return one pool over several codebases, where each item is searched in its own codebase.
+
+    A chunk found in two codebases with the same file, symbol and text (an unchanged function in
+    two commits) is stored once and belongs to both. The same text in another file or under
+    another name stays a separate chunk: the header format and two-step search read its path.
+    """
+    texts: list[str] = []
+    labels: list[str] = []
+    paths: list[str] = []
+    symbols: list[str | None] = []
+    index_by_chunk: dict[tuple[str, str | None, str], int] = {}
+    indexes_by_codebase: dict[str, list[int]] = {}
+    for codebase, chunks_by_path in chunks_by_codebase.items():
+        codebase_indexes: list[int] = []
+        for chunks in chunks_by_path.values():
+            for chunk in chunks:
+                key = (chunk.path, chunk.symbol_name, chunk.text)
+                if key not in index_by_chunk:
+                    index_by_chunk[key] = len(texts)
+                    texts.append(chunk.text)
+                    labels.append(label_chunk(chunk))
+                    paths.append(chunk.path)
+                    symbols.append(chunk.symbol_name)
+                codebase_indexes.append(index_by_chunk[key])
+        # dict.fromkeys drops a text repeated inside one codebase and keeps the order.
+        indexes_by_codebase[codebase] = list(dict.fromkeys(codebase_indexes))
+
+    part_indexes: dict[str, list[int]] = {}
+    for item in items:
+        if item.is_negative:
+            continue
+        chunks_by_path = chunks_by_codebase[codebase_by_item[item.item_id]]
+        indexes = []
+        for part in item.parts:
+            if part.path not in chunks_by_path:
+                raise ValueError(f"{item.item_id}: {part.path} is not in its codebase")
+            chunk = find_implementing_chunk(chunks_by_path[part.path], item.item_id, part)
+            indexes.append(index_by_chunk[(chunk.path, chunk.symbol_name, chunk.text)])
+        part_indexes[item.item_id] = indexes
+    return ChunkPool(
+        texts, labels, paths, symbols, part_indexes, codebase_by_item, indexes_by_codebase
+    )
+
+
+def build_bm25_indexes(pool: ChunkPool, text_format: str) -> dict[str, BM25Index]:
+    """Return a BM25 index per codebase ("" = the whole pool): word weights come from one codebase."""
+    chunk_texts = format_chunk_texts(pool, text_format)
+    if not pool.indexes_by_codebase:
+        return {WHOLE_POOL: BM25Index(chunk_texts)}
+    return {
+        codebase: BM25Index([chunk_texts[index] for index in indexes])
+        for codebase, indexes in pool.indexes_by_codebase.items()
+    }
 
 
 def format_chunk_texts(pool: ChunkPool, text_format: str) -> list[str]:
@@ -504,15 +575,45 @@ def score_rankings(
     )
 
 
+def rank_in_codebase(
+    method: str,
+    item_id: str,
+    query_vector: Sequence[float],
+    query_text: str,
+    chunk_vectors: Sequence[Sequence[float]],
+    bm25_indexes: dict[str, BM25Index],
+    pool: ChunkPool,
+) -> list[int]:
+    """Return the ranking of the item's own codebase (the whole pool for this repository's pairs).
+
+    The places are pool indexes, so the scores and the rerankers need not know about codebases.
+    """
+    codebase = pool.codebase_by_item.get(item_id)
+    if codebase is None:
+        return rank_for_method(
+            method, query_vector, query_text, chunk_vectors, bm25_indexes[WHOLE_POOL], pool.paths
+        )
+    candidates = pool.indexes_by_codebase[codebase]
+    local_ranking = rank_for_method(
+        method,
+        query_vector,
+        query_text,
+        [chunk_vectors[index] for index in candidates] if chunk_vectors else [],
+        bm25_indexes[codebase],
+        [pool.paths[index] for index in candidates],
+    )
+    return [candidates[local_index] for local_index in local_ranking]
+
+
 def rank_for_method(
     method: str,
     query_vector: Sequence[float],
     query_text: str,
     chunk_vectors: Sequence[Sequence[float]],
     bm25_index: BM25Index,
-    pool: ChunkPool,
+    paths: Sequence[str],
 ) -> list[int]:
-    """Return the ranking of the pool for one query by one search method."""
+    """Return the ranking of the given chunks for one query by one search method."""
     if method == "dense":
         return rank_by_similarity(query_vector, chunk_vectors)
     if method == "bm25":
@@ -523,7 +624,7 @@ def rank_for_method(
         return fuse_rankings([dense_ranking, bm25_ranking])
     if method == "two-step":
         similarities = compute_similarities(query_vector, chunk_vectors)
-        return rank_two_step(similarities, pool.paths, TWO_STEP_FILE_COUNT)
+        return rank_two_step(similarities, list(paths), TWO_STEP_FILE_COUNT)
     raise ValueError(f"unknown search method {method!r}; known: {', '.join(SEARCH_METHODS)}")
 
 
@@ -679,7 +780,7 @@ def measure_source(
     pool: ChunkPool,
     settings: RunSettings,
     rewrites: RewriteResults,
-    bm25_indexes: dict[str, BM25Index],
+    bm25_indexes: dict[str, dict[str, BM25Index]],
     notes: list[str],
 ) -> list[SetupResult]:
     """Score one model in every format, language, query variant and vector-based method."""
@@ -721,16 +822,17 @@ def measure_source(
                 )
                 for method in vector_methods:
                     rankings = [
-                        rank_for_method(
+                        rank_in_codebase(
                             method,
+                            item.item_id,
                             query_vector,
                             query_text,
                             chunks.vectors,
                             bm25_indexes[text_format],
                             pool,
                         )
-                        for query_vector, query_text in zip(
-                            queries.vectors, query_texts, strict=True
+                        for item, query_vector, query_text in zip(
+                            kept, queries.vectors, query_texts, strict=True
                         )
                     ]
                     setup = SetupInput(
@@ -757,7 +859,7 @@ def measure_bm25(
     pool: ChunkPool,
     settings: RunSettings,
     rewrites: RewriteResults,
-    bm25_indexes: dict[str, BM25Index],
+    bm25_indexes: dict[str, dict[str, BM25Index]],
     notes: list[str],
 ) -> list[SetupResult]:
     """Score BM25 alone in every format, language and query variant: it needs no model."""
@@ -775,7 +877,15 @@ def measure_bm25(
                     )
                     continue
                 rankings = [
-                    rank_by_scores(bm25_indexes[text_format].score(query_set.texts[item.item_id]))
+                    rank_in_codebase(
+                        "bm25",
+                        item.item_id,
+                        [],
+                        query_set.texts[item.item_id],
+                        [],
+                        bm25_indexes[text_format],
+                        pool,
+                    )
                     for item in kept
                 ]
                 setup = SetupInput(
@@ -899,8 +1009,7 @@ def run_setups(
     rewrites = rewrites or RewriteResults()
     positives = [item for item in items if not item.is_negative]
     bm25_indexes = {
-        text_format: BM25Index(format_chunk_texts(pool, text_format))
-        for text_format in settings.text_formats
+        text_format: build_bm25_indexes(pool, text_format) for text_format in settings.text_formats
     }
     results = RunResults()
     if "bm25" in settings.methods:
@@ -984,14 +1093,31 @@ def describe_reranking(row: SetupResult) -> str:
     return f"{change}; {time_note}"
 
 
-def format_report(results: RunResults, pool: ChunkPool, hardware: str, now: datetime) -> str:
+def describe_code_source(pool: ChunkPool) -> str:
+    """Return where the pool's code comes from: this repository's commit, or the codebases."""
+    if not pool.indexes_by_codebase:
+        return f"code of commit: {SOURCE_COMMIT}; pool: {len(pool.texts)} distinct chunk texts"
+    sizes = [len(indexes) for indexes in pool.indexes_by_codebase.values()]
+    return (
+        f"code: {len(sizes)} codebases (repository at a commit), each item searched in its own; "
+        f"{min(sizes)}-{max(sizes)} chunks a codebase, {len(pool.texts)} distinct chunk texts in all"
+    )
+
+
+def format_report(
+    results: RunResults,
+    pool: ChunkPool,
+    hardware: str,
+    now: datetime,
+    pairs_path: Path = PAIRS_PATH,
+) -> str:
     """Return the Markdown report: settings, one row per setup and language, then the details."""
     recall_headers = " | ".join(f"recall@{cutoff}" for cutoff in RECALL_CUTOFFS)
     lines = [
         f"# Code retrieval recall (retrieval gate, PRD F-10), {now.strftime('%Y-%m-%d %H:%M')} UTC",
         "",
-        f"- pairs file: {PAIRS_PATH.relative_to(PAIRS_PATH.parents[2]).as_posix()}",
-        f"- code of commit: {SOURCE_COMMIT}; pool: {len(pool.texts)} distinct chunk texts",
+        f"- pairs file: {describe_pairs_path(pairs_path)}",
+        f"- {describe_code_source(pool)}",
         (
             f"- two-step keeps the best {TWO_STEP_FILE_COUNT} files; a reranker reorders the top "
             f"{RERANK_DEPTH}; its own time is not in the cost columns but in the Rerankers section"
@@ -1030,6 +1156,36 @@ def format_report(results: RunResults, pool: ChunkPool, hardware: str, now: date
     lines += ["", "## Single-chunk positives outside the top 5 (id place)", ""]
     lines += [f"- {name_row(row)}: {describe_misses(row)}" for row in results.rows]
     return "\n".join(lines) + "\n"
+
+
+def describe_pairs_path(pairs_path: Path) -> str:
+    """Return the pairs file path from the repo root when it lies inside the repo."""
+    repo_root = PAIRS_PATH.parents[2]
+    if pairs_path.resolve().is_relative_to(repo_root):
+        return pairs_path.resolve().relative_to(repo_root).as_posix()
+    return pairs_path.as_posix()
+
+
+def build_pool_for_pairs(items: Sequence[GateItem], pairs_path: Path) -> ChunkPool:
+    """Return the pool of a pairs file: this repository's commit, or each pair's own codebase."""
+    if all(item.repository is None for item in items):
+        if not has_commit(SOURCE_COMMIT):
+            raise SystemExit(f"commit {SOURCE_COMMIT} is not in this clone")
+        chunks_by_path = add_diff_files(chunk_repository_at_commit(SOURCE_COMMIT), list(items))
+        return build_chunk_pool(chunks_by_path, items)
+    package_paths = read_package_paths(pairs_path)
+    codebases: dict[str, Codebase] = {}
+    codebase_by_item: dict[str, str] = {}
+    for item in items:
+        if item.repository is None or item.commit is None:
+            raise ValueError(f"{item.item_id} names no repository and commit")
+        if item.repository not in package_paths:
+            raise ValueError(f"{item.item_id}: {item.repository} has no package paths")
+        codebase = Codebase(item.repository, item.commit, package_paths[item.repository])
+        codebases[codebase.name] = codebase
+        codebase_by_item[item.item_id] = codebase.name
+    chunks_by_codebase = {name: chunk_codebase(codebase) for name, codebase in codebases.items()}
+    return build_codebase_pool(chunks_by_codebase, codebase_by_item, items)
 
 
 def check_choices(values: Sequence[str], known: Sequence[str], name: str) -> list[str]:
@@ -1086,6 +1242,12 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument("--local-only", action="store_true")
     parser.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
+    parser.add_argument(
+        "--pairs",
+        type=Path,
+        default=PAIRS_PATH,
+        help="pairs file; a held-out file names each pair's repository and commit",
+    )
     return parser.parse_args()
 
 
@@ -1109,11 +1271,8 @@ def main() -> None:
         rerank_setups=[parse_rerank_setup(value, model_names) for value in arguments.rerank_setups],
         cache_dir=arguments.cache_dir,
     )
-    if not has_commit(SOURCE_COMMIT):
-        raise SystemExit(f"commit {SOURCE_COMMIT} is not in this clone")
-    items = read_gate_items()
-    chunks_by_path = add_diff_files(chunk_repository_at_commit(SOURCE_COMMIT), items)
-    pool = build_chunk_pool(chunks_by_path, items)
+    items = read_gate_items(arguments.pairs)
+    pool = build_pool_for_pairs(items, arguments.pairs)
 
     rewrite_texts = list_rewrite_texts(items, settings.query_variants)
     rewrites = RewriteResults()
@@ -1127,7 +1286,7 @@ def main() -> None:
 
     results = run_setups(model_names, items, pool, settings, rewrites)
     now = datetime.now(UTC)
-    report = format_report(results, pool, describe_hardware(), now)
+    report = format_report(results, pool, describe_hardware(), now, arguments.pairs)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     report_path = RESULTS_DIR / f"code_retrieval_{now.strftime('%Y%m%dT%H%M%SZ')}.md"
     report_path.write_text(report, encoding="utf-8")

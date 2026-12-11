@@ -115,6 +115,10 @@ class GateItem:
     # The PRD quote of the requirement per language ("quote_en", "quote_he" in the pairs file),
     # when the pair carries one; the "quote" query variant of code_retrieval.py uses it.
     quotes: dict[str, str] = field(default_factory=dict)
+    # For a pair of another project (a held-out set): the GitHub repository and the commit whose
+    # code holds its chunks; None for a pair of this repository.
+    repository: str | None = None
+    commit: str | None = None
 
     @property
     def is_multi_chunk(self) -> bool:
@@ -174,8 +178,9 @@ class LanguageNumbers:
 def read_parts(stored_item: dict[str, Any]) -> tuple[ChunkReference, ...]:
     """Return the implementing chunks of one stored item; fail fast on a positive without one.
 
-    A single-chunk positive gives "path" and "symbol"; a multi-chunk one gives "parts", a list
-    of two or more {"path", "symbol", "contains"}; a negative gives neither.
+    A single-chunk positive gives "path" and "symbol" (and "contains" when its symbol is cut into
+    pieces); a multi-chunk one gives "parts", a list of two or more {"path", "symbol",
+    "contains"}; a negative gives neither.
     """
     item_id = stored_item["id"]
     if stored_item.get("negative", False):
@@ -190,7 +195,9 @@ def read_parts(stored_item: dict[str, Any]) -> tuple[ChunkReference, ...]:
         return parts
     if not stored_item.get("symbol"):
         raise ValueError(f"positive {item_id} names no symbol")
-    return (ChunkReference(stored_item["path"], stored_item["symbol"]),)
+    return (
+        ChunkReference(stored_item["path"], stored_item["symbol"], stored_item.get("contains")),
+    )
 
 
 def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
@@ -219,9 +226,28 @@ def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
                     for language in LANGUAGES
                     if stored_item.get(f"quote_{language}")
                 },
+                repository=stored_item.get("repository"),
+                commit=stored_item.get("commit"),
             )
         )
+    has_repository = [item.repository is not None for item in items]
+    if any(has_repository) and not all(has_repository):
+        raise ValueError(f"{path}: either every pair names its repository or none does")
+    for item in items:
+        if (item.repository is None) != (item.commit is None):
+            raise ValueError(
+                f"{item.item_id}: a repository needs a commit, and a commit a repository"
+            )
     return items
+
+
+def read_package_paths(path: Path = PAIRS_PATH) -> dict[str, tuple[str, ...]]:
+    """Return the package paths of each repository a held-out pairs file names; none for ours."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        repository: tuple(stored["package_paths"])
+        for repository, stored in data.get("repositories", {}).items()
+    }
 
 
 def read_new_file_text(diff_path: Path, file_path: str) -> str:

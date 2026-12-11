@@ -127,6 +127,24 @@ reach 0.95 by luck. So the search and the proof use different data.
 - Every held-out pair carries the PRD quote of its requirement (`quote_en`, `quote_he` in the
   pairs file), so the quote variant (L4) is screened there: the dev pairs have none, and on
   them that variant gives no rows.
+- Set (a), built and frozen 2026-12-11 (DRIFT-87 Part 1): `experiments/data/heldout_a_swe_bench_pairs.json`,
+  25 pairs (21 single-chunk, 4 multi-chunk) from 6 repositories (requests, flask, seaborn, pytest,
+  pylint, xarray; sphinx left out at 5,086 chunks), each searched in its own package at its base
+  commit (231-2,764 chunks). Chosen by `experiments/swe_bench_tasks.py` (seed 87); the rule, the
+  texts written before the answers were opened, and the five changes made by the pair check are in
+  the file's description. Only the pool was built on it; no setup has been run on it.
+- Cost of set (a), measured 2026-12-11: every task has its own commit, so the 25 pools together
+  hold 16,789 distinct chunk texts (17,208 chunks with their file and name), not ~2,000. At the
+  measured 0.5 s a text for bge-m3 on this CPU (149.7 s per 300 chunks) that is about 2.3 hours
+  per local model and chunk format, both formats ~4.7 hours. So the finalists' held-out run
+  embeds set (a) on a rented cloud GPU (the CPU overheats under long loads) or through the
+  Voyage API for the Voyage models; the vectors are cached, so it is paid once.
+- English words inside Hebrew requirements are anchors: they match the code's names and English
+  comments, so BM25 and hybrid on Hebrew lean on them. Set (a) keeps an English word only where
+  its English text has it and Israeli teams write it in English (3% of the Hebrew words); the dev
+  pairs hold 9%, some of them code names (an environment variable, status names). So Hebrew
+  numbers of the dev pairs may look better than Hebrew in a real PRD; compare the dev and
+  held-out Hebrew gaps with this in mind.
 - voyage-code-4 was trained on issue-fixing PRs, so on set (a) it may have seen the answers; set
   (b) is the fair check for it.
 - Local Qwen3-Embedding-0.6B is measured for quality first; only if it is a finalist, its speed is
