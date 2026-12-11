@@ -27,12 +27,14 @@ A setup is one embedding model, one chunk-text format, one query variant and one
   (as written + the PRD quote, only for pairs that carry one);
 - methods: dense (vectors), bm25 (shared words, no model), hybrid (both, fused by Reciprocal Rank
   Fusion) and two-step (files first, then chunks inside the best files); see retrieval_search.py;
-- a reranker can reorder the top 30 of chosen setups (--rerank-setups model,format,method,variant).
+- a reranker can reorder the top 30 of chosen setups (--rerank-setups model,format,method,variant);
+  two run on this CPU, voyage:rerank-3 and cloudflare:@cf/baai/bge-reranker-base in the cloud.
 The requirement is the query ("query" role), every chunk a candidate ("passage" role). Negatives
 are skipped: they have no implementing chunk. A requirement without a query of some variant (a
 failed LLM rewrite, no quote) is left out of that variant's rows, and the report names it.
 
---local-only lets no request leave the machine: remote models are refused before any work, and
+--local-only lets no request leave the machine: remote models and rerankers are refused before
+any work, and
 the LLM rewrites are taken only from those saved by an earlier run.
 
 Vectors are cached in experiments/results/vector_cache/ (git-ignored), one file per model,
@@ -97,6 +99,7 @@ from experiments.retrieval_models import (
     InstructedQueryEmbedder,
     RerankScores,
     VoyageEmbedder,
+    is_remote_reranker,
     make_reranker,
     rerank_top,
 )
@@ -826,7 +829,8 @@ def make_setup_rows(setup: SetupInput, pool: ChunkPool, settings: RunSettings) -
                 scores=score_rankings(setup.positives, pool, reranked),
                 seconds_per_pr=setup.seconds_per_pr,
                 dollars_per_thousand_prs=setup.dollars_per_thousand_prs,
-                is_remote=setup.is_remote,
+                # A cloud reranker reads the code too, even when the vectors were made locally.
+                is_remote=setup.is_remote or is_remote_reranker(scores.reranker.model_name),
                 query_variant=setup.query_variant,
                 dropped=setup.query_set.dropped,
                 changed_top_count=changed_top_count,
@@ -1052,6 +1056,15 @@ def refuse_remote_models(model_names: Sequence[str]) -> None:
     if remote_models:
         raise SystemExit(
             f"--local-only: these models run outside this machine: {', '.join(remote_models)}"
+        )
+
+
+def refuse_remote_rerankers(reranker_names: Sequence[str]) -> None:
+    """Stop a local-only run before any work when a reranker would send code off this machine."""
+    remote_rerankers = [name for name in reranker_names if is_remote_reranker(name)]
+    if remote_rerankers:
+        raise SystemExit(
+            f"--local-only: these rerankers run outside this machine: {', '.join(remote_rerankers)}"
         )
 
 
@@ -1327,12 +1340,13 @@ def main() -> None:
     model_names = list(dict.fromkeys(arguments.models))
     if arguments.local_only:
         refuse_remote_models(model_names)
+        refuse_remote_rerankers(arguments.rerankers)
     settings = RunSettings(
         text_formats=check_choices(arguments.formats, TEXT_FORMATS, "format"),
         methods=check_choices(arguments.methods, SEARCH_METHODS, "method"),
         query_variants=check_choices(arguments.variants, QUERY_VARIANTS, "query variant"),
         rerank_scores=[
-            RerankScores(make_reranker(name))
+            RerankScores(make_reranker(name, read_api_key))
             for name in check_choices(arguments.rerankers, RERANKER_MODELS, "reranker")
         ],
         rerank_setups=[parse_rerank_setup(value, model_names) for value in arguments.rerank_setups],

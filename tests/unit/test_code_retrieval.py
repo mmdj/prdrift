@@ -34,6 +34,7 @@ from experiments.code_retrieval import (
     open_local_model,
     read_vector_cache,
     refuse_remote_models,
+    refuse_remote_rerankers,
     run_setups,
     score_rankings,
     write_vector_cache,
@@ -701,6 +702,41 @@ def test_chosen_setups_get_a_reranked_row_and_unchanged_top_is_reported(tmp_path
     # per pair: the reported time is per requirement, not per pair.
     assert reranked.rerank_seconds_per_query is not None
     assert "s per requirement (30 chunks)" in report
+
+
+class CloudSwapReranker(TopSwapReranker):
+    """The same fake reranker under the name of a cloud one."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.model_name = "voyage:rerank-3"
+
+
+def test_a_cloud_reranker_marks_its_row_as_sending_code_away(tmp_path: Path) -> None:
+    items, pool = make_keyword_items()
+    embedder = KeywordEmbedder(["alpha", "beta"])
+    source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
+    settings = RunSettings(
+        ["raw"],
+        ["dense"],
+        rerank_scores=[RerankScores(CloudSwapReranker(), directory=tmp_path)],
+        rerank_setups=[RerankSetup("keyword-model", "raw", "dense", "original")],
+        cache_dir=tmp_path,
+    )
+
+    results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _n: source)
+
+    leaves_by_method = {row.method: row.is_remote for row in results.rows if row.language == "en"}
+    # The vectors were made on this machine, but the cloud reranker read the code.
+    assert leaves_by_method == {"dense": False, "dense+voyage:rerank-3": True}
+
+
+def test_cloud_rerankers_are_refused_in_a_local_only_run() -> None:
+    refuse_remote_rerankers(["BAAI/bge-reranker-v2-m3", "Qwen/Qwen3-Reranker-0.6B"])
+    with pytest.raises(SystemExit, match="cloudflare:@cf/baai/bge-reranker-base"):
+        refuse_remote_rerankers(
+            ["BAAI/bge-reranker-v2-m3", "cloudflare:@cf/baai/bge-reranker-base"]
+        )
 
 
 def make_ticking_clock() -> Callable[[], float]:

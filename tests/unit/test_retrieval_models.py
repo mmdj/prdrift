@@ -3,23 +3,29 @@
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
 from experiments.retrieval_models import (
     BGE_RERANKER_MODEL,
+    CLOUDFLARE_RERANKER_MODEL,
     QWEN3_RERANKER_MODEL,
     VOYAGE_BATCH_SIZE,
     VOYAGE_MAX_TOKENS_PER_REQUEST,
+    VOYAGE_RERANKER_MODEL,
+    CloudflareReranker,
     CrossEncoderReranker,
     InstructedQueryEmbedder,
     Qwen3Reranker,
     RequestPacer,
     RerankScores,
     VoyageEmbedder,
+    VoyageReranker,
     find_model_revision,
     hash_pair,
+    is_remote_reranker,
     make_reranker,
     rerank_top,
     split_into_batches,
@@ -341,3 +347,184 @@ def test_known_rerankers_are_made_lazily_and_unknown_ones_refused() -> None:
     assert isinstance(make_reranker(QWEN3_RERANKER_MODEL), Qwen3Reranker)
     with pytest.raises(ValueError, match="unknown reranker"):
         make_reranker("some/reranker")
+
+
+CLOUDFLARE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def test_cloud_rerankers_read_their_keys_and_need_a_reader() -> None:
+    secrets = {
+        "VOYAGE_API_KEY": "voyage-key",
+        "PRDRIFT_CLOUDFLARE_API_TOKEN": "cloudflare-token",
+        "PRDRIFT_CLOUDFLARE_ACCOUNT_ID": CLOUDFLARE_ACCOUNT_ID,
+    }
+
+    voyage = make_reranker(VOYAGE_RERANKER_MODEL, secrets.__getitem__)
+    cloudflare = make_reranker(CLOUDFLARE_RERANKER_MODEL, secrets.__getitem__)
+
+    assert isinstance(voyage, VoyageReranker)
+    assert voyage.api_key == "voyage-key"
+    assert isinstance(cloudflare, CloudflareReranker)
+    assert CLOUDFLARE_ACCOUNT_ID in cloudflare.url
+    assert is_remote_reranker(VOYAGE_RERANKER_MODEL)
+    assert is_remote_reranker(CLOUDFLARE_RERANKER_MODEL)
+    assert not is_remote_reranker(BGE_RERANKER_MODEL)
+    with pytest.raises(ValueError, match="reader of its key"):
+        make_reranker(VOYAGE_RERANKER_MODEL)
+
+
+def make_voyage_rerank_client(
+    requests: list[dict[str, Any]], status_code: int = 200, drop_one: bool = False
+) -> httpx.Client:
+    """Return an HTTP client whose fake Voyage rerank API scores a document by its length."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append({"url": str(request.url), "body": body})
+        if status_code != 200:
+            return httpx.Response(status_code, text="invalid api key")
+        rows = [
+            {"index": index, "relevance_score": len(document) / 1000}
+            for index, document in enumerate(body["documents"])
+        ]
+        if drop_one:
+            rows = rows[1:]
+        # Voyage returns the rows sorted by score, not by index.
+        rows.sort(key=lambda row: -float(row["relevance_score"]))
+        return httpx.Response(200, json={"data": rows})
+
+    return httpx.Client(transport=httpx.MockTransport(answer))
+
+
+def test_voyage_reranker_keeps_input_order_and_sends_the_query() -> None:
+    requests: list[dict[str, Any]] = []
+    reranker = VoyageReranker(
+        "secret-key", client=make_voyage_rerank_client(requests), pacer=make_pacer()[0]
+    )
+
+    scores = reranker.score("refuse bad keys", ["a", "abc", "ab"])
+
+    assert scores == [0.001, 0.003, 0.002]
+    assert requests[0]["url"] == "https://api.voyageai.com/v1/rerank"
+    assert requests[0]["body"] == {
+        "query": "refuse bad keys",
+        "documents": ["a", "abc", "ab"],
+        "model": "rerank-3",
+    }
+    assert reranker.settings == "rerank-3"
+
+
+def test_voyage_reranker_counts_the_query_once_per_document_when_it_cuts_batches() -> None:
+    requests: list[dict[str, Any]] = []
+    reranker = VoyageReranker(
+        "secret-key", client=make_voyage_rerank_client(requests), pacer=make_pacer()[0]
+    )
+    # 300 characters = 100 estimated tokens each; the query adds 1,000 tokens to every one.
+    query = "q" * (1000 * 3)
+    documents = ["d" * 300 for _ in range(5)]
+
+    scores = reranker.score(query, documents)
+
+    assert len(scores) == 5
+    # 1,100 tokens a document against 3,333 a request: 3 documents, then 2.
+    assert [len(request["body"]["documents"]) for request in requests] == [3, 2]
+
+
+def test_voyage_reranker_errors_name_the_status_and_a_missing_score() -> None:
+    error_client = make_voyage_rerank_client([], status_code=401)
+    with pytest.raises(RuntimeError, match="HTTP 401") as raised:
+        VoyageReranker("secret-key", client=error_client, pacer=make_pacer()[0]).score("q", ["a"])
+    assert "secret-key" not in str(raised.value)
+
+    short_client = make_voyage_rerank_client([], drop_one=True)
+    with pytest.raises(RuntimeError, match="1 scores for 2 documents"):
+        VoyageReranker("key", client=short_client, pacer=make_pacer()[0]).score("q", ["a", "b"])
+
+
+class WaitingReranker(VoyageReranker):
+    """A Voyage reranker whose every call spends 50 seconds waiting for the rate limit."""
+
+    def __init__(self, pacer: RequestPacer) -> None:
+        super().__init__("key", pacer=pacer)
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        self.pacer.wait(50.0)
+        return [1.0 for _ in documents]
+
+
+def test_rate_limit_waits_are_left_out_of_the_saved_time(tmp_path: Path) -> None:
+    pacer, clock = make_pacer()
+    scores = RerankScores(WaitingReranker(pacer), directory=tmp_path, clock=clock.read)
+
+    scores.score("key", ["a", "b"])
+
+    # The fake clock moved only by the 50-second wait: the reranker itself took no time.
+    assert scores.find_seconds("key", ["a", "b"]) == [0.0, 0.0]
+
+
+def make_cloudflare_reranker(
+    requests: list[dict[str, Any]], status_code: int = 200, answer_ids: list[int] | None = None
+) -> CloudflareReranker:
+    """Return a Cloudflare reranker on a fake API that scores a context by its length."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(
+            {"url": str(request.url), "body": body, "auth": request.headers["Authorization"]}
+        )
+        if status_code != 200:
+            return httpx.Response(status_code, json={"success": False, "errors": []})
+        ids = answer_ids if answer_ids is not None else list(range(len(body["contexts"])))
+        # Cloudflare sorts the answer by score; the id says which context each row is.
+        rows = sorted(
+            ({"id": index, "score": len(body["contexts"][index]["text"]) / 10} for index in ids),
+            key=lambda row: -row["score"],
+        )
+        return httpx.Response(200, json={"result": {"response": rows}, "success": True})
+
+    return CloudflareReranker(
+        "cloudflare-token", CLOUDFLARE_ACCOUNT_ID, transport=httpx.MockTransport(answer)
+    )
+
+
+def test_cloudflare_reranker_keeps_input_order_in_one_request() -> None:
+    requests: list[dict[str, Any]] = []
+    reranker = make_cloudflare_reranker(requests)
+
+    scores = reranker.score("refuse bad keys", ["a", "abc", "ab"])
+
+    assert scores == [0.1, 0.3, 0.2]
+    assert len(requests) == 1
+    assert requests[0]["url"].endswith(
+        f"/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/baai/bge-reranker-base"
+    )
+    assert requests[0]["body"] == {
+        "query": "refuse bad keys",
+        "contexts": [{"text": "a"}, {"text": "abc"}, {"text": "ab"}],
+        "top_k": 3,
+    }
+    assert requests[0]["auth"] == "Bearer cloudflare-token"
+    assert reranker.settings == "cloudflare-2026-12 max 512 tokens"
+
+
+def test_cloudflare_reranker_sends_nothing_for_no_documents() -> None:
+    requests: list[dict[str, Any]] = []
+
+    assert make_cloudflare_reranker(requests).score("q", []) == []
+    assert requests == []
+
+
+def test_cloudflare_reranker_errors_are_one_line_without_the_token() -> None:
+    from prdrift.application.embedder import EmbeddingServiceError
+
+    with pytest.raises(EmbeddingServiceError, match="refused the token") as raised:
+        make_cloudflare_reranker([], status_code=401).score("q", ["a"])
+    assert "cloudflare-token" not in str(raised.value)
+
+    with pytest.raises(RuntimeError, match="1 scores for 2 documents"):
+        make_cloudflare_reranker([], answer_ids=[1]).score("q", ["a", "b"])
+
+
+def test_cloudflare_reranker_refuses_an_account_id_that_could_change_the_url() -> None:
+    with pytest.raises(ValueError, match="32 hex characters"):
+        CloudflareReranker("token", "../other-account")

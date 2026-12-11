@@ -8,7 +8,10 @@
 - InstructedQueryEmbedder: puts a task line before every query, as Qwen3-Embedding expects
   ("Instruct: ...\\nQuery:..."); chunks are embedded without it.
 - Rerankers that read a query and a chunk together and give a score: bge-reranker-v2-m3 (a
-  cross-encoder) and Qwen3-Reranker-0.6B (a small LLM asked "yes" or "no"). Both run on this CPU.
+  cross-encoder) and Qwen3-Reranker-0.6B (a small LLM asked "yes" or "no") run on this CPU;
+  Voyage rerank-3 (free tier, same key and pacer as the Voyage embedders) and bge-reranker-base on
+  Cloudflare Workers AI (the PRDrift Cloudflare variables) run in the cloud, so the code they
+  score leaves the machine.
   rerank_top() reorders the top of a ranking by those scores; their scores are saved, keyed by
   model, its settings (revision, number format, input limit, task line), query and chunk, so a
   rerun scores nothing twice and a changed setting never reuses old scores. Each saved score
@@ -26,9 +29,20 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
+from pydantic import BaseModel
 
 from experiments.embedding_models import describe_cached_model
 from experiments.json_lines import append_json_line, read_json_lines
+from prdrift.adapters.llm.factory import (
+    CLOUDFLARE_ACCOUNT_ID_VARIABLE,
+    CLOUDFLARE_API_TOKEN_VARIABLE,
+)
+from prdrift.adapters.retrieval.cloudflare_embedder import (
+    ACCOUNT_ID_PATTERN,
+    API_URL_TEMPLATE,
+    make_sendable,
+    raise_for_error_status,
+)
 from prdrift.application.embedder import Embedder
 from prdrift.domain.snapshot import compute_sha256
 
@@ -36,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 VOYAGE_API_KEY_VARIABLE = "VOYAGE_API_KEY"
 VOYAGE_EMBEDDINGS_URL = "https://api.voyageai.com/v1/embeddings"
+VOYAGE_RERANK_URL = "https://api.voyageai.com/v1/rerank"
 # Our model names: the prefix says the model runs at Voyage, as "cloudflare:" does for Cloudflare.
 VOYAGE_MODEL_PREFIX = "voyage:"
 VOYAGE_MODELS = ("voyage:voyage-code-4", "voyage:voyage-4")
@@ -63,7 +78,19 @@ QUERY_INSTRUCTIONS = {
 
 BGE_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
 QWEN3_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"
-RERANKER_MODELS = (BGE_RERANKER_MODEL, QWEN3_RERANKER_MODEL)
+# rerank-3, not rerank-2.5: on 2026-12-11 Voyage gave free tokens (200 million an account) only
+# to rerank-3 and rerank-3-lite, and this account has no payment method.
+VOYAGE_RERANKER_MODEL = "voyage:rerank-3"
+CLOUDFLARE_RERANKER_MODEL = "cloudflare:@cf/baai/bge-reranker-base"
+REMOTE_RERANKER_MODELS = (VOYAGE_RERANKER_MODEL, CLOUDFLARE_RERANKER_MODEL)
+RERANKER_MODELS = (BGE_RERANKER_MODEL, QWEN3_RERANKER_MODEL, *REMOTE_RERANKER_MODELS)
+# Cloudflare names no version of its models: the month we used it stands in for one.
+CLOUDFLARE_RERANKER_REVISION = "cloudflare-2026-12"
+# bge-reranker-base reads at most 512 tokens of query and chunk together; Cloudflare cuts a
+# longer pair without an error (on 2026-12-11 a request with a 1,500-line chunk and a short one
+# was billed 1,024 input tokens: 512 a pair).
+CLOUDFLARE_RERANKER_MAX_TOKENS = 512
+CLOUDFLARE_RERANKER_TIMEOUT_SECONDS = 60.0
 # How deep a reranker reads into a ranking: the chunks after it keep their places.
 RERANK_DEPTH = 30
 # Longer inputs are cut: on a CPU a reranker pays for every token of every pair.
@@ -81,17 +108,20 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // CHARACTERS_PER_TOKEN)
 
 
-def split_into_batches(texts: Sequence[str], max_count: int, max_tokens: int) -> list[list[str]]:
+def split_into_batches(
+    texts: Sequence[str], max_count: int, max_tokens: int, tokens_added_per_text: int = 0
+) -> list[list[str]]:
     """Cut texts into batches of at most max_count texts and max_tokens estimated tokens.
 
-    A text that alone is over max_tokens goes in a batch of its own: the API, not this
-    estimate, decides whether it is too long.
+    tokens_added_per_text counts what the API adds to every text: a reranker is billed the query
+    once per document. A text that alone is over max_tokens goes in a batch of its own: the API,
+    not this estimate, decides whether it is too long.
     """
     batches: list[list[str]] = []
     batch: list[str] = []
     batch_tokens = 0
     for text in texts:
-        tokens = estimate_tokens(text)
+        tokens = estimate_tokens(text) + tokens_added_per_text
         if batch and (len(batch) == max_count or batch_tokens + tokens > max_tokens):
             batches.append(batch)
             batch = []
@@ -142,6 +172,34 @@ def read_retry_after(response: httpx.Response) -> float:
         return float(response.headers["Retry-After"])
     except KeyError, ValueError:
         return VOYAGE_RETRY_WAIT_SECONDS
+
+
+def post_to_voyage(
+    client: httpx.Client,
+    url: str,
+    api_key: str,
+    payload: dict[str, object],
+    pacer: RequestPacer,
+    api_model: str,
+) -> httpx.Response:
+    """Send one request in its turn; wait out an HTTP 429 and try again a few times."""
+    for attempt in range(1, VOYAGE_RETRY_LIMIT + 1):
+        pacer.wait_turn()
+        response = client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+        if response.status_code != httpx.codes.TOO_MANY_REQUESTS:
+            break
+        if attempt == VOYAGE_RETRY_LIMIT:
+            # The last try failed too: waiting again would only delay the error.
+            break
+        seconds = read_retry_after(response)
+        logger.warning("Voyage %s: rate limited, waiting %.0f s", api_model, seconds)
+        pacer.wait(seconds)
+    # The body names the problem (a bad key, a too-long input); the key is never in it.
+    if response.status_code != httpx.codes.OK:
+        raise RuntimeError(
+            f"Voyage {api_model}: HTTP {response.status_code}: {response.text[:200]}"
+        )
+    return response
 
 
 class VoyageEmbedder(Embedder):
@@ -202,28 +260,15 @@ class VoyageEmbedder(Embedder):
         return vectors
 
     def post_batch(self, batch: list[str]) -> httpx.Response:
-        """Send one batch in its turn; wait out an HTTP 429 and try again a few times."""
-        for attempt in range(1, VOYAGE_RETRY_LIMIT + 1):
-            self.pacer.wait_turn()
-            response = self.client.post(
-                VOYAGE_EMBEDDINGS_URL,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json={"input": batch, "model": self.api_model, "input_type": self.input_type},
-            )
-            if response.status_code != httpx.codes.TOO_MANY_REQUESTS:
-                break
-            if attempt == VOYAGE_RETRY_LIMIT:
-                # The last try failed too: waiting again would only delay the error.
-                break
-            seconds = read_retry_after(response)
-            logger.warning("Voyage %s: rate limited, waiting %.0f s", self.api_model, seconds)
-            self.pacer.wait(seconds)
-        # The body names the problem (a bad key, a too-long input); the key is never in it.
-        if response.status_code != httpx.codes.OK:
-            raise RuntimeError(
-                f"Voyage {self.api_model}: HTTP {response.status_code}: {response.text[:200]}"
-            )
-        return response
+        """Send one batch of texts to the embeddings endpoint."""
+        payload: dict[str, object] = {
+            "input": batch,
+            "model": self.api_model,
+            "input_type": self.input_type,
+        }
+        return post_to_voyage(
+            self.client, VOYAGE_EMBEDDINGS_URL, self.api_key, payload, self.pacer, self.api_model
+        )
 
     def close(self) -> None:
         """Close the HTTP client."""
@@ -384,13 +429,165 @@ class Qwen3Reranker:
         return scores
 
 
-def make_reranker(model_name: str) -> Reranker:
-    """Return the reranker of one known model name; an unknown name stops the run."""
+class VoyageReranker:
+    """Voyage rerank-3: the API scores every (query, document) pair on its own, from 0 to 1."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = VOYAGE_RERANKER_MODEL,
+        client: httpx.Client | None = None,
+        pacer: RequestPacer = FREE_TIER_PACER,
+    ) -> None:
+        if not model_name.startswith(VOYAGE_MODEL_PREFIX):
+            raise ValueError(f"a Voyage model name starts with {VOYAGE_MODEL_PREFIX!r}")
+        self.model_name = model_name
+        self.api_model = model_name.removeprefix(VOYAGE_MODEL_PREFIX)
+        self.api_key = api_key
+        self.client = client or httpx.Client(timeout=VOYAGE_TIMEOUT_SECONDS)
+        self.pacer = pacer
+
+    @property
+    def settings(self) -> str:
+        """Return the API model name: Voyage gives a new name to new weights."""
+        return self.api_model
+
+    @property
+    def waited_seconds(self) -> float:
+        """Return the seconds spent waiting for the rate limit so far (shared pacer)."""
+        return self.pacer.waited_seconds
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return one score per document, sent in batches that fit the free tier's token limit.
+
+        The scores of different batches can be compared: each pair is scored on its own.
+        """
+        # Voyage bills the query once per document, so it counts against every document.
+        batches = split_into_batches(
+            documents,
+            len(documents) or 1,
+            VOYAGE_MAX_TOKENS_PER_REQUEST,
+            tokens_added_per_text=estimate_tokens(query),
+        )
+        scores: list[float] = []
+        for batch in batches:
+            payload: dict[str, object] = {
+                "query": query,
+                "documents": batch,
+                "model": self.api_model,
+            }
+            response = post_to_voyage(
+                self.client, VOYAGE_RERANK_URL, self.api_key, payload, self.pacer, self.api_model
+            )
+            score_by_index = {
+                row["index"]: float(row["relevance_score"]) for row in response.json()["data"]
+            }
+            if sorted(score_by_index) != list(range(len(batch))):
+                raise RuntimeError(
+                    f"Voyage {self.api_model}: {len(score_by_index)} scores for {len(batch)} documents"
+                )
+            scores.extend(score_by_index[index] for index in range(len(batch)))
+        return scores
+
+
+class CloudflareRerankScore(BaseModel):
+    """One scored context of a bge-reranker-base answer; id is its place in the request."""
+
+    id: int
+    score: float
+
+
+class CloudflareRerankResult(BaseModel):
+    """The "result" part of a bge-reranker-base answer."""
+
+    response: list[CloudflareRerankScore]
+
+
+class CloudflareRerankAnswer(BaseModel):
+    """A successful bge-reranker-base answer."""
+
+    result: CloudflareRerankResult
+
+
+class CloudflareReranker:
+    """bge-reranker-base on Cloudflare Workers AI: one request scores all documents of a query."""
+
+    def __init__(
+        self,
+        api_token: str,
+        account_id: str,
+        model_name: str = CLOUDFLARE_RERANKER_MODEL,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        # The account id goes into the URL path: anything but 32 hex characters is refused.
+        if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+            raise ValueError(f"{CLOUDFLARE_ACCOUNT_ID_VARIABLE} must be 32 hex characters")
+        self.model_name = model_name
+        self.api_token = api_token
+        model_id = model_name.removeprefix("cloudflare:")
+        self.url = API_URL_TEMPLATE.format(account_id=account_id, model_id=model_id)
+        self.client = httpx.Client(timeout=CLOUDFLARE_RERANKER_TIMEOUT_SECONDS, transport=transport)
+
+    @property
+    def settings(self) -> str:
+        """Return the stand-in revision and the input limit the scores depend on."""
+        return f"{CLOUDFLARE_RERANKER_REVISION} max {CLOUDFLARE_RERANKER_MAX_TOKENS} tokens"
+
+    def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """Return one score per document, in input order; an error answer stops the run."""
+        if not documents:
+            return []
+        payload = {
+            "query": make_sendable(query),
+            "contexts": [{"text": make_sendable(document)} for document in documents],
+            "top_k": len(documents),
+        }
+        response = self.client.post(
+            self.url, headers={"Authorization": f"Bearer {self.api_token}"}, json=payload
+        )
+        raise_for_error_status(response)
+        answer = CloudflareRerankAnswer.model_validate(response.json())
+        score_by_id = {row.id: row.score for row in answer.result.response}
+        if sorted(score_by_id) != list(range(len(documents))):
+            raise RuntimeError(
+                f"Cloudflare {self.model_name}: {len(score_by_id)} scores for "
+                f"{len(documents)} documents"
+            )
+        return [score_by_id[index] for index in range(len(documents))]
+
+
+def make_reranker(model_name: str, read_secret: Callable[[str], str] | None = None) -> Reranker:
+    """Return the reranker of one known model name; an unknown name stops the run.
+
+    A cloud reranker reads its key with read_secret (the caller's reader of .env variables).
+    """
     if model_name == BGE_RERANKER_MODEL:
         return CrossEncoderReranker(model_name)
     if model_name == QWEN3_RERANKER_MODEL:
         return Qwen3Reranker(model_name)
+    if model_name in REMOTE_RERANKER_MODELS and read_secret is None:
+        raise ValueError(f"{model_name} runs in the cloud: it needs a reader of its key")
+    if model_name == VOYAGE_RERANKER_MODEL and read_secret is not None:
+        return VoyageReranker(read_secret(VOYAGE_API_KEY_VARIABLE), model_name)
+    if model_name == CLOUDFLARE_RERANKER_MODEL and read_secret is not None:
+        return CloudflareReranker(
+            read_secret(CLOUDFLARE_API_TOKEN_VARIABLE),
+            read_secret(CLOUDFLARE_ACCOUNT_ID_VARIABLE),
+            model_name,
+        )
     raise ValueError(f"unknown reranker {model_name!r}; known: {', '.join(RERANKER_MODELS)}")
+
+
+def is_remote_reranker(model_name: str) -> bool:
+    """Say whether a reranker runs outside this machine, so the code it scores leaves it."""
+    return model_name in REMOTE_RERANKER_MODELS
+
+
+def count_reranker_waits(reranker: Reranker) -> float:
+    """Return the seconds a reranker has spent waiting for a rate limit (0 for the others)."""
+    if isinstance(reranker, VoyageReranker):
+        return reranker.waited_seconds
+    return 0.0
 
 
 def hash_pair(model_name: str, settings: str, query: str, document: str) -> str:
@@ -445,9 +642,12 @@ class RerankScores:
             if key not in self.scores_by_key
         ]
         if missing:
+            waited_before = count_reranker_waits(self.reranker)
             started = self.clock()
             new_scores = self.reranker.score(query, missing)
-            seconds_per_pair = (self.clock() - started) / len(missing)
+            # Rate-limit waits of a free tier say nothing about the reranker's speed.
+            waited = count_reranker_waits(self.reranker) - waited_before
+            seconds_per_pair = (self.clock() - started - waited) / len(missing)
             for document, new_score in zip(missing, new_scores, strict=True):
                 key = self.make_key(query, document)
                 self.scores_by_key[key] = new_score

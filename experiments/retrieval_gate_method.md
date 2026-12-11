@@ -41,7 +41,7 @@ CPU or an API call), **O** = offline on cached vectors (seconds, free), **L** = 
 | L3 | Query language | original (en / he); he translated to English by the LLM | L (one call per requirement, cached) | he is 0.10 below en on every model; code is English |
 | L4 | Query content | requirement text; + PRD quote; + LLM keyword expansion (likely names of functions and files) | L for expansion | Part 2 will send the quote anyway; expansion bridges words to identifiers |
 | L5 | Search method | dense only; BM25 only; hybrid (Reciprocal Rank Fusion of both) | O | exact identifiers are where dense search is weak |
-| L6 | Reranker on top-30 | none; bge-reranker-v2-m3; Qwen3-Reranker-0.6B; paid (voyage rerank) | O + CPU or API | reads query and chunk together; often fixes places 6-30 |
+| L6 | Reranker on top-30 | none; bge-reranker-v2-m3; Qwen3-Reranker-0.6B; cloud: voyage rerank-3, Cloudflare bge-reranker-base | O + CPU or API | reads query and chunk together; often fixes places 6-30 |
 | L5b | Two-step search | chunks directly; files first (rank files by their best chunk), then chunks inside the top files | O | a requirement often names the area (comments, webhooks) better than the function |
 | L7 | Chunks shown (k) | 5; 10; 20 | O to measure, but L to re-run the miss-cost test | coupled with r_min; only as the last step |
 
@@ -86,6 +86,11 @@ reach 0.95 by luck. So the search and the proof use different data.
 - Before the screen, delete the vector cache (`experiments/results/vector_cache/`) and embed on an
   otherwise idle machine: the cache keeps the time it took, and the "seconds per PR" column comes
   from it.
+  **Changed (owner, 2026-12-11):** the cache was kept, not deleted. This CPU runs at about 100 C
+  under load, and the times per text stored in it (bge-m3 about 0.5 s, Qwen3-0.6B about 1.0 s,
+  809 chunks each) were measured locally on 2026-12-10. Only texts missing from the cache are
+  embedded and timed. The seconds-per-PR column is an estimate either way: stage 2 recomputes the
+  cloud time from the local/Cloudflare ratio.
 
 1. Embed the pool: 4 models (bge-m3, Qwen3-0.6B, voyage-code-4, voyage-4) x 2 chunk formats (L2)
    = 8 pool embeddings.
@@ -93,6 +98,11 @@ reach 0.95 by luck. So the search and the proof use different data.
    once the pairs have quotes. Translation and expansion: one LLM call per requirement, cached.
 3. Offline grid: 8 pools x 3 query variants x 3 search methods (L5) = 72 setups, seconds each.
 4. Rerankers (L6) only on the 5 best setups of step 3: 2 local rerankers x 5 = 10 more setups.
+   **Added (owner, 2026-12-11, after the step 3 grid and before any reranker run):** two cloud
+   rerankers on the same setups, Voyage rerank-3 (rerank-2.5 has no free tokens; rerank-3 has
+   200 million an account) and bge-reranker-base on Cloudflare Workers AI (free daily allowance;
+   it reads at most 512 tokens of query and chunk, so the end of a long chunk is not seen). They
+   take reranker work off this CPU; both send code off the machine.
 5. Prune: keep the Pareto front (no other setup is both better on quality and cheaper), quality =
    MRR and recall@10 on the weaker language. Name at most 3 finalists **in writing** before stage 2.
 
