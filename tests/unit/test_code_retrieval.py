@@ -127,7 +127,7 @@ class KeywordEmbedder(Embedder):
         return vectors
 
 
-def test_pool_holds_each_text_once_with_its_first_file() -> None:
+def test_pool_keeps_the_same_text_in_two_files_as_two_chunks() -> None:
     chunks_by_path = {
         "src/a.py": [make_chunk("src/a.py", "first", "def first(): pass")],
         "src/b.py": [
@@ -137,6 +137,7 @@ def test_pool_holds_each_text_once_with_its_first_file() -> None:
     }
     items = [
         make_item("C01", [ChunkReference("src/b.py", "second")]),
+        make_item("C02", [ChunkReference("src/b.py", "copy")]),
         make_item(
             "M01", [ChunkReference("src/a.py", "first"), ChunkReference("src/b.py", "second")]
         ),
@@ -145,10 +146,31 @@ def test_pool_holds_each_text_once_with_its_first_file() -> None:
 
     pool = build_chunk_pool(chunks_by_path, items)
 
-    assert pool.texts == ["def first(): pass", "def second(): pass"]
-    assert pool.paths == ["src/a.py", "src/b.py"]
-    assert pool.symbols == ["first", "second"]
-    assert pool.part_indexes == {"C01": [1], "M01": [0, 1]}
+    assert pool.texts == ["def first(): pass", "def first(): pass", "def second(): pass"]
+    assert pool.paths == ["src/a.py", "src/b.py", "src/b.py"]
+    assert pool.symbols == ["first", "copy", "second"]
+    assert pool.labels == ["a.py:first:1-2", "b.py:copy:10-11", "b.py:second:1-2"]
+    # The copy in src/b.py points at its own chunk, not at the first file's one.
+    assert pool.part_indexes == {"C01": [2], "C02": [1], "M01": [0, 2]}
+
+
+def test_pool_resolves_also_contains_to_the_chunk_of_its_own_file() -> None:
+    shared_text = "def tail(): pass"
+    chunks_by_path = {
+        "src/a.py": [make_chunk("src/a.py", "tail", shared_text, start_line=1)],
+        "src/b.py": [
+            make_chunk("src/b.py", "split", "def split(): start", start_line=1),
+            make_chunk("src/b.py", "split", shared_text, start_line=40),
+        ],
+    }
+    part = ChunkReference("src/b.py", "split", contains="start", also_contains=("tail",))
+    items = [make_item("C01", [part])]
+
+    pool = build_chunk_pool(chunks_by_path, items)
+
+    assert pool.part_indexes == {"C01": [1]}
+    # The second window of src/b.py, not the chunk of src/a.py with the same text.
+    assert pool.alternative_indexes == {"C01": [[2]]}
 
 
 def test_pool_fails_fast_when_a_part_is_not_in_the_code() -> None:
@@ -355,7 +377,7 @@ def test_report_has_costs_revisions_errors_and_misses(tmp_path: Path) -> None:
     assert "| bad-model | not measured: OSError: no network |" in report
     assert "- keyword-model: rev9" in report
     assert "- keyword-model raw original dense en: none" in report
-    assert f"code of commit: {SOURCE_COMMIT}; pool: 2 distinct chunk texts" in report
+    assert f"code of commit: {SOURCE_COMMIT}; pool: 2 chunks" in report
 
 
 def test_report_without_rows_still_renders() -> None:

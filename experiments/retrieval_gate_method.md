@@ -6,8 +6,12 @@ Cards: DRIFT-86 (tooling), DRIFT-87 (held-out sets), DRIFT-88 (screen, confirm, 
 ## 1. Starting point
 
 - Gate: recall@5 >= 0.95 per language (en, he), from the miss-cost test (r_min, B = 0.05, D = 0.9).
-- First recall run (2026-12-09, `experiments/code_retrieval.py`, pool = 809 chunks of src/prdrift
-  at ba6755a, query = requirement text): bge-m3 en 0.90 / he 0.80, MiniLM en 0.85 / he 0.50.
+- First recall run (2026-12-09, `experiments/code_retrieval.py`, pool = 809 chunk texts of
+  src/prdrift at ba6755a, query = requirement text): bge-m3 en 0.90 / he 0.80, MiniLM en 0.85 / he 0.50.
+- Dev pool from the screen on: 819 chunks. The pool is keyed by file, symbol and text, so the same
+  text in two files is two chunks with their own path and name (809 runs kept the first file's path
+  for the copies, which the header format and two-step search read). The vector cache is keyed by
+  text and stays valid.
 - bge-m3 misses: places 12, 12, 21, 24, 34, 125. Most are "near" (12-34), one is a real meaning
   failure (C13 he, 125).
 - Data: 20 single-chunk + 8 multi-chunk positives per language. One pair = 0.05 of recall@5.

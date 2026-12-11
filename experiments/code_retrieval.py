@@ -162,21 +162,25 @@ WHOLE_POOL = ""
 
 @dataclass(frozen=True)
 class ChunkPool:
-    """The distinct chunk texts searched in, and where each positive's parts sit among them."""
+    """The chunks searched in, and where each positive's parts sit among them.
+
+    A chunk is one (file, symbol, text): the same text in two files is two chunks, because the
+    header format and two-step search read the file and the symbol.
+    """
 
     texts: list[str]
-    # One label per text, "file:symbol:first-last" of the first chunk with that text.
+    # One label per chunk, "file:symbol:first-last".
     labels: list[str]
-    # The file and symbol of the first chunk with each text, for the header format and two-step.
+    # The file and symbol of each chunk, for the header format and two-step search.
     paths: list[str]
     symbols: list[str | None]
-    # Item id -> the text indexes of its implementing chunks (one for a single-chunk positive).
+    # Item id -> the chunk indexes of its implementing chunks (one for a single-chunk positive).
     part_indexes: dict[str, list[int]]
     # For pairs of other projects (held-out sets): the codebase each item searches, and the text
     # indexes of every codebase. Empty for this repository's pairs: they search the whole pool.
     codebase_by_item: dict[str, str] = field(default_factory=dict)
     indexes_by_codebase: dict[str, list[int]] = field(default_factory=dict)
-    # Item id -> per part, other text indexes that count as that part ("also_contains"): a
+    # Item id -> per part, other chunk indexes that count as that part ("also_contains"): a
     # function split between two overlapping windows is found in either.
     alternative_indexes: dict[str, list[list[int]]] = field(default_factory=dict)
 
@@ -301,19 +305,30 @@ def label_chunk(chunk: CodeChunk) -> str:
     return f"{file_name}:{chunk.symbol_name or '-'}:{chunk.start_line}-{chunk.end_line}"
 
 
+def make_chunk_key(chunk: CodeChunk) -> tuple[str, str | None, str]:
+    """Return what makes a chunk one entry of a pool: its file, its symbol and its text."""
+    return (chunk.path, chunk.symbol_name, chunk.text)
+
+
 def build_chunk_pool(
     chunks_by_path: dict[str, list[CodeChunk]], items: Sequence[GateItem]
 ) -> ChunkPool:
-    """Return the distinct chunk texts and the place of every positive's parts among them."""
+    """Return the chunks of the code and the place of every positive's parts among them.
+
+    A chunk is keyed by file, symbol and text, as in build_codebase_pool: the same text in two
+    files stays two chunks, each with its own path and name. The vector cache is keyed by text,
+    so the second copy costs no new embedding.
+    """
     texts: list[str] = []
     labels: list[str] = []
     paths: list[str] = []
     symbols: list[str | None] = []
-    index_by_text: dict[str, int] = {}
+    index_by_chunk: dict[tuple[str, str | None, str], int] = {}
     for chunks in chunks_by_path.values():
         for chunk in chunks:
-            if chunk.text not in index_by_text:
-                index_by_text[chunk.text] = len(texts)
+            key = make_chunk_key(chunk)
+            if key not in index_by_chunk:
+                index_by_chunk[key] = len(texts)
                 texts.append(chunk.text)
                 labels.append(label_chunk(chunk))
                 paths.append(chunk.path)
@@ -325,7 +340,7 @@ def build_chunk_pool(
         if item.is_negative:
             continue
         indexes, alternatives = resolve_parts(
-            item, chunks_by_path, lambda chunk: index_by_text[chunk.text]
+            item, chunks_by_path, lambda chunk: index_by_chunk[make_chunk_key(chunk)]
         )
         part_indexes[item.item_id] = indexes
         alternative_indexes[item.item_id] = alternatives
@@ -381,7 +396,7 @@ def build_codebase_pool(
         codebase_indexes: list[int] = []
         for chunks in chunks_by_path.values():
             for chunk in chunks:
-                key = (chunk.path, chunk.symbol_name, chunk.text)
+                key = make_chunk_key(chunk)
                 if key not in index_by_chunk:
                     index_by_chunk[key] = len(texts)
                     texts.append(chunk.text)
@@ -400,7 +415,7 @@ def build_codebase_pool(
         indexes, alternatives = resolve_parts(
             item,
             chunks_by_codebase[codebase_by_item[item.item_id]],
-            lambda chunk: index_by_chunk[(chunk.path, chunk.symbol_name, chunk.text)],
+            lambda chunk: index_by_chunk[make_chunk_key(chunk)],
         )
         part_indexes[item.item_id] = indexes
         alternative_indexes[item.item_id] = alternatives
@@ -1148,11 +1163,11 @@ def describe_reranking(row: SetupResult) -> str:
 def describe_code_source(pool: ChunkPool) -> str:
     """Return where the pool's code comes from: this repository's commit, or the codebases."""
     if not pool.indexes_by_codebase:
-        return f"code of commit: {SOURCE_COMMIT}; pool: {len(pool.texts)} distinct chunk texts"
+        return f"code of commit: {SOURCE_COMMIT}; pool: {len(pool.texts)} chunks"
     sizes = [len(indexes) for indexes in pool.indexes_by_codebase.values()]
     return (
         f"code: {len(sizes)} codebases (repository at a commit), each item searched in its own; "
-        f"{min(sizes)}-{max(sizes)} chunks a codebase, {len(pool.texts)} distinct chunk texts in all"
+        f"{min(sizes)}-{max(sizes)} chunks a codebase, {len(pool.texts)} chunks in all"
     )
 
 
