@@ -120,9 +120,10 @@ reach 0.95 by luck. So the search and the proof use different data.
   may not read that code, and the owner chose not to build the set by hand. The held-out step uses
   sets (a) and (b) only. `--local-only` (no request leaves the machine; LLM rewrites only from an
   earlier run) stays: it is the tool for any later set whose code must not leave the machine.
-- Every held-out pair carries the PRD quote of its requirement (`quote_en`, `quote_he` in the
-  pairs file), so the quote variant (L4) is screened there: the dev pairs have none, and on
-  them that variant gives no rows.
+- The quote variant (L4) is screened on set (a) only, and only in English: each of its pairs
+  carries the full issue text as `quote_en` (the issue is English, so there is no `quote_he`).
+  Set (b) carries no quote, because its human PRD lines are the whole text, and the dev pairs
+  have none; on them, and in Hebrew everywhere, that variant gives no rows (the report notes it).
 - Set (a), built and frozen 2026-12-11 (DRIFT-87 Part 1): `experiments/data/heldout_a_swe_bench_pairs.json`,
   25 pairs (21 single-chunk, 4 multi-chunk) from 6 repositories (requests, flask, seaborn, pytest,
   pylint, xarray; sphinx left out at 5,086 chunks), each searched in its own package at its base

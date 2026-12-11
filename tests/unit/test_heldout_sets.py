@@ -28,6 +28,7 @@ from experiments.codebase_pool import (
     Codebase,
     chunk_folder,
     chunk_frozen_copy,
+    find_commit_folder,
     is_package_file,
     make_codebase,
 )
@@ -328,6 +329,32 @@ def small_targets(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, int]],
     return set_targets
 
 
+def pool_with_extra_chunk(repository: str, commit: str) -> dict[str, list[CodeChunk]]:
+    """Return the fake pool, one chunk bigger for org/two and for commit2 of any repository."""
+    chunks_by_path = fake_pool(repository, commit)
+    if repository == "org/two" or commit == "commit2":
+        chunks_by_path["pkg/extra.py"] = [
+            make_chunk("pkg/extra.py", "extra", "def extra():\n    return None", 1, 2)
+        ]
+    return chunks_by_path
+
+
+def test_a_pool_over_the_chunk_limit_leaves_out_its_repository_or_task(
+    small_targets: Callable[[dict[str, int]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small_targets({"SINGLE_TARGET": 2, "MULTI_TARGET": 0, "MAX_POOL_CHUNKS": FUNCTION_COUNT})
+    monkeypatch.setattr(swe_bench_tasks, "chunk_task_pool", pool_with_extra_chunk)
+    rows = [make_task("org/one", number, 1) for number in range(1, 4)]
+    rows += [make_task("org/two", number, 1) for number in range(4, 6)]
+
+    selection = choose_tasks(rows, seed=1)
+
+    # org/two is too big at its newest task, so none of its tasks is even looked at.
+    assert selection.pool_sizes["org/two@commit5 (newest task)"] == FUNCTION_COUNT + 1
+    assert {task.commit for task in selection.tasks} == {"commit1", "commit3"}
+    assert selection.skipped == {"org__one-2": f"pool of {FUNCTION_COUNT + 1} chunks"}
+
+
 def test_tasks_are_taken_in_turn_up_to_the_limit_per_repository(
     small_targets: Callable[[dict[str, int]], None],
 ) -> None:
@@ -560,11 +587,20 @@ def test_the_same_text_in_another_file_keeps_its_own_path_and_name() -> None:
 
 
 def build_split_function_pool() -> tuple[ChunkPool, list[GateItem]]:
-    """Return a pool where a function is split between two windows; either counts as its part."""
+    """Return a pool where a function is split between two windows; either counts as its part.
+
+    Four more windows make the pool bigger than the top 5, so a part can fall out of it.
+    """
     windows = [
         make_chunk("page.html", None, "start of draw\nfirst half only", 1, 10),
         make_chunk("page.html", None, "second half only\nend of draw", 11, 20),
         make_chunk("page.html", None, "unrelated window", 21, 30),
+        *(
+            make_chunk(
+                "page.html", None, f"filler window {number}", 21 + 10 * number, 30 + 10 * number
+            )
+            for number in range(1, 5)
+        ),
     ]
     single = GateItem(
         item_id="S1",
@@ -592,8 +628,10 @@ def build_split_function_pool() -> tuple[ChunkPool, list[GateItem]]:
 def test_finding_the_other_half_of_a_split_function_counts_as_finding_it() -> None:
     pool, items = build_split_function_pool()
 
-    # The second half (index 1) comes first; the named first half (index 0) is third.
-    scores = score_rankings(items, pool, [[1, 2, 0], [1, 2, 0]])
+    # The second half (index 1) comes first; the named first half (index 0) is last, outside
+    # the top 5, so the multi-chunk item is complete only through its alternative.
+    ranking = [1, 2, 3, 4, 5, 6, 0]
+    scores = score_rankings(items, pool, [ranking, ranking])
 
     assert pool.alternative_indexes == {"S1": [[1]], "M1": [[1], []]}
     assert scores.single_places == {"S1": 1}
@@ -604,9 +642,12 @@ def test_without_an_alternative_the_other_half_is_a_miss() -> None:
     pool, items = build_split_function_pool()
     pool.alternative_indexes.clear()
 
-    scores = score_rankings(items, pool, [[1, 2, 0], [1, 0, 2]])
+    ranking = [1, 2, 3, 4, 5, 6, 0]
+    scores = score_rankings(items, pool, [ranking, ranking])
 
-    assert scores.single_places == {"S1": 3}
+    assert scores.single_places == {"S1": 7}
+    assert scores.all_parts_share == 0.0
+    assert scores.any_part_share == 1.0
 
 
 def test_an_alternative_line_that_names_no_chunk_is_refused() -> None:
@@ -707,16 +748,27 @@ def test_set_a_requirements_name_no_symbol_of_their_answer() -> None:
                     assert name.strip("_") not in text, (item.item_id, language, name)
 
 
-def has_all_set_a_clones() -> bool:
-    """Say whether every repository of set (a) is cloned: the test must never clone over the network."""
-    return all(
+def has_all_set_a_checkouts() -> bool:
+    """Say whether every repository and commit of set (a) is on disk.
+
+    The test must never touch the network: the clones hold no file contents (blob:none), so
+    checking out a missing commit would fetch its files from GitHub.
+    """
+    has_clones = all(
         (REPOSITORIES_DIR / repository.split("/")[1]).is_dir()
         for repository in read_repository_specs(HELDOUT_A_PATH)
     )
+    has_commits = all(
+        find_commit_folder(item.repository, item.commit).is_dir()
+        for item in read_gate_items(HELDOUT_A_PATH)
+        if item.repository is not None and item.commit is not None
+    )
+    return has_clones and has_commits
 
 
 @pytest.mark.skipif(
-    not has_all_set_a_clones(), reason="held-out clones not fetched (data/heldout_repos)"
+    not has_all_set_a_checkouts(),
+    reason="held-out clones or commits not checked out (data/heldout_repos)",
 )
 def test_every_part_of_set_a_resolves_to_one_chunk_of_its_pool() -> None:
     items = read_gate_items(HELDOUT_A_PATH)
@@ -747,6 +799,9 @@ def test_set_b_follows_its_rules() -> None:
         "B24",
         "B25",
     ]
+    positives = [item for item in items if not item.is_negative]
+    assert sum(1 for item in positives if not item.is_multi_chunk) == 9
+    assert sum(1 for item in positives if item.is_multi_chunk) == 12
     assert all(item.repository == "local/slova" for item in items)
     assert all(len(item.parts) <= 5 for item in items)
     assert len(spec["files"]) == 5

@@ -100,10 +100,15 @@ def clone_repository(repository: str, repositories_dir: Path = REPOSITORIES_DIR)
     return clone_dir
 
 
+def find_commit_folder(repository: str, commit: str) -> Path:
+    """Return where the files of one commit of a repository are checked out."""
+    return WORKTREES_DIR / f"{repository.split('/')[1]}-{commit[:12]}"
+
+
 def check_out_commit(repository: str, commit: str) -> Path:
     """Return a folder with the files of one commit (a detached git worktree of the clone)."""
     clone_dir = clone_repository(repository)
-    worktree_dir = WORKTREES_DIR / f"{clone_dir.name}-{commit[:12]}"
+    worktree_dir = find_commit_folder(repository, commit)
     if not worktree_dir.is_dir():
         run_git(
             clone_dir,
