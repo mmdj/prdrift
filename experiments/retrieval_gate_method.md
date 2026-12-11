@@ -139,6 +139,14 @@ reach 0.95 by luck. So the search and the proof use different data.
   per local model and chunk format, both formats ~4.7 hours. So the finalists' held-out run
   embeds set (a) on a rented cloud GPU (the CPU overheats under long loads) or through the
   Voyage API for the Voyage models; the vectors are cached, so it is paid once.
+- Set (b), built 2026-12-11 (DRIFT-87 Part 2): `experiments/data/heldout_b_slova_pairs.json`, a
+  human PRD for the owner's slova project written in Hebrew first (English is its translation),
+  before the code was opened; 26 requirements (B26, the vaguest, added by the owner): 9
+  single-chunk, 12 multi-chunk or global, 5 negatives (the split came out of the code, the plan
+  was 15/5/5). Its code is a frozen copy with
+  SHA-256 per file; the page's script is cut into windows, as for a client, and a function
+  split between two windows counts as found in either (`also_contains`). The pool has 74
+  chunks, so set (b) is the easy end of the held-out sets; read its numbers beside set (a).
 - English words inside Hebrew requirements are anchors: they match the code's names and English
   comments, so BM25 and hybrid on Hebrew lean on them. Set (a) keeps an English word only where
   its English text has it and Israeli teams write it in English (3% of the Hebrew words); the dev

@@ -97,6 +97,9 @@ class ChunkReference:
     # Needed when several chunks share the symbol: a long function cut into pieces, or the
     # top-level code of a file.
     contains: str | None = None
+    # Lines that name other chunks of the same file and symbol that count as this same part: a
+    # function split between two overlapping windows is found in either of them.
+    also_contains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -175,29 +178,36 @@ class LanguageNumbers:
     partial_count: int = 0
 
 
+def read_chunk_reference(stored: dict[str, Any]) -> ChunkReference:
+    """Return one stored chunk name: path, symbol, and the lines of its piece and its alternatives."""
+    return ChunkReference(
+        stored["path"],
+        stored.get("symbol"),
+        stored.get("contains"),
+        tuple(stored.get("also_contains", ())),
+    )
+
+
 def read_parts(stored_item: dict[str, Any]) -> tuple[ChunkReference, ...]:
     """Return the implementing chunks of one stored item; fail fast on a positive without one.
 
     A single-chunk positive gives "path" and "symbol" (and "contains" when its symbol is cut into
-    pieces); a multi-chunk one gives "parts", a list of two or more {"path", "symbol",
-    "contains"}; a negative gives neither.
+    pieces; only "contains" for a window, which has no symbol); a multi-chunk one gives "parts", a
+    list of two or more {"path", "symbol", "contains"}; a negative gives neither. Any of them may
+    add "also_contains": lines of other chunks that count as the same part.
     """
     item_id = stored_item["id"]
     if stored_item.get("negative", False):
         return ()
     if "parts" in stored_item:
-        parts = tuple(
-            ChunkReference(part["path"], part.get("symbol"), part.get("contains"))
-            for part in stored_item["parts"]
-        )
+        parts = tuple(read_chunk_reference(part) for part in stored_item["parts"])
         if len(parts) < 2:
             raise ValueError(f"{item_id}: a parts list needs two or more chunks")
         return parts
-    if not stored_item.get("symbol"):
-        raise ValueError(f"positive {item_id} names no symbol")
-    return (
-        ChunkReference(stored_item["path"], stored_item["symbol"], stored_item.get("contains")),
-    )
+    # A window of a file the chunker cannot parse has no symbol: its line "contains" names it.
+    if not stored_item.get("symbol") and not stored_item.get("contains"):
+        raise ValueError(f"positive {item_id} names no symbol and no line it contains")
+    return (read_chunk_reference(stored_item),)
 
 
 def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
@@ -241,13 +251,11 @@ def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
     return items
 
 
-def read_package_paths(path: Path = PAIRS_PATH) -> dict[str, tuple[str, ...]]:
-    """Return the package paths of each repository a held-out pairs file names; none for ours."""
+def read_repository_specs(path: Path = PAIRS_PATH) -> dict[str, dict[str, Any]]:
+    """Return how each codebase of a held-out pairs file is found (package paths or a frozen copy)."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    return {
-        repository: tuple(stored["package_paths"])
-        for repository, stored in data.get("repositories", {}).items()
-    }
+    specs: dict[str, dict[str, Any]] = data.get("repositories", {})
+    return specs
 
 
 def read_new_file_text(diff_path: Path, file_path: str) -> str:

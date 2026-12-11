@@ -12,9 +12,10 @@ experiments/retrieval_gate_method.md). It reads the pairs file of experiments/mi
 cuts the same code: every Python file under src/prdrift as it was in commit SOURCE_COMMIT, plus the
 home files that live in a diff (cases/case2.diff). The pool is every chunk of that code, so the
 search is harder than in a real PR, where only the changed files are searched.
-With --pairs, a held-out pairs file of other projects (experiments/data/heldout_a_swe_bench_pairs.json)
-is read instead: each pair names its repository and commit, and is searched only in the package
-of its own codebase (codebase_pool.py clones and checks it out once into data/heldout_repos/).
+With --pairs, a held-out pairs file of other projects (experiments/data/heldout_a_swe_bench_pairs.json,
+heldout_b_slova_pairs.json) is read instead: each pair names its repository and commit, and is
+searched only in its own codebase (codebase_pool.py clones a repository once into
+data/heldout_repos/, or reads a frozen copy whose files must match their SHA-256).
 
 A setup is one embedding model, one chunk-text format, one query variant and one search method:
 - models: local sentence-transformers models (bge-m3, Qwen3-Embedding-0.6B with its query task
@@ -61,7 +62,7 @@ from pathlib import Path
 
 import numpy as np
 
-from experiments.codebase_pool import Codebase, chunk_codebase
+from experiments.codebase_pool import Codebase, chunk_codebase, make_codebase
 from experiments.embedding_models import (
     LOCAL_MODEL_SETTINGS,
     describe_cached_model,
@@ -76,13 +77,14 @@ from experiments.miss_cost import (
     LANGUAGES,
     PAIRS_PATH,
     SOURCE_COMMIT,
+    ChunkReference,
     GateItem,
     add_diff_files,
     chunk_repository_at_commit,
     find_implementing_chunk,
     has_commit,
     read_gate_items,
-    read_package_paths,
+    read_repository_specs,
 )
 from experiments.query_rewrite import RewriteResults, rewrite_queries
 from experiments.retrieval_models import (
@@ -174,6 +176,9 @@ class ChunkPool:
     # indexes of every codebase. Empty for this repository's pairs: they search the whole pool.
     codebase_by_item: dict[str, str] = field(default_factory=dict)
     indexes_by_codebase: dict[str, list[int]] = field(default_factory=dict)
+    # Item id -> per part, other text indexes that count as that part ("also_contains"): a
+    # function split between two overlapping windows is found in either.
+    alternative_indexes: dict[str, list[list[int]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -315,15 +320,44 @@ def build_chunk_pool(
                 symbols.append(chunk.symbol_name)
 
     part_indexes: dict[str, list[int]] = {}
+    alternative_indexes: dict[str, list[list[int]]] = {}
     for item in items:
         if item.is_negative:
             continue
-        indexes = []
-        for part in item.parts:
-            chunk = find_implementing_chunk(chunks_by_path[part.path], item.item_id, part)
-            indexes.append(index_by_text[chunk.text])
+        indexes, alternatives = resolve_parts(
+            item, chunks_by_path, lambda chunk: index_by_text[chunk.text]
+        )
         part_indexes[item.item_id] = indexes
-    return ChunkPool(texts, labels, paths, symbols, part_indexes)
+        alternative_indexes[item.item_id] = alternatives
+    return ChunkPool(
+        texts, labels, paths, symbols, part_indexes, alternative_indexes=alternative_indexes
+    )
+
+
+def resolve_parts(
+    item: GateItem,
+    chunks_by_path: dict[str, list[CodeChunk]],
+    index_of: Callable[[CodeChunk], int],
+) -> tuple[list[int], list[list[int]]]:
+    """Return the pool index of every part of an item, and per part the indexes of its alternatives."""
+    indexes = []
+    alternatives = []
+    for part in item.parts:
+        if part.path not in chunks_by_path:
+            raise ValueError(f"{item.item_id}: {part.path} is not in its codebase")
+        file_chunks = chunks_by_path[part.path]
+        indexes.append(index_of(find_implementing_chunk(file_chunks, item.item_id, part)))
+        alternatives.append(
+            [
+                index_of(
+                    find_implementing_chunk(
+                        file_chunks, item.item_id, ChunkReference(part.path, part.symbol, line)
+                    )
+                )
+                for line in part.also_contains
+            ]
+        )
+    return indexes, alternatives
 
 
 def build_codebase_pool(
@@ -359,19 +393,26 @@ def build_codebase_pool(
         indexes_by_codebase[codebase] = list(dict.fromkeys(codebase_indexes))
 
     part_indexes: dict[str, list[int]] = {}
+    alternative_indexes: dict[str, list[list[int]]] = {}
     for item in items:
         if item.is_negative:
             continue
-        chunks_by_path = chunks_by_codebase[codebase_by_item[item.item_id]]
-        indexes = []
-        for part in item.parts:
-            if part.path not in chunks_by_path:
-                raise ValueError(f"{item.item_id}: {part.path} is not in its codebase")
-            chunk = find_implementing_chunk(chunks_by_path[part.path], item.item_id, part)
-            indexes.append(index_by_chunk[(chunk.path, chunk.symbol_name, chunk.text)])
+        indexes, alternatives = resolve_parts(
+            item,
+            chunks_by_codebase[codebase_by_item[item.item_id]],
+            lambda chunk: index_by_chunk[(chunk.path, chunk.symbol_name, chunk.text)],
+        )
         part_indexes[item.item_id] = indexes
+        alternative_indexes[item.item_id] = alternatives
     return ChunkPool(
-        texts, labels, paths, symbols, part_indexes, codebase_by_item, indexes_by_codebase
+        texts,
+        labels,
+        paths,
+        symbols,
+        part_indexes,
+        codebase_by_item,
+        indexes_by_codebase,
+        alternative_indexes,
     )
 
 
@@ -538,6 +579,16 @@ def embed_with_cache(
     )
 
 
+def list_accepted_indexes(pool: ChunkPool, item_id: str) -> list[set[int]]:
+    """Return, per part of an item, the pool indexes that count as finding it (its alternatives too)."""
+    alternatives = pool.alternative_indexes.get(item_id, [])
+    accepted = []
+    for part_number, index in enumerate(pool.part_indexes[item_id]):
+        extra = alternatives[part_number] if part_number < len(alternatives) else []
+        accepted.append({index, *extra})
+    return accepted
+
+
 def score_rankings(
     positives: Sequence[GateItem], pool: ChunkPool, rankings: Sequence[Sequence[int]]
 ) -> LanguageScores:
@@ -549,16 +600,17 @@ def score_rankings(
     any_part_count = 0
     multi_count = 0
     for item, ranking in zip(positives, rankings, strict=True):
-        part_indexes = pool.part_indexes[item.item_id]
+        accepted_by_part = list_accepted_indexes(pool, item.item_id)
         if item.is_multi_chunk:
             multi_count += 1
             top_indexes = set(ranking[:TOP_K])
-            if all(index in top_indexes for index in part_indexes):
+            if all(accepted & top_indexes for accepted in accepted_by_part):
                 all_parts_count += 1
-            if any(index in top_indexes for index in part_indexes):
+            if any(accepted & top_indexes for accepted in accepted_by_part):
                 any_part_count += 1
             continue
-        single_places[item.item_id] = list(ranking).index(part_indexes[0]) + 1
+        place_by_index = {index: place for place, index in enumerate(ranking, start=1)}
+        single_places[item.item_id] = min(place_by_index[index] for index in accepted_by_part[0])
     if not single_places:
         raise ValueError("no single-chunk positive to score")
     all_parts_share = None
@@ -1173,15 +1225,15 @@ def build_pool_for_pairs(items: Sequence[GateItem], pairs_path: Path) -> ChunkPo
             raise SystemExit(f"commit {SOURCE_COMMIT} is not in this clone")
         chunks_by_path = add_diff_files(chunk_repository_at_commit(SOURCE_COMMIT), list(items))
         return build_chunk_pool(chunks_by_path, items)
-    package_paths = read_package_paths(pairs_path)
+    specs = read_repository_specs(pairs_path)
     codebases: dict[str, Codebase] = {}
     codebase_by_item: dict[str, str] = {}
     for item in items:
         if item.repository is None or item.commit is None:
             raise ValueError(f"{item.item_id} names no repository and commit")
-        if item.repository not in package_paths:
-            raise ValueError(f"{item.item_id}: {item.repository} has no package paths")
-        codebase = Codebase(item.repository, item.commit, package_paths[item.repository])
+        if item.repository not in specs:
+            raise ValueError(f"{item.item_id}: {item.repository} is not described in the file")
+        codebase = make_codebase(item.repository, item.commit, specs[item.repository])
         codebases[codebase.name] = codebase
         codebase_by_item[item.item_id] = codebase.name
     chunks_by_codebase = {name: chunk_codebase(codebase) for name, codebase in codebases.items()}

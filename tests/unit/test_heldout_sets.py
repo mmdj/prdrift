@@ -21,18 +21,21 @@ from experiments.code_retrieval import (
     format_report,
     rank_in_codebase,
     run_setups,
+    score_rankings,
 )
 from experiments.codebase_pool import (
     REPOSITORIES_DIR,
     Codebase,
     chunk_folder,
+    chunk_frozen_copy,
     is_package_file,
+    make_codebase,
 )
 from experiments.miss_cost import (
     ChunkReference,
     GateItem,
     read_gate_items,
-    read_package_paths,
+    read_repository_specs,
 )
 from experiments.swe_bench_tasks import (
     DATASET_REVISION,
@@ -45,9 +48,11 @@ from experiments.swe_bench_tasks import (
     split_patch_by_file,
 )
 from prdrift.domain.code_chunks import CodeChunk
+from prdrift.domain.snapshot import compute_sha256
 from tests.unit.test_code_retrieval import KeywordEmbedder
 
 HELDOUT_A_PATH = Path("experiments/data/heldout_a_swe_bench_pairs.json")
+HELDOUT_B_PATH = Path("experiments/data/heldout_b_slova_pairs.json")
 
 
 def make_chunk(
@@ -115,6 +120,53 @@ def test_codebase_name_is_repository_and_short_commit() -> None:
     codebase = Codebase("psf/requests", "0192aac24123735b3eaf9b08df46429bb770c283", ("requests",))
 
     assert codebase.name == "psf/requests@0192aac24123"
+
+
+def make_frozen_copy(tmp_path: Path) -> Codebase:
+    """Return a frozen copy of two files: a Python function and an HTML page."""
+    folder = tmp_path / "copy"
+    (folder / "pkg").mkdir(parents=True)
+    (folder / "pkg" / "core.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    page = "\n".join(f"<p>line {number}</p>" for number in range(1, 81)) + "\n"
+    (folder / "page.html").write_text(page, encoding="utf-8")
+    hashes = {
+        path: compute_sha256((folder / path).read_bytes()) for path in ("pkg/core.py", "page.html")
+    }
+    spec = {"local_folder": "copy", "files": hashes}
+    return make_codebase("local/demo", "frozen-1", spec)
+
+
+def test_a_frozen_copy_is_cut_whole_and_html_becomes_windows(tmp_path: Path) -> None:
+    codebase = make_frozen_copy(tmp_path)
+
+    chunks_by_path = chunk_frozen_copy(codebase, repo_root=tmp_path)
+
+    assert codebase.name == "local/demo@frozen-1"
+    assert chunks_by_path["pkg/core.py"][0].symbol_name == "alpha"
+    assert {chunk.kind for chunk in chunks_by_path["page.html"]} == {"window"}
+    assert len(chunks_by_path["page.html"]) > 1
+
+
+def test_a_changed_or_missing_file_of_a_frozen_copy_stops_the_run(tmp_path: Path) -> None:
+    codebase = make_frozen_copy(tmp_path)
+    (tmp_path / "copy" / "pkg" / "core.py").write_text(
+        "def alpha():\n    return 2\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="pkg/core.py changed after the set was frozen"):
+        chunk_frozen_copy(codebase, repo_root=tmp_path)
+
+    (tmp_path / "copy" / "pkg" / "core.py").unlink()
+    with pytest.raises(FileNotFoundError, match="pkg/core.py is missing"):
+        chunk_frozen_copy(codebase, repo_root=tmp_path)
+
+
+def test_a_git_spec_makes_a_codebase_with_package_paths() -> None:
+    codebase = make_codebase("org/repo", "abcdef1234567890", {"package_paths": ["pkg"]})
+
+    assert codebase.package_paths == ("pkg",)
+    assert codebase.local_folder is None
+    assert codebase.name == "org/repo@abcdef123456"
 
 
 # --- swe_bench_tasks: which chunks a gold patch changes -----------------------------------
@@ -384,7 +436,52 @@ def test_pairs_with_repository_and_commit_and_package_paths_are_read(tmp_path: P
     assert (item.repository, item.commit) == ("org/repo", "abc")
     assert item.parts == (ChunkReference("pkg/core.py", "alpha", "return 1"),)
     assert item.quotes == {"en": "the issue"}
-    assert read_package_paths(path) == {"org/repo": ("pkg",)}
+    assert read_repository_specs(path) == {"org/repo": {"package_paths": ["pkg"], "licence": "MIT"}}
+
+
+def test_a_window_pair_is_named_by_its_line_and_a_pair_with_neither_is_refused(
+    tmp_path: Path,
+) -> None:
+    window: dict[str, object] = {
+        "id": "W1",
+        "path": "page.html",
+        "contains": "line 7",
+        "en": "a",
+        "he": "a",
+    }
+    nothing: dict[str, object] = {"id": "W2", "path": "page.html", "en": "a", "he": "a"}
+
+    item = read_gate_items(write_pairs(tmp_path / "window.json", [window], {}))[0]
+
+    assert item.parts == (ChunkReference("page.html", None, "line 7"),)
+    with pytest.raises(ValueError, match="names no symbol and no line it contains"):
+        read_gate_items(write_pairs(tmp_path / "nothing.json", [nothing], {}))
+
+
+def test_alternative_lines_are_read_for_single_and_multi_pairs(tmp_path: Path) -> None:
+    single: dict[str, object] = {
+        "id": "S1",
+        "path": "page.html",
+        "contains": "a",
+        "also_contains": ["b"],
+        "en": "x",
+        "he": "x",
+    }
+    multi: dict[str, object] = {
+        "id": "M1",
+        "parts": [
+            {"path": "page.html", "contains": "c", "also_contains": ["d", "e"]},
+            {"path": "core.py", "symbol": "alpha"},
+        ],
+        "en": "x",
+        "he": "x",
+    }
+
+    items = read_gate_items(write_pairs(tmp_path / "pairs.json", [single, multi], {}))
+
+    assert items[0].parts[0].also_contains == ("b",)
+    assert items[1].parts[0].also_contains == ("d", "e")
+    assert items[1].parts[1].also_contains == ()
 
 
 def test_a_pairs_file_mixing_repositories_or_missing_a_commit_is_refused(tmp_path: Path) -> None:
@@ -405,7 +502,7 @@ def test_a_pairs_file_mixing_repositories_or_missing_a_commit_is_refused(tmp_pat
 
 
 def test_the_dev_pairs_file_has_no_repositories() -> None:
-    assert read_package_paths() == {}
+    assert read_repository_specs() == {}
     assert all(item.repository is None for item in read_gate_items())
 
 
@@ -462,6 +559,70 @@ def test_the_same_text_in_another_file_keeps_its_own_path_and_name() -> None:
     assert pool.part_indexes == {"T1": [0], "T2": [1]}
 
 
+def build_split_function_pool() -> tuple[ChunkPool, list[GateItem]]:
+    """Return a pool where a function is split between two windows; either counts as its part."""
+    windows = [
+        make_chunk("page.html", None, "start of draw\nfirst half only", 1, 10),
+        make_chunk("page.html", None, "second half only\nend of draw", 11, 20),
+        make_chunk("page.html", None, "unrelated window", 21, 30),
+    ]
+    single = GateItem(
+        item_id="S1",
+        is_negative=False,
+        path="page.html",
+        parts=(ChunkReference("page.html", None, "first half only", ("second half only",)),),
+        texts={"en": "draw", "he": "draw"},
+    )
+    multi = GateItem(
+        item_id="M1",
+        is_negative=False,
+        path="page.html",
+        parts=(
+            ChunkReference("page.html", None, "first half only", ("second half only",)),
+            ChunkReference("page.html", None, "unrelated window"),
+        ),
+        texts={"en": "draw", "he": "draw"},
+    )
+    pool = build_codebase_pool(
+        {"one@1": {"page.html": windows}}, {"S1": "one@1", "M1": "one@1"}, [single, multi]
+    )
+    return pool, [single, multi]
+
+
+def test_finding_the_other_half_of_a_split_function_counts_as_finding_it() -> None:
+    pool, items = build_split_function_pool()
+
+    # The second half (index 1) comes first; the named first half (index 0) is third.
+    scores = score_rankings(items, pool, [[1, 2, 0], [1, 2, 0]])
+
+    assert pool.alternative_indexes == {"S1": [[1]], "M1": [[1], []]}
+    assert scores.single_places == {"S1": 1}
+    assert scores.all_parts_share == 1.0
+
+
+def test_without_an_alternative_the_other_half_is_a_miss() -> None:
+    pool, items = build_split_function_pool()
+    pool.alternative_indexes.clear()
+
+    scores = score_rankings(items, pool, [[1, 2, 0], [1, 0, 2]])
+
+    assert scores.single_places == {"S1": 3}
+
+
+def test_an_alternative_line_that_names_no_chunk_is_refused() -> None:
+    windows = {"page.html": [make_chunk("page.html", None, "only window", 1, 10)]}
+    item = GateItem(
+        item_id="S1",
+        is_negative=False,
+        path="page.html",
+        parts=(ChunkReference("page.html", None, "only window", ("not in any window",)),),
+        texts={"en": "x", "he": "x"},
+    )
+
+    with pytest.raises(ValueError, match="0 chunks"):
+        build_codebase_pool({"one@1": windows}, {"S1": "one@1"}, [item])
+
+
 def test_an_item_is_ranked_only_inside_its_own_codebase() -> None:
     pool, _items = build_two_codebase_pool()
     bm25_indexes = build_bm25_indexes(pool, "raw")
@@ -514,7 +675,7 @@ def test_a_run_over_codebases_scores_each_item_in_its_own_pool(tmp_path: Path) -
 
 def test_set_a_is_frozen_and_follows_its_rules() -> None:
     items = read_gate_items(HELDOUT_A_PATH)
-    package_paths = read_package_paths(HELDOUT_A_PATH)
+    specs = read_repository_specs(HELDOUT_A_PATH)
     description = json.loads(HELDOUT_A_PATH.read_text(encoding="utf-8"))["description"]
 
     assert "FROZEN on 2026-12-11" in description
@@ -523,7 +684,7 @@ def test_set_a_is_frozen_and_follows_its_rules() -> None:
     assert len({item.repository for item in items}) >= 4
     for repository in {item.repository for item in items}:
         assert sum(1 for item in items if item.repository == repository) <= 6
-        assert repository in package_paths
+        assert repository in specs
     for item in items:
         assert item.quotes["en"]
         assert len(item.parts) <= 3
@@ -550,7 +711,7 @@ def has_all_set_a_clones() -> bool:
     """Say whether every repository of set (a) is cloned: the test must never clone over the network."""
     return all(
         (REPOSITORIES_DIR / repository.split("/")[1]).is_dir()
-        for repository in read_package_paths(HELDOUT_A_PATH)
+        for repository in read_repository_specs(HELDOUT_A_PATH)
     )
 
 
@@ -567,3 +728,44 @@ def test_every_part_of_set_a_resolves_to_one_chunk_of_its_pool() -> None:
         assert len(set(pool.part_indexes[item.item_id])) == len(item.parts)
         own_indexes = set(pool.indexes_by_codebase[pool.codebase_by_item[item.item_id]])
         assert set(pool.part_indexes[item.item_id]) <= own_indexes
+
+
+# --- set (b) ------------------------------------------------------------------------------
+
+
+def test_set_b_follows_its_rules() -> None:
+    items = read_gate_items(HELDOUT_B_PATH)
+    stored = json.loads(HELDOUT_B_PATH.read_text(encoding="utf-8"))
+    spec = stored["repositories"]["local/slova"]
+
+    assert "FROZEN on 2026-12-11" in stored["description"]
+    assert len(items) == 26
+    assert [item.item_id for item in items if item.is_negative] == [
+        "B21",
+        "B22",
+        "B23",
+        "B24",
+        "B25",
+    ]
+    assert all(item.repository == "local/slova" for item in items)
+    assert all(len(item.parts) <= 5 for item in items)
+    assert len(spec["files"]) == 5
+    assert all(len(file_hash) == 64 for file_hash in spec["files"].values())
+
+
+def has_set_b_copy() -> bool:
+    """Say whether the frozen copy of set (b) is on this machine (it is git-ignored)."""
+    spec = json.loads(HELDOUT_B_PATH.read_text(encoding="utf-8"))["repositories"]["local/slova"]
+    return Path(spec["local_folder"]).is_dir()
+
+
+@pytest.mark.skipif(not has_set_b_copy(), reason="frozen copy of set (b) absent (data/heldout_b)")
+def test_every_part_of_set_b_resolves_to_one_chunk_of_its_pool() -> None:
+    items = read_gate_items(HELDOUT_B_PATH)
+
+    pool = build_pool_for_pairs(items, HELDOUT_B_PATH)
+
+    positives = [item for item in items if not item.is_negative]
+    assert set(pool.part_indexes) == {item.item_id for item in positives}
+    for item in positives:
+        assert len(set(pool.part_indexes[item.item_id])) == len(item.parts)
