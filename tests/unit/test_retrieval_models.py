@@ -13,8 +13,9 @@ from experiments.retrieval_models import (
     CLOUDFLARE_RERANKER_MODEL,
     QWEN3_RERANKER_MODEL,
     VOYAGE_BATCH_SIZE,
-    VOYAGE_MAX_TOKENS_PER_REQUEST,
+    VOYAGE_FREE_TIER,
     VOYAGE_RERANKER_MODEL,
+    VOYAGE_TIER_1,
     CloudflareReranker,
     CrossEncoderReranker,
     InstructedQueryEmbedder,
@@ -151,10 +152,22 @@ def test_batches_are_cut_by_estimated_tokens_and_a_long_text_goes_alone() -> Non
 
 def test_free_tier_batch_of_typical_chunks_stays_under_the_request_token_budget() -> None:
     chunk = "x" * 1_200  # about 400 tokens, a typical chunk
-    batches = split_into_batches([chunk] * 40, VOYAGE_BATCH_SIZE, VOYAGE_MAX_TOKENS_PER_REQUEST)
+    limit = VOYAGE_FREE_TIER.max_tokens_per_request
+    batches = split_into_batches([chunk] * 40, VOYAGE_BATCH_SIZE, limit)
 
-    assert all(len(batch) * 400 <= VOYAGE_MAX_TOKENS_PER_REQUEST for batch in batches)
+    assert all(len(batch) * 400 <= limit for batch in batches)
     assert sum(len(batch) for batch in batches) == 40
+
+
+def test_tier_1_sends_full_batches_of_typical_chunks_and_paces_far_faster() -> None:
+    chunk = "x" * 1_200  # about 400 tokens, a typical chunk
+    batches = split_into_batches(
+        [chunk] * 64, VOYAGE_BATCH_SIZE, VOYAGE_TIER_1.max_tokens_per_request
+    )
+
+    assert [len(batch) for batch in batches] == [VOYAGE_BATCH_SIZE, VOYAGE_BATCH_SIZE]
+    assert VOYAGE_TIER_1.seconds_between_requests < 1
+    assert VOYAGE_FREE_TIER.seconds_between_requests == 21
 
 
 def test_pacer_spaces_requests_and_counts_the_wait() -> None:
@@ -550,3 +563,20 @@ def test_cloudflare_reranker_errors_are_one_line_without_the_token() -> None:
 def test_cloudflare_reranker_refuses_an_account_id_that_could_change_the_url() -> None:
     with pytest.raises(ValueError, match="32 hex characters"):
         CloudflareReranker("token", "../other-account")
+
+
+def test_voyage_clients_of_one_tier_share_one_pacer_and_use_its_batch_limit() -> None:
+    first = VoyageEmbedder("key", "voyage:voyage-4", "document", limits=VOYAGE_TIER_1)
+    second = VoyageEmbedder("key", "voyage:voyage-code-4", "query", limits=VOYAGE_TIER_1)
+    reranker = make_reranker(
+        VOYAGE_RERANKER_MODEL, {"VOYAGE_API_KEY": "key"}.__getitem__, VOYAGE_TIER_1
+    )
+    free = VoyageEmbedder("key", "voyage:voyage-4", "document")
+
+    assert first.pacer is second.pacer
+    assert isinstance(reranker, VoyageReranker)
+    assert reranker.pacer is first.pacer
+    assert free.pacer is not first.pacer
+    assert free.pacer.seconds_between_requests == VOYAGE_FREE_TIER.seconds_between_requests
+    for client in (first, second, free):
+        client.close()

@@ -57,13 +57,29 @@ VOYAGE_MODEL_PREFIX = "voyage:"
 VOYAGE_MODELS = ("voyage:voyage-code-4", "voyage:voyage-4")
 VOYAGE_BATCH_SIZE = 32
 VOYAGE_TIMEOUT_SECONDS = 60.0
-# Free tier (no payment method on the account): 3 requests and 10,000 tokens a minute.
-VOYAGE_FREE_REQUESTS_PER_MINUTE = 3
-VOYAGE_FREE_TOKENS_PER_MINUTE = 10_000
-# One request may carry a third of the minute's tokens, so three in a row fit the minute.
-VOYAGE_MAX_TOKENS_PER_REQUEST = VOYAGE_FREE_TOKENS_PER_MINUTE // VOYAGE_FREE_REQUESTS_PER_MINUTE
-# One second over 60 / 3, so clock jitter never puts a fourth request into the same minute.
-VOYAGE_SECONDS_BETWEEN_REQUESTS = 60 / VOYAGE_FREE_REQUESTS_PER_MINUTE + 1
+
+
+@dataclass(frozen=True)
+class VoyageLimits:
+    """How fast one Voyage account may send: the pause between requests and the tokens of one."""
+
+    seconds_between_requests: float
+    # Estimated with estimate_tokens(), which counts code high.
+    max_tokens_per_request: int
+
+
+# Free tier (no payment method on the account): 3 requests and 10,000 tokens a minute. One second
+# over 60 / 3, so clock jitter never puts a fourth request into the same minute; a request carries
+# a third of the minute's tokens, so three in a row fit the minute.
+VOYAGE_FREE_TIER = VoyageLimits(
+    seconds_between_requests=60 / 3 + 1, max_tokens_per_request=10_000 // 3
+)
+# Usage tier 1 (a payment method on the account): 2,000 requests and 8,000,000 tokens a minute for
+# voyage-4 and voyage-code-4 (MongoDB docs, 2026-12-12). Requests go one at a time and take about
+# a second each, so half the request limit and 30,000 estimated tokens a request stay far under
+# both limits; a 429 is still waited out.
+VOYAGE_TIER_1 = VoyageLimits(seconds_between_requests=60 / 1000, max_tokens_per_request=30_000)
+VOYAGE_TIERS = {"free": VOYAGE_FREE_TIER, "tier-1": VOYAGE_TIER_1}
 # One rough token estimate for every experiment (Voyage batches, price columns): code averages
 # about 3 characters a token. Voyage counts with its own tokenizer; a low guess there costs only
 # an HTTP 429, which is waited out and retried.
@@ -163,8 +179,16 @@ class RequestPacer:
         self.last_request_at = self.clock()
 
 
-# One pacer for the whole run: both roles and both Voyage models share one account's limit.
-FREE_TIER_PACER = RequestPacer(VOYAGE_SECONDS_BETWEEN_REQUESTS)
+# One pacer per tier for the whole run: both roles, both Voyage models and the reranker share one
+# account's limit.
+SHARED_PACERS: dict[VoyageLimits, RequestPacer] = {}
+
+
+def get_shared_pacer(limits: VoyageLimits) -> RequestPacer:
+    """Return the one pacer of the run for these account limits, made on first use."""
+    if limits not in SHARED_PACERS:
+        SHARED_PACERS[limits] = RequestPacer(limits.seconds_between_requests)
+    return SHARED_PACERS[limits]
 
 
 def read_retry_after(response: httpx.Response) -> float:
@@ -214,7 +238,8 @@ class VoyageEmbedder(Embedder):
         model_name: str,
         input_type: str,
         client: httpx.Client | None = None,
-        pacer: RequestPacer = FREE_TIER_PACER,
+        pacer: RequestPacer | None = None,
+        limits: VoyageLimits = VOYAGE_FREE_TIER,
     ) -> None:
         if not model_name.startswith(VOYAGE_MODEL_PREFIX):
             raise ValueError(f"a Voyage model name starts with {VOYAGE_MODEL_PREFIX!r}")
@@ -225,7 +250,8 @@ class VoyageEmbedder(Embedder):
         self.input_type = input_type
         self.api_key = api_key
         self.client = client or httpx.Client(timeout=VOYAGE_TIMEOUT_SECONDS)
-        self.pacer = pacer
+        self.limits = limits
+        self.pacer = pacer or get_shared_pacer(limits)
         self.size: int | None = None
 
     @property
@@ -246,7 +272,7 @@ class VoyageEmbedder(Embedder):
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Return one vector per text, sent in batches; an HTTP error stops the whole call."""
         vectors: list[list[float]] = []
-        batches = split_into_batches(texts, VOYAGE_BATCH_SIZE, VOYAGE_MAX_TOKENS_PER_REQUEST)
+        batches = split_into_batches(texts, VOYAGE_BATCH_SIZE, self.limits.max_tokens_per_request)
         for number, batch in enumerate(batches, start=1):
             logger.info("Voyage %s: batch %d of %d", self.api_model, number, len(batches))
             response = self.post_batch(batch)
@@ -438,7 +464,8 @@ class VoyageReranker:
         api_key: str,
         model_name: str = VOYAGE_RERANKER_MODEL,
         client: httpx.Client | None = None,
-        pacer: RequestPacer = FREE_TIER_PACER,
+        pacer: RequestPacer | None = None,
+        limits: VoyageLimits = VOYAGE_FREE_TIER,
     ) -> None:
         if not model_name.startswith(VOYAGE_MODEL_PREFIX):
             raise ValueError(f"a Voyage model name starts with {VOYAGE_MODEL_PREFIX!r}")
@@ -446,7 +473,8 @@ class VoyageReranker:
         self.api_model = model_name.removeprefix(VOYAGE_MODEL_PREFIX)
         self.api_key = api_key
         self.client = client or httpx.Client(timeout=VOYAGE_TIMEOUT_SECONDS)
-        self.pacer = pacer
+        self.limits = limits
+        self.pacer = pacer or get_shared_pacer(limits)
 
     @property
     def settings(self) -> str:
@@ -459,7 +487,7 @@ class VoyageReranker:
         return self.pacer.waited_seconds
 
     def score(self, query: str, documents: Sequence[str]) -> list[float]:
-        """Return one score per document, sent in batches that fit the free tier's token limit.
+        """Return one score per document, sent in batches that fit the account's token limit.
 
         The scores of different batches can be compared: each pair is scored on its own.
         """
@@ -467,7 +495,7 @@ class VoyageReranker:
         batches = split_into_batches(
             documents,
             len(documents) or 1,
-            VOYAGE_MAX_TOKENS_PER_REQUEST,
+            self.limits.max_tokens_per_request,
             tokens_added_per_text=estimate_tokens(query),
         )
         scores: list[float] = []
@@ -557,7 +585,11 @@ class CloudflareReranker:
         return [score_by_id[index] for index in range(len(documents))]
 
 
-def make_reranker(model_name: str, read_secret: Callable[[str], str] | None = None) -> Reranker:
+def make_reranker(
+    model_name: str,
+    read_secret: Callable[[str], str] | None = None,
+    voyage_limits: VoyageLimits = VOYAGE_FREE_TIER,
+) -> Reranker:
     """Return the reranker of one known model name; an unknown name stops the run.
 
     A cloud reranker reads its key with read_secret (the caller's reader of .env variables).
@@ -569,7 +601,9 @@ def make_reranker(model_name: str, read_secret: Callable[[str], str] | None = No
     if model_name in REMOTE_RERANKER_MODELS and read_secret is None:
         raise ValueError(f"{model_name} runs in the cloud: it needs a reader of its key")
     if model_name == VOYAGE_RERANKER_MODEL and read_secret is not None:
-        return VoyageReranker(read_secret(VOYAGE_API_KEY_VARIABLE), model_name)
+        return VoyageReranker(
+            read_secret(VOYAGE_API_KEY_VARIABLE), model_name, limits=voyage_limits
+        )
     if model_name == CLOUDFLARE_RERANKER_MODEL and read_secret is not None:
         return CloudflareReranker(
             read_secret(CLOUDFLARE_API_TOKEN_VARIABLE),

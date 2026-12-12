@@ -92,10 +92,13 @@ from experiments.retrieval_models import (
     RERANK_DEPTH,
     RERANKER_MODELS,
     VOYAGE_API_KEY_VARIABLE,
+    VOYAGE_FREE_TIER,
     VOYAGE_MODEL_PREFIX,
+    VOYAGE_TIERS,
     InstructedQueryEmbedder,
     RerankScores,
     VoyageEmbedder,
+    VoyageLimits,
     is_remote_reranker,
     make_reranker,
     make_safe_file_part,
@@ -221,6 +224,9 @@ class ModelSource:
     query_kind_suffix: str = ""
     # How a local model is run; part of every cache key of its vectors.
     settings: str = ""
+    # Set when the chunk vectors were made elsewhere (a Colab GPU) and imported: the settings of
+    # their cache key. Queries keep the settings above; they are embedded on this machine.
+    chunk_settings: str | None = None
 
 
 @dataclass(frozen=True)
@@ -853,7 +859,12 @@ def measure_source(
         chunks = embed_with_cache(
             chunk_texts,
             source.passage_embedder,
-            CacheKey(source.model_name, source.revision, f"chunks-{text_format}", source.settings),
+            CacheKey(
+                source.model_name,
+                source.revision,
+                f"chunks-{text_format}",
+                source.chunk_settings or source.settings,
+            ),
             settings.cache_dir,
         )
         seconds_per_pr = None
@@ -974,11 +985,14 @@ def open_local_model(
     download: Callable[[str], None] = download_model,
     load_model: Callable[[str], TextEncoder] = load_cached_model,
     describe_model: Callable[[str], tuple[str, float]] = describe_cached_model,
+    imported_chunk_vectors: str | None = None,
 ) -> ModelSource:
     """Return a local model; it is loaded only when a text is missing from the cache.
 
     A model with a query task line (Qwen3-Embedding) gets it before every query, and the cache
-    kind of its queries names the line, so a changed line never reuses old vectors.
+    kind of its queries names the line, so a changed line never reuses old vectors. With
+    imported_chunk_vectors (a label such as "colab-t4"), chunks are read only from the vectors
+    imported under that label (colab_vectors.py) and never embedded on this CPU.
     """
     download(model_name)
     revision, _size_mb = describe_model(model_name)
@@ -996,17 +1010,60 @@ def open_local_model(
     if instruction is not None:
         query_embedder = InstructedQueryEmbedder(query_embedder, instruction)
         query_kind_suffix = f"-instructed-{hash_text(instruction)[:8]}"
+    passage_embedder: Embedder = SentenceTransformersEmbedder(
+        model_name, text_role="passage", load_model=load_once
+    )
+    chunk_settings = None
+    if imported_chunk_vectors is not None:
+        passage_embedder = ImportedVectorsOnly(model_name, revision, imported_chunk_vectors)
+        chunk_settings = make_imported_settings(imported_chunk_vectors)
     return ModelSource(
         model_name=model_name,
         revision=revision,
-        passage_embedder=SentenceTransformersEmbedder(
-            model_name, text_role="passage", load_model=load_once
-        ),
+        passage_embedder=passage_embedder,
         query_embedder=query_embedder,
         is_remote=False,
         query_kind_suffix=query_kind_suffix,
         settings=LOCAL_MODEL_SETTINGS,
+        chunk_settings=chunk_settings,
     )
+
+
+def make_imported_settings(label: str) -> str:
+    """Return the cache settings of chunk vectors made elsewhere, such as on a Colab GPU."""
+    return f"{LOCAL_MODEL_SETTINGS} imported from {label}"
+
+
+class ImportedVectorsOnly(Embedder):
+    """Stands in for a local model whose chunk vectors were imported: it refuses to embed.
+
+    A chunk missing from the import would otherwise be embedded on this CPU and filed under the
+    GPU's key, mixing the two machines' vectors and seconds.
+    """
+
+    provider = "local"
+
+    def __init__(self, model_name: str, revision: str, label: str) -> None:
+        self.model_name = model_name
+        self.revision = revision
+        self.label = label
+
+    @property
+    def model_revision(self) -> str:
+        """Return the revision the imported vectors were made with."""
+        return self.revision
+
+    @property
+    def vector_size(self) -> int:
+        """Never needed: every vector comes from the cache."""
+        raise ValueError(f"{self.model_name}: imported vectors only, no model is loaded")
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """Refuse: the texts are missing from the vectors imported under the label."""
+        raise ValueError(
+            f"{self.model_name}: {len(texts)} chunk texts are not in the vectors imported from "
+            f"{self.label}; embed them on Colab and import them first"
+        )
 
 
 def open_cloudflare_model(
@@ -1023,15 +1080,15 @@ def open_cloudflare_model(
     )
 
 
-def open_voyage_model(model_name: str) -> ModelSource:
+def open_voyage_model(model_name: str, limits: VoyageLimits = VOYAGE_FREE_TIER) -> ModelSource:
     """Return a Voyage model: chunks as documents, requirements as queries."""
     api_key = read_api_key(VOYAGE_API_KEY_VARIABLE)
-    passage_embedder = VoyageEmbedder(api_key, model_name, input_type="document")
+    passage_embedder = VoyageEmbedder(api_key, model_name, input_type="document", limits=limits)
     return ModelSource(
         model_name=model_name,
         revision=passage_embedder.model_revision,
         passage_embedder=passage_embedder,
-        query_embedder=VoyageEmbedder(api_key, model_name, input_type="query"),
+        query_embedder=VoyageEmbedder(api_key, model_name, input_type="query", limits=limits),
         is_remote=True,
     )
 
@@ -1059,13 +1116,17 @@ def refuse_remote_rerankers(reranker_names: Sequence[str]) -> None:
         )
 
 
-def open_model_by_name(model_name: str) -> ModelSource:
+def open_model_by_name(
+    model_name: str,
+    imported_chunk_vectors: str | None = None,
+    voyage_limits: VoyageLimits = VOYAGE_FREE_TIER,
+) -> ModelSource:
     """Return the source of a model name: Cloudflare, Voyage, or a local model."""
     if model_name == CLOUDFLARE_MODEL_NAME:
         return open_cloudflare_model()
     if model_name.startswith(VOYAGE_MODEL_PREFIX):
-        return open_voyage_model(model_name)
-    return open_local_model(model_name)
+        return open_voyage_model(model_name, voyage_limits)
+    return open_local_model(model_name, imported_chunk_vectors=imported_chunk_vectors)
 
 
 def run_setups(
@@ -1295,6 +1356,17 @@ def parse_arguments() -> argparse.Namespace:
         help=f"LLM of the query rewrites (default: {REWRITE_PROVIDER}, the one of the whole screen)",
     )
     parser.add_argument("--local-only", action="store_true")
+    parser.add_argument(
+        "--voyage-tier",
+        default="free",
+        choices=list(VOYAGE_TIERS),
+        help="rate limits of the Voyage account: free (no payment method) or tier-1",
+    )
+    parser.add_argument(
+        "--imported-chunk-vectors",
+        metavar="LABEL",
+        help="local models read chunk vectors imported by colab_vectors.py under this label",
+    )
     parser.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
     parser.add_argument(
         "--pairs",
@@ -1315,12 +1387,13 @@ def main() -> None:
     if arguments.local_only:
         refuse_remote_models(model_names)
         refuse_remote_rerankers(arguments.rerankers)
+    voyage_limits = VOYAGE_TIERS[arguments.voyage_tier]
     settings = RunSettings(
         text_formats=check_choices(arguments.formats, TEXT_FORMATS, "format"),
         methods=check_choices(arguments.methods, SEARCH_METHODS, "method"),
         query_variants=check_choices(arguments.variants, QUERY_VARIANTS, "query variant"),
         rerank_scores=[
-            RerankScores(make_reranker(name, read_api_key))
+            RerankScores(make_reranker(name, read_api_key, voyage_limits))
             for name in check_choices(arguments.rerankers, RERANKER_MODELS, "reranker")
         ],
         rerank_setups=[parse_rerank_setup(value, model_names) for value in arguments.rerank_setups],
@@ -1339,7 +1412,17 @@ def main() -> None:
     if any(not is_remote_model(model_name) for model_name in model_names):
         seed_torch()
 
-    results = run_setups(model_names, items, pool, settings, rewrites)
+    open_model = functools.partial(
+        open_model_by_name,
+        imported_chunk_vectors=arguments.imported_chunk_vectors,
+        voyage_limits=voyage_limits,
+    )
+    results = run_setups(model_names, items, pool, settings, rewrites, open_model)
+    if arguments.imported_chunk_vectors is not None:
+        results.notes.append(
+            f"local models: chunk vectors imported from {arguments.imported_chunk_vectors}; "
+            "their seconds per PR were measured there, not on this machine"
+        )
     now = datetime.now(UTC)
     report = format_report(results, pool, describe_hardware(), now, arguments.pairs)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
