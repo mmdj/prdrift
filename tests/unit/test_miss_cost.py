@@ -1,7 +1,9 @@
 """Tests for the miss-cost test of the retrieval gate: threshold, chunk choice and numbers."""
 
+import argparse
 import json
 import random
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,14 +22,17 @@ from experiments.miss_cost import (
     GateItem,
     build_call_inputs,
     call_check,
+    check_chunk_count,
     chunk_item_codebases,
     compute_language_numbers,
     compute_recall_threshold,
     describe_pairs_path,
     find_implementing_chunk,
+    find_item_with_too_many_parts,
     format_chunks_as_diff,
     has_commit,
     make_answer_key,
+    make_run_settings,
     make_saved_result,
     pick_chunks,
     read_gate_items,
@@ -108,6 +113,32 @@ def test_pick_chunks_is_the_same_for_the_same_seed() -> None:
     assert first[1] == 0
 
 
+def test_pick_chunks_shows_the_asked_number_of_chunks() -> None:
+    own = [make_chunk("a.py", number) for number in range(1, 4)]
+    other = [make_chunk("b.py", number) for number in range(30)]
+    target = make_chunk("a.py", 0)
+
+    chunks, topped_up_count = pick_chunks(own, other, [target], random.Random(1), chunks_shown=20)
+
+    assert len(chunks) == len(set(chunks)) == 20
+    assert target in chunks
+    assert topped_up_count == 16
+
+
+def test_pick_chunks_refuses_more_chunks_than_the_codebase_has() -> None:
+    own = [make_chunk("a.py", number) for number in range(3)]
+
+    with pytest.raises(ValueError, match="only 3 to choose from"):
+        pick_chunks(own, [], [], random.Random(1), chunks_shown=20)
+
+
+def test_pick_chunks_refuses_fewer_places_than_chunks_that_must_be_shown() -> None:
+    parts = [make_chunk("a.py", number) for number in range(3)]
+
+    with pytest.raises(ValueError, match="3 chunks must be shown, but a call shows 2"):
+        pick_chunks([], [], parts, random.Random(1), chunks_shown=2)
+
+
 def test_format_chunks_as_diff_keeps_path_and_line_range() -> None:
     chunk = make_chunk("src/a.py", 3)
 
@@ -160,6 +191,31 @@ def test_miss_run_never_shows_the_implementing_chunk() -> None:
     assert target not in by_key[("en", "miss")].chunks
     # Both languages see the same chunks.
     assert by_key[("en", "miss")].chunks == by_key[("he", "miss")].chunks
+
+
+def test_every_run_shows_the_asked_number_of_chunks_and_a_miss_stays_a_miss() -> None:
+    items = [
+        GateItem(
+            "C01",
+            False,
+            "src/a.py",
+            (ChunkReference("src/a.py", "function_0"),),
+            {"en": "x", "he": "y"},
+        )
+    ]
+    chunks_by_path = {
+        "src/a.py": [make_chunk("src/a.py", number) for number in range(3)],
+        "src/b.py": [make_chunk("src/b.py", number) for number in range(30)],
+    }
+
+    call_inputs = build_call_inputs(
+        items, {"one": chunks_by_path}, {"C01": "one"}, seed=1, chunks_shown=20
+    )
+
+    target = chunks_by_path["src/a.py"][0]
+    assert {len(call.chunks) for call in call_inputs} == {20}
+    assert all(target not in call.chunks for call in call_inputs if call.run_name == "miss")
+    assert all(target in call.chunks for call in call_inputs if call.run_name == "hit")
 
 
 def test_language_numbers_drop_an_item_with_a_failed_call() -> None:
@@ -451,3 +507,43 @@ def test_a_pairs_file_outside_the_repo_is_named_as_given(tmp_path: Path) -> None
 
     assert describe_pairs_path(outside_path) == outside_path.as_posix()
     assert describe_pairs_path(PAIRS_PATH) == "experiments/data/code_retrieval_pairs.json"
+
+
+def make_item_with_parts(item_id: str, part_count: int) -> GateItem:
+    """Return a positive requirement with this many parts in one file."""
+    parts = tuple(ChunkReference("src/a.py", f"function_{number}") for number in range(part_count))
+    return GateItem(item_id, False, "src/a.py", parts, {"en": "x", "he": "y"})
+
+
+def test_a_chunk_count_below_the_largest_part_count_is_found_before_any_code_is_cut() -> None:
+    items = [make_item_with_parts("C01", 1), make_item_with_parts("M01", 3)]
+
+    assert find_item_with_too_many_parts(items, 2) == items[1]
+    assert find_item_with_too_many_parts(items, 3) is None
+    assert find_item_with_too_many_parts([], 1) is None
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("20", 20)])
+def test_check_chunk_count_takes_a_whole_number_of_at_least_one(value: str, expected: int) -> None:
+    assert check_chunk_count(value) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-3"])
+def test_check_chunk_count_refuses_zero_and_negative(value: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError, match="at least 1"):
+        check_chunk_count(value)
+
+
+def test_report_settings_name_the_chunks_shown_per_call() -> None:
+    arguments = argparse.Namespace(prompt_version="v4", seed=49, chunks_shown=20, pairs=PAIRS_PATH)
+    chunks_by_codebase = {"one": {"src/a.py": [make_chunk("src/a.py", 0)]}}
+
+    settings = make_run_settings(
+        arguments,
+        "cloudflare / gpt-oss-120b",
+        chunks_by_codebase,
+        datetime(2026, 12, 13, tzinfo=UTC),
+    )
+
+    assert settings["chunks shown per call"] == "20"
+    assert settings["date"] == "2026-12-13 00:00 UTC"

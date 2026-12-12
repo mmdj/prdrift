@@ -575,7 +575,7 @@ flowchart LR
     x_miss -.->|"chunks of src/prdrift at SOURCE_COMMIT<br/>(git ls-tree + git show)"| x_chunker["chunk_source_file()"]
     x_miss -->|"one saved answer per call, keyed by what the call showed;<br/>stops at the free daily quota and goes on later"| x_answers(["experiments/results/miss_cost_answers.jsonl, git-ignored"])
     x_miss --> x_miss_report(["experiments/results/miss_cost_{UTC time}.md, git-ignored"])
-    x_recall["experiments/code_retrieval.py<br/>--models --formats raw/header --variants original/english/keywords/quote<br/>--methods dense/bm25/hybrid/two-step --rerankers --rerank-setups --local-only --cache-dir --pairs --voyage-tier --imported-chunk-vectors;<br/>retrieval gate recall run over every chunk of the pool;<br/>recall@5/10/20, MRR, median and worst place, multi-chunk shares;<br/>seconds per PR, $ per 1,000 PRs, code leaves machine"] --> x_embedder
+    x_recall["experiments/code_retrieval.py<br/>--models --formats raw/header --variants original/english/keywords/quote<br/>--methods dense/bm25/hybrid/two-step --rerankers --rerank-setups --local-only --cache-dir --pairs --voyage-tier --imported-chunk-vectors;<br/>retrieval gate recall run over every chunk of the pool;<br/>recall@5/10/20, exact 90% interval of recall@5, MRR, median and worst place, multi-chunk shares;<br/>seconds per PR, $ per 1,000 PRs, code leaves machine"] --> x_embedder
     x_recall -.->|"same pairs and chunks as (chunk_item_codebases)"| x_miss
     x_miss -->|"held-out pairs (--pairs)"| x_codebase
     x_recall --> x_search["experiments/retrieval_search.py<br/>BM25Index, fuse_rankings() (RRF),<br/>rank_two_step(), summarize_places()"]

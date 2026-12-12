@@ -6,6 +6,7 @@ Run from the repo root:
         --required-gap-share 0.8
     uv run python -m experiments.miss_cost --dry-run \
         --pairs experiments/data/heldout_b_slova_pairs.json
+    uv run python -m experiments.miss_cost --dry-run --chunks-shown 20
 
 When retrieval misses the chunk that implements a requirement, the check model sees code on the
 same topic without the feature. That input looks like a requirement that is really not built, so
@@ -13,7 +14,8 @@ one model habit decides both how often a miss becomes a false MISSING and how of
 caught. This script measures that habit with no embedding model at all: the chunks shown are
 chosen by file, so the recall threshold it gives cannot be tuned to a recall result.
 
-Runs, one check_pr call per requirement and language, five chunks shown as new files:
+Runs, one check_pr call per requirement and language, five chunks shown as new files (--chunks-shown
+changes the five; the other chunks of each run grow with it):
 - hit run (positives): the implementing chunk and four other chunks of its file;
 - miss run (positives): five other chunks of the file, the implementing chunk left out;
 - negative run (negatives): five chunks of the home file of a requirement that is not built;
@@ -79,6 +81,7 @@ SOURCE_ROOT = REPO_ROOT / "src" / "prdrift"
 # do not change what the model is shown and do not void the saved answers.
 SOURCE_COMMIT = "ba6755a"
 LANGUAGES = ("en", "he")
+# How many chunks one call shows by default: the k of a retrieval that keeps its top 5.
 CHUNKS_SHOWN = 5
 # Fixed, so the same pairs file always shows the model the same chunks in the same order.
 DEFAULT_SEED = 49
@@ -138,7 +141,7 @@ class GateItem:
 
 @dataclass(frozen=True)
 class CallInput:
-    """What one check_pr call shows: one requirement and five chunks."""
+    """What one check_pr call shows: one requirement and its chunks (five by default)."""
 
     item_id: str
     language: str
@@ -390,13 +393,21 @@ def pick_chunks(
     other_chunks: list[CodeChunk],
     must_show: list[CodeChunk],
     randomizer: random.Random,
+    chunks_shown: int = CHUNKS_SHOWN,
 ) -> tuple[tuple[CodeChunk, ...], int]:
-    """Return five chunks in shuffled order and how many of them came from other files.
+    """Return chunks_shown chunks in shuffled order and how many of them came from other files.
 
     must_show is always among them; the rest come from own_chunks, then from other_chunks.
     """
     picked = list(must_show)
-    free_places = CHUNKS_SHOWN - len(picked)
+    free_places = chunks_shown - len(picked)
+    if free_places < 0:
+        raise ValueError(f"{len(picked)} chunks must be shown, but a call shows {chunks_shown}")
+    if free_places > len(own_chunks) + len(other_chunks):
+        raise ValueError(
+            f"a call shows {chunks_shown} chunks, but the codebase has only "
+            f"{len(picked) + len(own_chunks) + len(other_chunks)} to choose from"
+        )
     own_count = min(free_places, len(own_chunks))
     picked.extend(randomizer.sample(own_chunks, own_count))
     topped_up_count = free_places - own_count
@@ -410,6 +421,7 @@ def build_call_inputs(
     chunks_by_codebase: dict[str, dict[str, list[CodeChunk]]],
     codebase_by_item: dict[str, str],
     seed: int,
+    chunks_shown: int = CHUNKS_SHOWN,
 ) -> list[CallInput]:
     """Return the inputs of the runs for every item and language, the same for one seed.
 
@@ -467,7 +479,10 @@ def build_call_inputs(
         # Chosen once per run, so both languages see the same chunks: the language is then the
         # only thing that differs between an English and a Hebrew call.
         chosen_runs = [
-            (run_name, *pick_chunks(run_own_chunks, other_chunks, must_show, randomizer))
+            (
+                run_name,
+                *pick_chunks(run_own_chunks, other_chunks, must_show, randomizer, chunks_shown),
+            )
             for run_name, run_own_chunks, must_show in plans
         ]
         for language in LANGUAGES:
@@ -844,6 +859,47 @@ def check_share(value: str) -> float:
     return share
 
 
+def check_chunk_count(value: str) -> int:
+    """Return a whole number of chunks of at least 1 from the command line."""
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError(f"{value} is not a chunk count of at least 1")
+    return count
+
+
+def find_item_with_too_many_parts(items: list[GateItem], chunks_shown: int) -> GateItem | None:
+    """Return the requirement with the most parts when a call cannot show all of them, else None.
+
+    The multi-chunk hit run shows every part, so chunks_shown must be at least the largest part
+    count; checked before any code is cut, so a wrong flag fails at once, not minutes later.
+    """
+    if not items:
+        return None
+    largest = max(items, key=lambda item: len(item.parts))
+    if len(largest.parts) > chunks_shown:
+        return largest
+    return None
+
+
+def make_run_settings(
+    arguments: argparse.Namespace,
+    provider_and_model: str,
+    chunks_by_codebase: dict[str, dict[str, list[CodeChunk]]],
+    now: datetime,
+) -> dict[str, str]:
+    """Return the settings lines at the top of the report: what this run showed and asked."""
+    return {
+        "date": now.strftime("%Y-%m-%d %H:%M UTC"),
+        "provider / model": provider_and_model,
+        "check_pr prompt": arguments.prompt_version,
+        "temperature": "0 (set by the adapter)",
+        "seed of the chunk choice": str(arguments.seed),
+        "chunks shown per call": str(arguments.chunks_shown),
+        "code": describe_codebases(chunks_by_codebase),
+        "pairs file": describe_pairs_path(arguments.pairs),
+    }
+
+
 def parse_arguments() -> argparse.Namespace:
     """Read the command line; B and D are required unless it is a dry run."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -859,6 +915,12 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "--required-gap-share", type=check_share, help="D, written by the owner before the run"
+    )
+    parser.add_argument(
+        "--chunks-shown",
+        type=check_chunk_count,
+        default=CHUNKS_SHOWN,
+        help="chunks one call shows: the k of the retrieval being priced",
     )
     parser.add_argument("--dry-run", action="store_true", help="show the inputs, call no model")
     arguments = parser.parse_args()
@@ -881,10 +943,18 @@ def main() -> None:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     items = read_gate_items(arguments.pairs)
+    too_large = find_item_with_too_many_parts(items, arguments.chunks_shown)
+    if too_large is not None:
+        raise SystemExit(
+            f"--chunks-shown {arguments.chunks_shown} is below the {len(too_large.parts)} parts "
+            f"of requirement {too_large.item_id}; use at least {len(too_large.parts)}"
+        )
     chunks_by_codebase, codebase_by_item = chunk_item_codebases(
         items, arguments.pairs, arguments.source_commit
     )
-    call_inputs = build_call_inputs(items, chunks_by_codebase, codebase_by_item, arguments.seed)
+    call_inputs = build_call_inputs(
+        items, chunks_by_codebase, codebase_by_item, arguments.seed, arguments.chunks_shown
+    )
     if arguments.dry_run:
         print_dry_run(call_inputs)
         return
@@ -921,15 +991,9 @@ def main() -> None:
         for language in LANGUAGES
     ]
     now = datetime.now(UTC)
-    settings = {
-        "date": now.strftime("%Y-%m-%d %H:%M UTC"),
-        "provider / model": f"{llm_client.provider} / {llm_client.model}",
-        "check_pr prompt": arguments.prompt_version,
-        "temperature": "0 (set by the adapter)",
-        "seed of the chunk choice": str(arguments.seed),
-        "code": describe_codebases(chunks_by_codebase),
-        "pairs file": describe_pairs_path(arguments.pairs),
-    }
+    settings = make_run_settings(
+        arguments, f"{llm_client.provider} / {llm_client.model}", chunks_by_codebase, now
+    )
     report = format_report(
         results,
         numbers,

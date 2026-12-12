@@ -200,13 +200,20 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
   (b) is the fair check for it.
 - Local Qwen3-Embedding-0.6B is measured for quality first; only if it is a finalist, its speed is
   checked on Cloudflare on a small sample.
-- Audit view (owner, 2026-12-10): a whole-repository code <-> PRD audit has no 5-minute PR limit,
+- **Deferred (grill 2026-12-12): the audit view is not run in this gate; see section 7.**
+  Audit view (owner, 2026-12-10): a whole-repository code <-> PRD audit has no 5-minute PR limit,
   so the same held-out runs also report the finalists with k = 20 and a reranker, without a time
   filter, with cost and time scaled to 300 requirements and 10,000 chunks. It decides whether a
   setup is good enough for an audit, apart from the PR gate; it reuses the cached vectors.
 - Run the finalists of both modes once on it. The gate decision uses the held-out numbers; the dev numbers
-  are reported beside them. Each number gets a bootstrap 90% interval (with 20 pairs, 20/20 still
-  means "at least about 0.86"), so the report says how sure the result is.
+  are reported beside them (**changed, grill 2026-12-12:** the dev pairs and set (b) decide, set
+  (a) carries no weight; see section 7). Each number gets a bootstrap 90% interval (with 20 pairs, 20/20 still
+  means "at least about 0.86"), so the report says how sure the result is. **Changed (owner,
+  2026-12-12):** recall@5 gets the exact (Clopper-Pearson) 90% interval instead, a column of the
+  code_retrieval.py report: a bootstrap of 20 hits out of 20 gives 1.00-1.00, so it cannot say
+  "at least about 0.86"; the exact interval does. A lower end of 0.95 at 90% needs about 59
+  single-chunk pairs without a miss, so with 9-21 pairs the gate can fail on the interval but
+  never prove a pass.
 
 ### Stage 3 - only if no finalist passes
 
@@ -234,6 +241,38 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
 
 - Finalists: at most 3, named after stage 1 and before stage 2. **Changed (owner, 2026-12-12):**
   two modes (free and paid) of at most 3 each, named in stage 1 step 5.
-- Threshold 0.95 per language, unchanged; held-out numbers decide.
+- Threshold 0.95 per language, unchanged; held-out numbers decide. **Changed (grill 2026-12-12):**
+  the dev pairs and set (b) decide, by the rule in section 7.
 - A setup that sends code to a new provider needs the owner's yes before it becomes the default,
   even if it wins.
+
+## 7. Decisions after the held-out runs (grill 2026-12-12)
+
+Set (a) was run on all five finalists (recall@5 0.48-0.76, no finalist near 0.95) before this
+review. The miss analysis showed why: its code is the base commit, before the fix, so the
+implementing chunk does not yet hold the behaviour the requirement describes (seaborn-3069), and
+the whole package is searched. That is bug localization, a developer-help task, not PRDrift's:
+a PR check searches only the PR's changed code, which already holds the implementation.
+
+- Set (a) -> its numbers stay recorded (stage 2 notes, reports `code_retrieval_20261212T105548Z`,
+  `T112614Z`, `T114118Z`, `T173636Z`), marked as measuring a task outside the product; they carry
+  no weight in the gate. The judge is not run on it (its hit run would show pre-fix code). Reason:
+  an honest record of a measurement mistake, found and explained.
+- Gate rule -> a setup passes when recall@5 >= 0.95 per language on the dev pairs and on set (b)
+  ("not contradicted"), and the judge on set (b) shows no problem; the exact 90% interval is
+  always reported beside it. Reason: with 9-21 pairs a lower end of 0.95 needs about 59 pairs
+  without a miss, so the threshold can be refuted but never proven on these sets; the threshold
+  itself is unchanged.
+- Chunks shown in a large PR (k) -> decided by the judge on the dev pairs with `--chunks-shown 20`,
+  by this rule written before its numbers: k = 20 for both modes if, against the k = 5 run, the
+  false MISSING share on hit runs (a_hit) grows by at most B = 0.05 and d_neg stays >= D = 0.9 in
+  both languages; otherwise k = 5 in the paid mode and k = 10 in the free mode. Reason: at k = 5
+  all parts of a multi-chunk requirement reach the model in 5 of 12 set (b) requirements
+  (voyage-4), at k = 20 in 10 of 12, while 20 chunks cost about 4x the tokens and may confuse the
+  model. The k = 20 judge runs on the dev pairs only (132 calls), as stage 3 says.
+- Audit mode (find each PRD requirement's implementation in the whole code; not found = not
+  done; several chunks judged together) -> deferred until after the prototype (M7). It is not a
+  PRD feature; the idea and its open work go to `04_learning/product_notes.md`. Reason: PR
+  checking is the product; the audit needs more than a retrieval setting (assembly of multi-chunk
+  solutions, the model's accuracy with 20-30 chunks) and no measurement of it is needed now.
+

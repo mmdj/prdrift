@@ -15,6 +15,7 @@ from experiments.code_retrieval import (
     CHUNKS_PER_PR,
     CacheKey,
     ChunkPool,
+    LanguageScores,
     ModelSource,
     RerankSetup,
     RunResults,
@@ -25,6 +26,7 @@ from experiments.code_retrieval import (
     embed_with_cache,
     estimate_dollars_per_thousand_prs,
     format_chunk_texts,
+    format_recall_interval,
     format_report,
     hash_text,
     is_remote_model,
@@ -55,6 +57,7 @@ from experiments.retrieval_models import (
     RerankScores,
     VoyageEmbedder,
 )
+from experiments.retrieval_search import compute_exact_interval, summarize_places
 from prdrift.adapters.retrieval.cloudflare_embedder import CLOUDFLARE_MODEL_NAME
 from prdrift.adapters.retrieval.sentence_transformers_embedder import TextEncoder
 from prdrift.application.embedder import Embedder
@@ -371,14 +374,44 @@ def test_report_has_costs_revisions_errors_and_misses(tmp_path: Path) -> None:
     report = format_report(results, pool, "test CPU", datetime(2026, 12, 10, 12, 0, tzinfo=UTC))
 
     assert (
-        "| keyword-model | raw | original | dense | en | 1.00 | 1.00 | 1.00 | 1.00 | 1 | 1 | - / - |"
-        in report
+        "| keyword-model | raw | original | dense | en | 1.00 | 1.00 | 1.00 | 0.05-1.00 "
+        "| 1.00 | 1 | 1 | - / - |" in report
     )
     assert "| yes |" in report
     assert "| bad-model | not measured: OSError: no network |" in report
     assert "- keyword-model: rev9" in report
     assert "- keyword-model raw original dense en: none" in report
     assert f"code of commit: {SOURCE_COMMIT}; pool: 2 chunks" in report
+
+
+def test_report_header_separator_and_rows_have_the_same_columns(tmp_path: Path) -> None:
+    items, pool = make_keyword_items()
+    embedder = KeywordEmbedder(["beta"])
+    source = ModelSource("keyword-model", "rev9", embedder, embedder, is_remote=True)
+    settings = RunSettings(["raw"], ["dense"], cache_dir=tmp_path)
+    results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _name: source)
+
+    report = format_report(results, pool, "cpu", datetime(2026, 12, 10, tzinfo=UTC))
+
+    table = [line for line in report.splitlines() if line.startswith(("| ", "|-"))]
+    header, separator, *rows = table
+    assert "| recall@5 90% |" in header
+    assert {line.count("|") for line in [header, separator, *rows]} == {header.count("|")}
+
+
+def test_recall_interval_counts_only_places_inside_the_top_5() -> None:
+    places = {"A": 1, "B": 5, "C": 6, "D": 40}
+    scores = LanguageScores(
+        single=summarize_places(list(places.values())),
+        single_places=places,
+        multi_count=0,
+        all_parts_share=None,
+        any_part_share=None,
+    )
+
+    lower, upper = compute_exact_interval(2, 4)
+
+    assert format_recall_interval(scores) == f"{lower:.2f}-{upper:.2f}"
 
 
 def test_report_without_rows_still_renders() -> None:

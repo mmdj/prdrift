@@ -43,10 +43,11 @@ model, and a new search method costs seconds. Reranker scores and LLM rewrites a
 way. A chunk text that appears twice is embedded once and ranked once, so a copy cannot push the
 true chunk down.
 
-Per setup and language the report gives recall@5/10/20, MRR (mean of 1 / place), the median and
-worst place of the implementing chunk, the multi-chunk shares (all parts / any part in the top 5),
-and the cost: seconds per PR of 300 chunks on this machine (measured when the vectors were made),
-dollars per 1,000 PRs at the list price, and whether the code leaves the machine. The report goes
+Per setup and language the report gives recall@5/10/20, the exact 90% interval of recall@5 (how
+sure the number is with this few pairs), MRR (mean of 1 / place), the median and worst place of the
+implementing chunk, the multi-chunk shares (all parts / any part in the top 5), and the cost:
+seconds per PR of 300 chunks on this machine (measured when the vectors were made), dollars per
+1,000 PRs at the list price, and whether the code leaves the machine. The report goes
 to experiments/results/code_retrieval_{UTC time}.md (git-ignored) and to stdout.
 """
 
@@ -108,6 +109,7 @@ from experiments.retrieval_search import (
     RECALL_CUTOFFS,
     BM25Index,
     PlaceSummary,
+    compute_exact_interval,
     compute_similarities,
     fuse_rankings,
     rank_by_scores,
@@ -1178,10 +1180,19 @@ def format_optional(value: float | None, digits: int) -> str:
     return f"{value:.{digits}f}"
 
 
+def format_recall_interval(scores: LanguageScores) -> str:
+    """Return the exact 90% interval of recall@5 as "low-high": how sure the row's recall is."""
+    places = scores.single_places.values()
+    hit_count = sum(1 for place in places if place <= TOP_K)
+    lower, upper = compute_exact_interval(hit_count, len(places))
+    return f"{lower:.2f}-{upper:.2f}"
+
+
 def format_row(row: SetupResult) -> str:
     """Return one setup as a table row."""
     single = row.scores.single
     recall_cells = " | ".join(f"{single.recall_at[cutoff]:.2f}" for cutoff in RECALL_CUTOFFS)
+    recall_cells += f" | {format_recall_interval(row.scores)}"
     multi_cell = (
         f"{format_optional(row.scores.all_parts_share, 2)} / "
         f"{format_optional(row.scores.any_part_share, 2)}"
@@ -1260,12 +1271,17 @@ def format_report(
             f"(~{CHARACTERS_PER_TOKEN} characters per token)"
         ),
         f"- hardware: {hardware}",
+        (
+            f"- recall@{TOP_K} 90%: the exact (Clopper-Pearson) interval of recall@{TOP_K} over "
+            "the single-chunk positives; with few pairs even a perfect row only rules out the low end"
+        ),
         "",
         (
-            f"| Model | Format | Query | Method | Lang | {recall_headers} | MRR | median | worst "
+            f"| Model | Format | Query | Method | Lang | {recall_headers} | recall@{TOP_K} 90% "
+            f"| MRR | median | worst "
             f"| multi all / any | s per PR | $ per {PRS_PER_PRICE:,} PRs | code leaves machine |"
         ),
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [format_row(row) for row in results.rows]
     for model_name, reason in results.errors.items():
