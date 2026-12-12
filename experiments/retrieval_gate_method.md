@@ -106,6 +106,34 @@ reach 0.95 by luck. So the search and the proof use different data.
 5. Prune: keep the Pareto front (no other setup is both better on quality and cheaper), quality =
    MRR and recall@10 on the weaker language. Name at most 3 finalists **in writing** before stage 2.
 
+**Finalists (owner, 2026-12-12), two modes of at most 3 each.** Reports:
+`experiments/results/code_retrieval_20261211T185854Z.md` (grid),
+`code_retrieval_20261211T201105Z.md` (Cloudflare reranker), `code_retrieval_20261212T000558Z.md`
+(Voyage rerank-3), `code_retrieval_20261212T071113Z.md` (local bge-reranker-v2-m3). The stop rule
+fired: free setups reached 0.95 on both languages. All finalists use the header format and the
+dense method; "keywords" queries cost one LLM call per requirement, not in the cost columns yet.
+
+- **Free mode** (no money, code may stay on the machine):
+  1. Qwen3-Embedding-0.6B, keywords: recall@5 1.00 / 1.00, MRR 0.95 / 0.94 (en / he); 400 s per PR
+     on this CPU, over the 300 s limit, so stage 2 measures it on a GPU.
+  2. bge-m3, keywords: recall@5 0.95 / 0.95, MRR 0.84 / 0.84; 148 s per PR, the only local setup
+     inside the limit on this CPU.
+  3. voyage-4, keywords: the paid comparison the stop rule keeps (numbers below).
+- **Paid mode** (money does not matter, speed and quality do; code goes to Voyage):
+  1. voyage-4, keywords: recall@5 1.00 / 1.00, MRR 1.00 / 0.97; 38 s per PR.
+  2. voyage-code-4, keywords: recall@5 1.00 / 1.00, MRR 0.95 / 0.97; 29 s per PR, the fastest
+     embedding. It may have seen set (a) in training, so set (b) is its fair check.
+  3. voyage-4, original queries: recall@5 1.00 / 0.95, MRR 1.00 / 0.89; no LLM call per
+     requirement, so the fastest end to end, with Hebrew at the threshold.
+- Not finalists: voyage-4 + rerank-3 (no better than voyage-4, ~2.5 s more per requirement);
+  bge-m3 hybrid + rerank-3 (as good as voyage-4, slower, sends code away too); voyage-code-4 in
+  the free mode (costs more, MRR lower than voyage-4); BM25 (0.90). Cloudflare bge-reranker-base
+  and local bge-reranker-v2-m3 lowered every setup they reranked. Voyage rerank-3 never lowered
+  recall@5: if bge-m3 falls below 0.95 on held-out sets, it is the add-on to try.
+- Seconds per PR exclude Voyage's free-tier waits but were measured with free-tier batch sizes;
+  the dev set is too small to tell MRR 0.97 from 0.95 (one or two requirements), so only the
+  held-out sets can rank the paid-mode finalists.
+
 ### Stage 2 - confirm on held-out sets (many PRDs and codebases)
 
 - **Seen before freezing (2026-12-10).** While the tooling was built, one tool-check run of the
@@ -150,6 +178,10 @@ reach 0.95 by luck. So the search and the proof use different data.
   per local model and chunk format, both formats ~4.7 hours. So the finalists' held-out run
   embeds set (a) on a rented cloud GPU (the CPU overheats under long loads) or through the
   Voyage API for the Voyage models; the vectors are cached, so it is paid once.
+  Voyage estimate (2026-12-12): the dev pool took about 200 tokens a chunk, so set (a) in the
+  header format is about 3.4 million tokens per Voyage model (voyage-4 ~$0.20, voyage-code-4
+  ~$0.41 at list price, inside the free tokens). Without a payment method Voyage allows 10,000
+  tokens a minute, about 5.5 hours per model; with one, the limits are far higher.
 - Set (b), built 2026-12-11 (DRIFT-87 Part 2): `experiments/data/heldout_b_slova_pairs.json`, a
   human PRD for the owner's slova project written in Hebrew first (English is its translation),
   before the code was opened; 26 requirements (B26, the vaguest, added by the owner): 9
@@ -172,7 +204,7 @@ reach 0.95 by luck. So the search and the proof use different data.
   so the same held-out runs also report the finalists with k = 20 and a reranker, without a time
   filter, with cost and time scaled to 300 requirements and 10,000 chunks. It decides whether a
   setup is good enough for an audit, apart from the PR gate; it reuses the cached vectors.
-- Run the 3 finalists once on it. The gate decision uses the held-out numbers; the dev numbers
+- Run the finalists of both modes once on it. The gate decision uses the held-out numbers; the dev numbers
   are reported beside them. Each number gets a bootstrap 90% interval (with 20 pairs, 20/20 still
   means "at least about 0.86"), so the report says how sure the result is.
 
@@ -200,7 +232,8 @@ reach 0.95 by luck. So the search and the proof use different data.
 
 ## 6. Decisions written before the runs
 
-- Finalists: at most 3, named after stage 1 and before stage 2.
+- Finalists: at most 3, named after stage 1 and before stage 2. **Changed (owner, 2026-12-12):**
+  two modes (free and paid) of at most 3 each, named in stage 1 step 5.
 - Threshold 0.95 per language, unchanged; held-out numbers decide.
 - A setup that sends code to a new provider needs the owner's yes before it becomes the default,
   even if it wins.
