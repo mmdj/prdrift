@@ -63,7 +63,6 @@ from pathlib import Path
 
 import numpy as np
 
-from experiments.codebase_pool import Codebase, chunk_codebase, make_codebase
 from experiments.embedding_models import (
     LOCAL_MODEL_SETTINGS,
     describe_cached_model,
@@ -78,14 +77,13 @@ from experiments.miss_cost import (
     LANGUAGES,
     PAIRS_PATH,
     SOURCE_COMMIT,
-    ChunkReference,
     GateItem,
-    add_diff_files,
-    chunk_repository_at_commit,
+    chunk_item_codebases,
+    describe_pairs_path,
+    find_alternative_chunks,
     find_implementing_chunk,
     has_commit,
     read_gate_items,
-    read_repository_specs,
 )
 from experiments.query_rewrite import RewriteResults, rewrite_queries
 from experiments.retrieval_models import (
@@ -366,14 +364,7 @@ def resolve_parts(
         file_chunks = chunks_by_path[part.path]
         indexes.append(index_of(find_implementing_chunk(file_chunks, item.item_id, part)))
         alternatives.append(
-            [
-                index_of(
-                    find_implementing_chunk(
-                        file_chunks, item.item_id, ChunkReference(part.path, part.symbol, line)
-                    )
-                )
-                for line in part.also_contains
-            ]
+            [index_of(chunk) for chunk in find_alternative_chunks(file_chunks, item.item_id, part)]
         )
     return indexes, alternatives
 
@@ -1238,33 +1229,16 @@ def format_report(
     return "\n".join(lines) + "\n"
 
 
-def describe_pairs_path(pairs_path: Path) -> str:
-    """Return the pairs file path from the repo root when it lies inside the repo."""
-    repo_root = PAIRS_PATH.parents[2]
-    if pairs_path.resolve().is_relative_to(repo_root):
-        return pairs_path.resolve().relative_to(repo_root).as_posix()
-    return pairs_path.as_posix()
-
-
 def build_pool_for_pairs(items: Sequence[GateItem], pairs_path: Path) -> ChunkPool:
     """Return the pool of a pairs file: this repository's commit, or each pair's own codebase."""
-    if all(item.repository is None for item in items):
-        if not has_commit(SOURCE_COMMIT):
-            raise SystemExit(f"commit {SOURCE_COMMIT} is not in this clone")
-        chunks_by_path = add_diff_files(chunk_repository_at_commit(SOURCE_COMMIT), list(items))
+    is_own_repository = all(item.repository is None for item in items)
+    if is_own_repository and not has_commit(SOURCE_COMMIT):
+        raise SystemExit(f"commit {SOURCE_COMMIT} is not in this clone")
+    # The same code cut as the miss-cost judge sees it: one way to cut code for both scripts.
+    chunks_by_codebase, codebase_by_item = chunk_item_codebases(list(items), pairs_path)
+    if is_own_repository:
+        (chunks_by_path,) = chunks_by_codebase.values()
         return build_chunk_pool(chunks_by_path, items)
-    specs = read_repository_specs(pairs_path)
-    codebases: dict[str, Codebase] = {}
-    codebase_by_item: dict[str, str] = {}
-    for item in items:
-        if item.repository is None or item.commit is None:
-            raise ValueError(f"{item.item_id} names no repository and commit")
-        if item.repository not in specs:
-            raise ValueError(f"{item.item_id}: {item.repository} is not described in the file")
-        codebase = make_codebase(item.repository, item.commit, specs[item.repository])
-        codebases[codebase.name] = codebase
-        codebase_by_item[item.item_id] = codebase.name
-    chunks_by_codebase = {name: chunk_codebase(codebase) for name, codebase in codebases.items()}
     return build_codebase_pool(chunks_by_codebase, codebase_by_item, items)
 
 

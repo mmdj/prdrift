@@ -1,5 +1,6 @@
 """Tests for the miss-cost test of the retrieval gate: threshold, chunk choice and numbers."""
 
+import json
 import random
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,8 @@ import pytest
 
 from experiments.miss_cost import (
     CHUNKS_SHOWN,
+    DEFAULT_SEED,
+    PAIRS_PATH,
     RECALL_FLOOR,
     SOURCE_COMMIT,
     CallInput,
@@ -15,12 +18,12 @@ from experiments.miss_cost import (
     ChunkReference,
     DailyQuotaError,
     GateItem,
-    add_diff_files,
     build_call_inputs,
     call_check,
-    chunk_repository_at_commit,
+    chunk_item_codebases,
     compute_language_numbers,
     compute_recall_threshold,
+    describe_pairs_path,
     find_implementing_chunk,
     format_chunks_as_diff,
     has_commit,
@@ -36,6 +39,12 @@ from prdrift.application.check_pr import PROMPT_VERSION
 from prdrift.application.llm_client import LLMAnswer, LLMProviderError
 from prdrift.domain.code_chunks import CodeChunk
 from prdrift.domain.diff import find_changed_line_ranges
+from prdrift.domain.snapshot import compute_sha256
+
+HELDOUT_B_PATH = Path("experiments/data/heldout_b_slova_pairs.json")
+# SHA-256 of the 132 answer keys of the dev pairs as the gate run of 2026-12 saved them (model
+# cloudflare/@cf/openai/gpt-oss-120b, check_pr prompt v4, seed 49, code of SOURCE_COMMIT).
+DEV_ANSWER_KEYS_SHA256 = "5eb111a5f570eff5a1278e51a4b1ba5fdf71e7315a5b57eb26503dafe058f663"
 
 
 def make_chunk(path: str, number: int) -> CodeChunk:
@@ -143,7 +152,7 @@ def test_miss_run_never_shows_the_implementing_chunk() -> None:
         "src/b.py": [make_chunk("src/b.py", number) for number in range(10)],
     }
 
-    call_inputs = build_call_inputs(items, chunks_by_path, seed=1)
+    call_inputs = build_call_inputs(items, {"one": chunks_by_path}, {"C01": "one"}, seed=1)
 
     target = chunks_by_path["src/a.py"][0]
     by_key = {(call.language, call.run_name): call for call in call_inputs}
@@ -178,9 +187,11 @@ def test_pairs_file_matches_the_code() -> None:
     if not has_commit(SOURCE_COMMIT):
         pytest.skip(f"commit {SOURCE_COMMIT} is not in this clone (shallow checkout)")
     items = read_gate_items()
-    chunks_by_path = add_diff_files(chunk_repository_at_commit(SOURCE_COMMIT), items)
+    chunks_by_codebase, codebase_by_item = chunk_item_codebases(items, PAIRS_PATH)
 
-    call_inputs = build_call_inputs(items, chunks_by_path, seed=49)
+    call_inputs = build_call_inputs(items, chunks_by_codebase, codebase_by_item, seed=49)
+
+    assert list(chunks_by_codebase) == [f"prdrift@{SOURCE_COMMIT}"]
 
     positives = [item for item in items if not item.is_negative]
     negatives = [item for item in items if item.is_negative]
@@ -199,7 +210,7 @@ def test_partial_run_shows_one_part_and_the_full_run_all_parts() -> None:
         "src/c.py": [make_chunk("src/c.py", number) for number in range(6)],
     }
 
-    call_inputs = build_call_inputs(items, chunks_by_path, seed=3)
+    call_inputs = build_call_inputs(items, {"one": chunks_by_path}, {"M01": "one"}, seed=3)
 
     implementing = {chunks_by_path["src/a.py"][0], chunks_by_path["src/b.py"][0]}
     by_key = {(call.language, call.run_name): call for call in call_inputs}
@@ -285,3 +296,158 @@ def test_multi_chunk_numbers_stay_out_of_the_threshold() -> None:
     assert numbers.a_multi_hit == 0.5
     assert numbers.a_partial == 0.5
     assert numbers.partial_count == 2
+
+
+def make_window(path: str, text: str, number: int) -> CodeChunk:
+    """Return a window chunk (no symbol), as the chunker cuts a file it cannot parse."""
+    return CodeChunk(
+        path=path,
+        symbol_name=None,
+        kind="window",
+        start_line=number * 10 + 1,
+        end_line=number * 10 + 10,
+        text=text,
+    )
+
+
+def test_no_half_of_a_split_function_reaches_the_miss_run() -> None:
+    """Two codebases; the item's part is split over two windows, and its file has few chunks."""
+    first_half = make_window("page.html", "start of draw\nfirst half only", 0)
+    second_half = make_window("page.html", "second half only\nend of draw", 1)
+    own_codebase = {
+        "page.html": [first_half, second_half, make_window("page.html", "unrelated", 2)],
+        "lib/helpers.py": [make_chunk("lib/helpers.py", number) for number in range(10)],
+    }
+    other_codebase = {
+        "src/other.py": [make_chunk("src/other.py", number) for number in range(10)],
+    }
+    item = GateItem(
+        "S1",
+        False,
+        "page.html",
+        (ChunkReference("page.html", None, "first half only", ("second half only",)),),
+        {"en": "draw", "he": "draw"},
+    )
+
+    for seed in range(20):
+        call_inputs = build_call_inputs(
+            [item], {"own@1": own_codebase, "other@1": other_codebase}, {"S1": "own@1"}, seed
+        )
+
+        by_key = {(call.language, call.run_name): call for call in call_inputs}
+        miss_chunks = by_key[("en", "miss")].chunks
+        assert first_half not in miss_chunks
+        assert second_half not in miss_chunks
+        assert first_half in by_key[("en", "hit")].chunks
+        # The file has one free chunk, so the miss run is topped up from the same codebase,
+        # whose other file does not start with src/; the other codebase never shows up.
+        assert by_key[("en", "miss")].topped_up_count == 4
+        shown_paths = {chunk.path for call in call_inputs for chunk in call.chunks}
+        assert "src/other.py" not in shown_paths
+
+
+def test_top_up_never_takes_the_diff_file_of_another_item() -> None:
+    chunks_by_path = {
+        "src/a.py": [make_chunk("src/a.py", 0)],
+        "src/b.py": [make_chunk("src/b.py", number) for number in range(6)],
+        "pricing.py": [make_chunk("pricing.py", number) for number in range(6)],
+    }
+    items = [
+        GateItem(
+            "C01",
+            False,
+            "src/a.py",
+            (ChunkReference("src/a.py", "function_0"),),
+            {"en": "x", "he": "y"},
+        ),
+        GateItem("N01", True, "pricing.py", (), {"en": "x", "he": "y"}, from_diff="cases/c.diff"),
+    ]
+
+    call_inputs = build_call_inputs(
+        items, {"one": chunks_by_path}, {"C01": "one", "N01": "one"}, seed=5
+    )
+
+    c01_paths = {
+        chunk.path for call in call_inputs if call.item_id == "C01" for chunk in call.chunks
+    }
+    assert "pricing.py" not in c01_paths
+
+
+def test_a_held_out_pairs_file_builds_inputs_from_its_frozen_copy(tmp_path: Path) -> None:
+    folder = tmp_path / "copy"
+    (folder / "pkg").mkdir(parents=True)
+    functions = "\n\n".join(f"def step_{number}():\n    return {number}" for number in range(6))
+    (folder / "pkg" / "core.py").write_text(functions + "\n", encoding="utf-8")
+    hashes = {"pkg/core.py": compute_sha256((folder / "pkg" / "core.py").read_bytes())}
+    pairs = {
+        # An absolute folder: pathlib keeps it whole when it is joined to the repo root.
+        "repositories": {"local/demo": {"local_folder": folder.as_posix(), "files": hashes}},
+        "items": [
+            {
+                "id": "B01",
+                "repository": "local/demo",
+                "commit": "frozen-1",
+                "path": "pkg/core.py",
+                "symbol": "step_2",
+                "en": "x",
+                "he": "y",
+            },
+            {
+                "id": "B02",
+                "repository": "local/demo",
+                "commit": "frozen-1",
+                "negative": True,
+                "path": "pkg/core.py",
+                "en": "x",
+                "he": "y",
+            },
+        ],
+    }
+    pairs_path = tmp_path / "pairs.json"
+    pairs_path.write_text(json.dumps(pairs), encoding="utf-8")
+    items = read_gate_items(pairs_path)
+
+    chunks_by_codebase, codebase_by_item = chunk_item_codebases(items, pairs_path)
+    call_inputs = build_call_inputs(items, chunks_by_codebase, codebase_by_item, seed=49)
+
+    assert codebase_by_item == {"B01": "local/demo@frozen-1", "B02": "local/demo@frozen-1"}
+    assert sorted({call.run_name for call in call_inputs}) == ["hit", "miss", "negative"]
+    assert all(chunk.path == "pkg/core.py" for call in call_inputs for chunk in call.chunks)
+
+
+@pytest.mark.skipif(
+    not Path("data/heldout_b/slova").is_dir(), reason="the frozen copy of set (b) is git-ignored"
+)
+def test_held_out_set_b_builds_its_inputs() -> None:
+    items = read_gate_items(HELDOUT_B_PATH)
+
+    chunks_by_codebase, codebase_by_item = chunk_item_codebases(items, HELDOUT_B_PATH)
+    call_inputs = build_call_inputs(items, chunks_by_codebase, codebase_by_item, seed=49)
+
+    positives = [item for item in items if not item.is_negative]
+    negatives = [item for item in items if item.is_negative]
+    assert len(call_inputs) == 2 * (2 * len(positives) + len(negatives))
+
+
+def test_dev_pairs_still_show_what_the_saved_answers_were_given() -> None:
+    """A change to the chunk choice would void every saved answer of the dev-pairs gate run."""
+    if not has_commit(SOURCE_COMMIT):
+        pytest.skip(f"commit {SOURCE_COMMIT} is not in this clone (shallow checkout)")
+    items = read_gate_items()
+    chunks_by_codebase, codebase_by_item = chunk_item_codebases(items, PAIRS_PATH)
+
+    call_inputs = build_call_inputs(items, chunks_by_codebase, codebase_by_item, DEFAULT_SEED)
+
+    keys = [
+        make_answer_key(call_input, "cloudflare/@cf/openai/gpt-oss-120b", "v4")
+        for call_input in call_inputs
+    ]
+    assert len(keys) == 132
+    assert compute_sha256("\n".join(keys).encode("utf-8")) == DEV_ANSWER_KEYS_SHA256
+
+
+def test_a_pairs_file_outside_the_repo_is_named_as_given(tmp_path: Path) -> None:
+    outside_path = tmp_path / "pairs.json"
+
+    assert describe_pairs_path(outside_path) == outside_path.as_posix()
+    assert describe_pairs_path(PAIRS_PATH) == "experiments/data/code_retrieval_pairs.json"

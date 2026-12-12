@@ -1,9 +1,11 @@
 """Miss-cost test: what a retrieval miss costs in false MISSING statuses (gate step 0 of PRD F-10).
 
 Run from the repo root:
-    uv run python experiments/miss_cost.py --dry-run
-    uv run --env-file .env python experiments/miss_cost.py --allowed-false-alarms 0.05 \
+    uv run python -m experiments.miss_cost --dry-run
+    uv run --env-file .env python -m experiments.miss_cost --allowed-false-alarms 0.05 \
         --required-gap-share 0.8
+    uv run python -m experiments.miss_cost --dry-run \
+        --pairs experiments/data/heldout_b_slova_pairs.json
 
 When retrieval misses the chunk that implements a requirement, the check model sees code on the
 same topic without the feature. That input looks like a requirement that is really not built, so
@@ -17,7 +19,9 @@ Runs, one check_pr call per requirement and language, five chunks shown as new f
 - negative run (negatives): five chunks of the home file of a requirement that is not built;
 - multi-chunk hit run: every chunk of a requirement that lives in two to five chunks;
 - partial run: half of those chunks (at least one), the other places taken by neighbouring code.
-A file with fewer chunks is topped up with random chunks of the repository, and marked. The two
+A file with fewer chunks is topped up with random chunks of other files of the same codebase, and
+marked. The other chunks that count as the same part ("also_contains", the other half of a split
+function) are never shown as neighbours, so a miss stays a miss. The two
 multi-chunk runs show what the model does with half of an implementation; they are reported apart
 and do not enter r_min, whose formula knows only "the chunk is there" or "it is not".
 
@@ -25,7 +29,9 @@ The owner gives two numbers before the run: B, the extra false alarms retrieval 
 requirement, and D, the minimum share of real gaps the check must catch. The threshold is
 r_min = 1 - B / (a_miss - a_hit), rounded up to 0.05, never below 0.6.
 
-The chunks come from the code of one fixed commit (SOURCE_COMMIT), not the working tree. Every
+The chunks of this repository's pairs come from the code of one fixed commit (SOURCE_COMMIT), not
+the working tree. A held-out pairs file (--pairs) names each pair's own codebase, another
+repository at a commit or a frozen copy; codebase_pool.py cuts it, as for code_retrieval.py. Every
 answer is saved in experiments/results/miss_cost_answers.jsonl, keyed by what the call
 showed. A rerun takes saved answers and calls the model only for the rest, so a run that stops at
 the free daily quota of the provider goes on the next day; the report is written once every call
@@ -45,6 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from experiments.codebase_pool import Codebase, chunk_codebase, make_codebase
 from experiments.json_lines import append_json_line, read_json_lines
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
@@ -308,6 +315,34 @@ def run_git(arguments: list[str]) -> str:
     return completed.stdout
 
 
+def chunk_item_codebases(
+    items: list[GateItem], pairs_path: Path, source_commit: str = SOURCE_COMMIT
+) -> tuple[dict[str, dict[str, list[CodeChunk]]], dict[str, str]]:
+    """Return the chunks of every codebase the items name, and the codebase name of each item.
+
+    This repository's pairs name no repository: they share one codebase, src/prdrift at
+    source_commit with the home files of their diffs. A held-out pair names its repository and
+    commit, and the pairs file says how that codebase is found (package paths or a frozen copy).
+    """
+    if all(item.repository is None for item in items):
+        codebase_name = f"prdrift@{source_commit}"
+        chunks_by_path = add_diff_files(chunk_repository_at_commit(source_commit), items)
+        return {codebase_name: chunks_by_path}, {item.item_id: codebase_name for item in items}
+    specs = read_repository_specs(pairs_path)
+    codebases: dict[str, Codebase] = {}
+    codebase_by_item: dict[str, str] = {}
+    for item in items:
+        if item.repository is None or item.commit is None:
+            raise ValueError(f"{item.item_id} names no repository and commit")
+        if item.repository not in specs:
+            raise ValueError(f"{item.item_id}: {item.repository} is not described in the file")
+        codebase = make_codebase(item.repository, item.commit, specs[item.repository])
+        codebases[codebase.name] = codebase
+        codebase_by_item[item.item_id] = codebase.name
+    chunks_by_codebase = {name: chunk_codebase(codebase) for name, codebase in codebases.items()}
+    return chunks_by_codebase, codebase_by_item
+
+
 def add_diff_files(
     chunks_by_path: dict[str, list[CodeChunk]], items: list[GateItem]
 ) -> dict[str, list[CodeChunk]]:
@@ -338,6 +373,18 @@ def find_implementing_chunk(
     return matching_chunks[0]
 
 
+def find_alternative_chunks(
+    chunks: list[CodeChunk], item_id: str, reference: ChunkReference
+) -> list[CodeChunk]:
+    """Return the other chunks that count as the same part: one per "also_contains" line."""
+    return [
+        find_implementing_chunk(
+            chunks, item_id, ChunkReference(reference.path, reference.symbol, line)
+        )
+        for line in reference.also_contains
+    ]
+
+
 def pick_chunks(
     own_chunks: list[CodeChunk],
     other_chunks: list[CodeChunk],
@@ -359,32 +406,50 @@ def pick_chunks(
 
 
 def build_call_inputs(
-    items: list[GateItem], chunks_by_path: dict[str, list[CodeChunk]], seed: int
+    items: list[GateItem],
+    chunks_by_codebase: dict[str, dict[str, list[CodeChunk]]],
+    codebase_by_item: dict[str, str],
+    seed: int,
 ) -> list[CallInput]:
-    """Return the inputs of the three runs for every item and language, the same for one seed."""
+    """Return the inputs of the runs for every item and language, the same for one seed.
+
+    Every item is shown code of its own codebase only: its home file, the files of its parts, and
+    top-up chunks from other files of that codebase.
+    """
     randomizer = random.Random(seed)
+    # Home files that live in a diff (cases/case2.diff) belong to one item, not to the codebase.
+    diff_paths = {item.path for item in items if item.from_diff is not None}
     call_inputs = []
     for item in items:
+        codebase_name = codebase_by_item[item.item_id]
+        chunks_by_path = chunks_by_codebase[codebase_name]
         file_chunks = chunks_by_path.get(item.path)
         if not file_chunks:
-            raise ValueError(f"{item.item_id}: no chunks in {item.path}")
-        implementing_chunks = [
-            find_implementing_chunk(chunks_by_path.get(part.path, []), item.item_id, part)
-            for part in item.parts
-        ]
+            raise ValueError(f"{item.item_id}: no chunks in {item.path} of {codebase_name}")
+        implementing_chunks = []
+        alternative_chunks = []
+        for part in item.parts:
+            part_file_chunks = chunks_by_path.get(part.path, [])
+            implementing_chunks.append(
+                find_implementing_chunk(part_file_chunks, item.item_id, part)
+            )
+            alternative_chunks.extend(find_alternative_chunks(part_file_chunks, item.item_id, part))
         # Neighbouring code comes from every file that holds a part: a retrieval that finds only
         # some parts of a requirement spread over files finds code of those files around them.
         own_paths = {item.path} | {part.path for part in item.parts}
         own_chunks = [chunk for path in sorted(own_paths) for chunk in chunks_by_path[path]]
-        # Top-up chunks come only from the repository, never from the diff files of other items,
-        # and never hold a part of this requirement: a miss must stay a miss.
+        # Top-up chunks come from other files of the same codebase, never from the diff files of
+        # other items; they hold no part of this requirement, so a miss stays a miss.
         other_chunks = [
             chunk
             for path, chunks in chunks_by_path.items()
-            if path not in own_paths and path.startswith("src/")
+            if path not in own_paths and path not in diff_paths
             for chunk in chunks
         ]
-        neighbours = [chunk for chunk in own_chunks if chunk not in implementing_chunks]
+        # A part's other half (an "also_contains" chunk) is the part itself, not a neighbour:
+        # shown in a miss run, it would make the miss look found and lower the miss cost.
+        part_chunks = implementing_chunks + alternative_chunks
+        neighbours = [chunk for chunk in own_chunks if chunk not in part_chunks]
         plans: list[tuple[RunName, list[CodeChunk], list[CodeChunk]]]
         if item.is_negative:
             plans = [("negative", file_chunks, [])]
@@ -743,6 +808,21 @@ def format_call(result: CallResult) -> str:
     )
 
 
+def describe_pairs_path(pairs_path: Path) -> str:
+    """Return the pairs file path from the repo root when it lies inside the repo, else as given."""
+    if pairs_path.resolve().is_relative_to(REPO_ROOT):
+        return pairs_path.resolve().relative_to(REPO_ROOT).as_posix()
+    return pairs_path.as_posix()
+
+
+def describe_codebases(chunks_by_codebase: dict[str, dict[str, list[CodeChunk]]]) -> str:
+    """Return the codebases the calls showed code of: one name, or how many there were."""
+    names = sorted(chunks_by_codebase)
+    if len(names) == 1:
+        return names[0]
+    return f"{len(names)} codebases (each pair shown code of its own)"
+
+
 def print_dry_run(call_inputs: list[CallInput]) -> None:
     """Print what every call would show, with no model call."""
     for call_input in call_inputs:
@@ -801,8 +881,10 @@ def main() -> None:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     items = read_gate_items(arguments.pairs)
-    chunks_by_path = add_diff_files(chunk_repository_at_commit(arguments.source_commit), items)
-    call_inputs = build_call_inputs(items, chunks_by_path, arguments.seed)
+    chunks_by_codebase, codebase_by_item = chunk_item_codebases(
+        items, arguments.pairs, arguments.source_commit
+    )
+    call_inputs = build_call_inputs(items, chunks_by_codebase, codebase_by_item, arguments.seed)
     if arguments.dry_run:
         print_dry_run(call_inputs)
         return
@@ -845,8 +927,8 @@ def main() -> None:
         "check_pr prompt": arguments.prompt_version,
         "temperature": "0 (set by the adapter)",
         "seed of the chunk choice": str(arguments.seed),
-        "code of commit": arguments.source_commit,
-        "pairs file": arguments.pairs.relative_to(REPO_ROOT).as_posix(),
+        "code": describe_codebases(chunks_by_codebase),
+        "pairs file": describe_pairs_path(arguments.pairs),
     }
     report = format_report(
         results,
