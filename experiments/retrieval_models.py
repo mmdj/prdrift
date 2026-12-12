@@ -21,6 +21,7 @@ Experiment code only: nothing in src/ imports it.
 """
 
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -590,6 +591,16 @@ def count_reranker_waits(reranker: Reranker) -> float:
     return 0.0
 
 
+def make_safe_file_part(name: str) -> str:
+    """Return a name that is safe in a Windows file name: every run of other characters becomes "_".
+
+    A ":" must never reach a file name: on Windows (NTFS) "voyage:rerank-3.jsonl" does not
+    create that file but a hidden stream "rerank-3.jsonl" inside an empty file "voyage".
+    Not make_safe_file_name from local_files: its "-" would rename every saved vector cache file.
+    """
+    return re.sub(r"[^A-Za-z0-9.-]+", "_", name)
+
+
 def hash_pair(model_name: str, settings: str, query: str, document: str) -> str:
     """Return the key of one saved reranker score: the reranker, its settings and the pair."""
     # A NUL line between the parts: no query or code text holds one, so two pairs never merge.
@@ -615,8 +626,7 @@ class RerankScores:
     @property
     def path(self) -> Path:
         """Return the file of this reranker's scores."""
-        file_name = self.reranker.model_name.replace("/", "_")
-        return self.directory / f"{file_name}.jsonl"
+        return self.directory / f"{make_safe_file_part(self.reranker.model_name)}.jsonl"
 
     def make_key(self, query: str, document: str) -> str:
         """Return the key of one pair for this reranker and its settings."""

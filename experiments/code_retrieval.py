@@ -55,7 +55,6 @@ import functools
 import logging
 import math
 import os
-import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -101,6 +100,7 @@ from experiments.retrieval_models import (
     VoyageEmbedder,
     is_remote_reranker,
     make_reranker,
+    make_safe_file_part,
     rerank_top,
 )
 from experiments.retrieval_search import (
@@ -467,7 +467,7 @@ def make_cache_path(cache_dir: Path, key: CacheKey) -> Path:
     parts = [key.model_name, key.revision[:12], key.kind]
     if key.settings:
         parts.append(key.settings)
-    safe_parts = [re.sub(r"[^A-Za-z0-9.-]+", "_", part) for part in parts]
+    safe_parts = [make_safe_file_part(part) for part in parts]
     return cache_dir / f"{'__'.join(safe_parts)}.npz"
 
 

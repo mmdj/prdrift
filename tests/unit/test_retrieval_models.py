@@ -265,6 +265,28 @@ def test_saved_scores_are_never_asked_twice(tmp_path: Path) -> None:
     assert reranker.calls == [["key", "key key"]]
 
 
+@pytest.mark.parametrize(
+    ("model_name", "file_name"),
+    [
+        # A ":" in a file name is an NTFS stream on Windows: the scores would hide in a file "voyage".
+        ("voyage:rerank-3", "voyage_rerank-3.jsonl"),
+        ("cloudflare:@cf/baai/bge-reranker-base", "cloudflare_cf_baai_bge-reranker-base.jsonl"),
+        # Local models keep the file names their saved scores already have.
+        ("BAAI/bge-reranker-v2-m3", "BAAI_bge-reranker-v2-m3.jsonl"),
+    ],
+)
+def test_scores_are_saved_in_a_plain_file_named_after_the_model(
+    tmp_path: Path, model_name: str, file_name: str
+) -> None:
+    reranker = CountingReranker(model_name)
+    rerank_top([0, 1], "key", ["key", "key key"], RerankScores(reranker, directory=tmp_path))
+
+    rerank_top([0, 1], "key", ["key", "key key"], RerankScores(reranker, directory=tmp_path))
+
+    assert [path.name for path in tmp_path.iterdir()] == [file_name]
+    assert reranker.calls == [["key", "key key"]]
+
+
 def test_scores_of_another_reranker_are_not_reused(tmp_path: Path) -> None:
     rerank_top([0], "key", ["key"], RerankScores(CountingReranker("first"), directory=tmp_path))
     second = CountingReranker("second")
