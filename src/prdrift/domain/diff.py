@@ -7,6 +7,7 @@ version the PR added or changed, so that the code around them can be preferred.
 The noise filter over this list of files (ADR-0015) is here too: it drops the files a check
 should not read (ignored_paths, lock files, generated files, binaries, serialized assets, files
 with no changed line) and says why for each one, so the PR comment can list what was not read.
+assemble_unified_diff() joins the kept files into one diff again.
 
 Paths from GitHub always use "/", on every operating system, so they are matched as PurePosixPath:
 it works on the text only and never looks at the disk. full_match reads "*" as "inside one folder"
@@ -37,7 +38,12 @@ QUOTED_PATH_PATTERN = r'"(?:[^"\\]|\\.)*"'
 HEADER_PATHS_PATTERN = re.compile(rf"({QUOTED_PATH_PATTERN}|\S+) ({QUOTED_PATH_PATTERN}|\S+)")
 # The one-letter escapes git writes inside a quoted path; any other character is an octal byte.
 PATH_ESCAPES = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r"}
+# The same escapes the other way round, for writing a quoted path.
+PATH_ESCAPE_LETTERS = {character: letter for letter, character in PATH_ESCAPES.items()}
 NO_FILE = "/dev/null"
+# GitHub's file list does not say a file's mode; an assembled diff writes the mode of a regular
+# file, which is what almost every changed file has.
+DEFAULT_FILE_MODE = "100644"
 
 # Why the noise filter dropped a file. The PR comment names the reason next to the file.
 DropReason = Literal[
@@ -438,3 +444,69 @@ def filter_changed_files(
         dropped_files=tuple(dropped_files),
         unlisted_file_count=unlisted_file_count,
     )
+
+
+def assemble_unified_diff(changed_files: Sequence[ChangedFile]) -> str:
+    """Join the files' own patches into one git-style unified diff, in the given order (ADR-0015).
+
+    Both ways of reading a PR end here: the diff GitHub returns in one request, parsed and
+    filtered, and the patches of its file list. So the check, the exact cache and the comment see
+    the same text for the same files, whichever way the PR was read. Lines git prints but the
+    check does not need ("index", "similarity index") are not written.
+    """
+    return "".join(format_file_section(changed_file) for changed_file in changed_files)
+
+
+def format_file_section(changed_file: ChangedFile) -> str:
+    """Return the section of one file: its "diff --git" header lines, then its patch."""
+    old_path = changed_file.previous_path or changed_file.path
+    new_path = changed_file.path
+    lines = [
+        f"{FILE_HEADER_PREFIX}{quote_git_path('a/' + old_path)} {quote_git_path('b/' + new_path)}"
+    ]
+    # The real mode is not in GitHub's file list; parse_file_section() only needs the words.
+    if changed_file.change_kind == "added":
+        lines.append(f"new file mode {DEFAULT_FILE_MODE}")
+    elif changed_file.change_kind == "deleted":
+        lines.append(f"deleted file mode {DEFAULT_FILE_MODE}")
+    elif changed_file.previous_path is not None:
+        lines.append(f"rename from {quote_git_path(old_path)}")
+        lines.append(f"rename to {quote_git_path(new_path)}")
+    if changed_file.patch:
+        old_marker = quote_git_path("a/" + old_path)
+        new_marker = quote_git_path("b/" + new_path)
+        if changed_file.change_kind == "added":
+            old_marker = NO_FILE
+        if changed_file.change_kind == "deleted":
+            new_marker = NO_FILE
+        lines.append(f"--- {old_marker}")
+        lines.append(f"+++ {new_marker}")
+        lines.append(changed_file.patch)
+    return "\n".join(lines) + "\n"
+
+
+def quote_git_path(path: str) -> str:
+    """Return a path as git writes it in a diff: in double quotes when it has a special character.
+
+    The reverse of unquote_git_path(). A quote, a backslash or a control character would break
+    the line it stands on, so such a path is quoted with escapes. Non-ASCII letters stay as they
+    are (git's core.quotePath = false): unquote_git_path() reads them either way.
+    """
+    if not any(character in '"\\' or is_control_character(character) for character in path):
+        return path
+    escaped = []
+    for character in path:
+        if character in '"\\':
+            escaped.append("\\" + character)
+        elif character in PATH_ESCAPE_LETTERS:
+            escaped.append("\\" + PATH_ESCAPE_LETTERS[character])
+        elif is_control_character(character):
+            escaped.append(f"\\{ord(character):03o}")
+        else:
+            escaped.append(character)
+    return '"' + "".join(escaped) + '"'
+
+
+def is_control_character(character: str) -> bool:
+    """Say whether a character is an ASCII control character (below space, or DEL)."""
+    return ord(character) < 0x20 or ord(character) == 0x7F

@@ -48,7 +48,7 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.check_cache import CheckCache, make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
-from prdrift.application.diff_source import DiffSource, DiffTooLargeError, UnusableFileError
+from prdrift.application.diff_source import DiffSource, UnusableFileError
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
 from prdrift.application.ingest_document import (
     IngestResult,
@@ -60,6 +60,11 @@ from prdrift.application.link_pull_request import find_linked_documents, find_ta
 from prdrift.application.living_checklist import build_run_checklist
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher, PullRequestCommentStore
+from prdrift.application.pull_request_diff import (
+    NothingToCheckError,
+    describe_nothing_to_check,
+    read_pull_request_diff,
+)
 from prdrift.application.pull_request_lock import PullRequestLock, PullRequestLockKey
 from prdrift.application.requirement_decisions import (
     DecisionError,
@@ -223,18 +228,6 @@ def read_pull_request_number(event: PullRequestEvent | IssueCommentEvent) -> int
     if isinstance(event, PullRequestEvent):
         return event.pull_request.number
     return event.issue.number
-
-
-def choose_checked_head_sha(
-    event: PullRequestEvent | IssueCommentEvent, code_change: CodeChange | None
-) -> str | None:
-    """Return the head commit a run's comment speaks about, or None when it read no commit."""
-    if code_change is not None:
-        return code_change.head_sha
-    # A problem found before the diff was read (a broken config): the event names the head.
-    if isinstance(event, PullRequestEvent):
-        return event.pull_request.head.sha
-    return None
 
 
 def read_repository_config(
@@ -815,19 +808,23 @@ def build_comment_for_event(
     tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
     # Set before the try: a problem found after a stored decision must still say that it counts,
-    # and a problem comment must still name the head it was found on.
+    # and a problem comment must still name the head it was found on (None: no commit read yet).
     decision_message = None
-    code_change = None
+    checked_head_sha: str | None = None
+    head_ref: str | None = None
     try:
         if isinstance(event, PullRequestEvent):
             base_sha = event.pull_request.base.sha
-            progress.base_sha = base_sha
-            progress.head_sha = event.pull_request.head.sha
+            checked_head_sha = event.pull_request.head.sha
         else:
-            # An issue_comment payload names no commits: only the PR itself can tell them.
-            code_change = diff_source.get_pull_request_change(repository, number)
-            progress.note_code_change(code_change)
-            base_sha = code_change.merge_base_sha
+            # An issue_comment payload names no commits: only the PR itself can tell them. Only
+            # the refs, not the diff: how the diff is read depends on the config (ADR-0015).
+            refs = diff_source.get_pull_request_refs(repository, number)
+            base_sha = refs.merge_base_sha
+            checked_head_sha = refs.head_sha
+            head_ref = refs.head_ref
+        progress.base_sha = base_sha
+        progress.head_sha = checked_head_sha
 
         repository_config = read_repository_config(repository, base_sha, read_file_text)
         # Asked again with the real settings: the repository may have switched this trigger off.
@@ -838,8 +835,8 @@ def build_comment_for_event(
         # always None, and Jira is never called. A comment event has read the PR already, so its
         # branch tells now whether "jira:{key}" may be decided; a PR event reads the PR below.
         task_key = None
-        if code_change is not None:
-            task_key = find_task_key(repository_config, code_change.head_ref)
+        if head_ref is not None:
+            task_key = find_task_key(repository_config, head_ref)
         # Before the check, so the check that follows already uses the new decisions.
         if trigger is Trigger.DECISION_COMMAND and isinstance(event, IssueCommentEvent):
             task_document_name = None
@@ -868,10 +865,14 @@ def build_comment_for_event(
                 )
             return None
 
-        if code_change is None:
-            code_change = diff_source.get_pull_request_change(repository, number)
-            progress.note_code_change(code_change)
-            task_key = find_task_key(repository_config, code_change.head_ref)
+        # Already filtered: ignored_paths and the noise filter dropped their files (ADR-0015).
+        pull_request_diff = read_pull_request_diff(
+            diff_source, repository, number, repository_config.ignored_paths
+        )
+        code_change = pull_request_diff.code_change
+        progress.note_code_change(code_change)
+        checked_head_sha = code_change.head_sha
+        task_key = find_task_key(repository_config, code_change.head_ref)
         linked_documents = find_linked_documents(repository_config, code_change.changed_files)
         skipped_document_names: list[str] = []
         if task_key is not None:
@@ -897,9 +898,12 @@ def build_comment_for_event(
                 )
             return None
 
-        # After the linking, so a large PR that no PRD covers stays silent. Before any LLM call:
-        # the PR author decides the size of this paid prompt (rule 4). Before the secret filter
-        # too, so that its regular expressions never read more than the limit.
+        # Both checks below come after the linking, so a PR that no PRD covers stays silent.
+        if not pull_request_diff.filtered_files.kept_files:
+            raise NothingToCheckError(describe_nothing_to_check(pull_request_diff.filtered_files))
+        # Measured on the noise-filtered diff, so a large PR whose code part fits is checked.
+        # Before any LLM call: the PR author decides the size of this paid prompt (rule 4). Before
+        # the secret filter too, so that its regular expressions never read more than the limit.
         diff_characters = len(code_change.diff)
         if diff_characters > MAX_DIFF_CHARACTERS:
             raise DiffOverLimitError(
@@ -944,8 +948,8 @@ def build_comment_for_event(
         RepositoryConfigError,
         LinkedDocumentError,
         UnusableFileError,
-        DiffTooLargeError,
         DiffOverLimitError,
+        NothingToCheckError,
         OnlySecretStoresError,
         # The card of the branch is not found or has no "Done when" section: the PR's author can
         # fix the key or the card. Any other TrackerError (a rejected login, a timeout, Jira down)
@@ -957,7 +961,7 @@ def build_comment_for_event(
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
         return PlannedComment(
             body=render_problem_comment(str(error), run_id, decision_message),
-            head_sha=choose_checked_head_sha(event, code_change),
+            head_sha=checked_head_sha,
             is_problem=True,
         )
     except TrackerError:
@@ -975,7 +979,7 @@ def build_comment_for_event(
         )
         return PlannedComment(
             body=render_problem_comment(JIRA_UNAVAILABLE_PROBLEM, run_id, decision_message),
-            head_sha=choose_checked_head_sha(event, code_change),
+            head_sha=checked_head_sha,
             is_problem=True,
         )
 

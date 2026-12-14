@@ -168,6 +168,17 @@ class DocumentCheckResult(BaseModel):
     task_key: str | None = None
 
 
+class PullRequestRefs(BaseModel):
+    """The branches and commits of a PR, without its diff: enough to read its config first."""
+
+    model_config = ConfigDict(frozen=True)
+
+    base_ref: str
+    head_ref: str
+    merge_base_sha: str
+    head_sha: str
+
+
 class CodeChange(BaseModel):
     """What a branch changed since it left the base branch: the "Files changed" view of a PR."""
 

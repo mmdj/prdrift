@@ -8,7 +8,7 @@ What the API gives compared to local_git.get_code_change():
 - the diff is the same three-dot diff from the merge base that GitHub shows in "Files changed";
 - the PR JSON has no merge-base SHA, so merge_base_sha holds the tip of the base branch (`base.sha`);
 - a diff of more than about 300 files or 20 000 lines is refused with 406: DiffTooLargeError, and
-  the caller skips the PR (ADR-0015);
+  the caller builds the diff from the file list instead (ADR-0015);
 - the file list (list_pull_request_files()) still works for such a PR: up to 3000 files, each
   with its own patch, except binary files and very large ones, where GitHub leaves it out.
 
@@ -42,7 +42,7 @@ from prdrift.domain.diff import (
     PullRequestFiles,
     find_changed_line_ranges,
 )
-from prdrift.domain.models import CodeChange
+from prdrift.domain.models import CodeChange, PullRequestRefs
 from prdrift.domain.pull_request_comment import (
     PULL_REQUEST_COMMENT_MARKER,
     make_result_fingerprint,
@@ -300,11 +300,11 @@ class GitHubClient(DiffSource, Publisher):
                 f"cannot reach GitHub for {what}: {type(error).__name__}; try again later"
             ) from error
         if response.status_code == 406 and accept == DIFF_MEDIA_TYPE:
-            # Expected for very large PRs, not a failure: the caller skips the PR with a clear
-            # comment (ADR-0015). A 406 on any other request is a real error, handled below.
+            # Expected for very large PRs, not a failure: the caller builds the diff from the
+            # file list instead (ADR-0015). A 406 on any other request is a real error, below.
             raise DiffTooLargeError(
                 f"{what}: GitHub does not return a diff this large (406, more than about "
-                "300 files or 20 000 lines); the PR is skipped"
+                "300 files or 20 000 lines)"
             )
         if response.status_code == 404 and allow_not_found:
             return response
@@ -355,19 +355,24 @@ class GitHubClient(DiffSource, Publisher):
         what = f"{repository}#{number}"
         path = f"/repos/{repository}/pulls/{number}"
 
-        pull_request = self.read_json(path, what)
+        refs = convert_pull_request_refs(self.read_json(path, what))
         # The same address with another Accept header returns the diff as plain text.
         diff_response = self.send("GET", path, what, accept=DIFF_MEDIA_TYPE)
         files = self.read_all_pages(f"{path}/files", what, MAX_PULL_REQUEST_FILES)
 
         return CodeChange(
-            base_ref=pull_request["base"]["ref"],
-            head_ref=pull_request["head"]["ref"],
-            # Not the merge base: the PR JSON has none (see the module docstring).
-            merge_base_sha=pull_request["base"]["sha"],
-            head_sha=pull_request["head"]["sha"],
+            **refs.model_dump(),
             changed_files=tuple(changed_file["filename"] for changed_file in files),
             diff=diff_response.text,
+        )
+
+    def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
+        """Return the PR's branches and commits from the PR JSON alone (DiffSource)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        what = f"{repository}#{number}"
+        return convert_pull_request_refs(
+            self.read_json(f"/repos/{repository}/pulls/{number}", what)
         )
 
     def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
@@ -592,6 +597,17 @@ class GitHubClient(DiffSource, Publisher):
         return self.create_comment(repository, number, body, result_fingerprint)
 
 
+def convert_pull_request_refs(pull_request: dict[str, Any]) -> PullRequestRefs:
+    """Return the branches and commits of a PR from its JSON."""
+    return PullRequestRefs(
+        base_ref=pull_request["base"]["ref"],
+        head_ref=pull_request["head"]["ref"],
+        # Not the merge base: the PR JSON has none (see the module docstring).
+        merge_base_sha=pull_request["base"]["sha"],
+        head_sha=pull_request["head"]["sha"],
+    )
+
+
 def convert_listed_file(file_info: dict[str, Any], what: str) -> ChangedFile:
     """Turn one item of GitHub's PR file list into a ChangedFile; raise CodeHostError if broken.
 
@@ -610,7 +626,9 @@ def convert_listed_file(file_info: dict[str, Any], what: str) -> ChangedFile:
     if not isinstance(previous_path, str) or previous_path == path or status == "copied":
         previous_path = None
     patch = file_info.get("patch")
-    if not isinstance(patch, str):
+    if isinstance(patch, str):
+        patch = remove_windows_line_ends(patch)
+    else:
         patch = None
     is_binary = False
     if patch is None and file_info.get("changes") == 0:
@@ -630,6 +648,16 @@ def convert_listed_file(file_info: dict[str, Any], what: str) -> ChangedFile:
         changed_line_ranges=changed_line_ranges,
         patch=patch,
     )
+
+
+def remove_windows_line_ends(patch: str) -> str:
+    """Return a patch whose "\\r\\n" line ends are plain "\\n", as parse_unified_diff() gives them.
+
+    A file with Windows line ends keeps "\\r" in GitHub's per-file patch, also at the end of its
+    last line, which has no "\\n". The whole diff loses it when it is parsed, so without this the
+    two ways of reading a PR (ADR-0015) would give different text for the same file.
+    """
+    return patch.replace("\r\n", "\n").removesuffix("\r")
 
 
 def is_own_comment(comment: dict[str, Any], own_login: str) -> bool:

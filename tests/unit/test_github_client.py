@@ -811,6 +811,22 @@ def test_head_sha_is_read_from_the_pull_request_json_only():
     assert handler.requests[0].headers["accept"] == github.JSON_MEDIA_TYPE
 
 
+def test_refs_are_read_from_the_pull_request_json_only():
+    handler = PullRequestServer()
+    pull_request = read_fixture_json("pull_request.json")
+
+    with make_client(handler) as client:
+        refs = client.get_pull_request_refs(REPOSITORY, 1)
+
+    assert refs.base_ref == pull_request["base"]["ref"]
+    assert refs.head_ref == pull_request["head"]["ref"]
+    assert refs.merge_base_sha == pull_request["base"]["sha"]
+    assert refs.head_sha == pull_request["head"]["sha"]
+    # Never the diff: a PR too large for one diff still gives its refs.
+    assert len(handler.requests) == 1
+    assert handler.requests[0].headers["accept"] == github.JSON_MEDIA_TYPE
+
+
 def test_head_sha_that_is_not_text_is_a_clear_error() -> None:
     # A proxy or a changed API could send null; the caller compares the SHA as text.
     pull_request = read_fixture_json("pull_request.json")

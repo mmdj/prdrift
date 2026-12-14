@@ -25,8 +25,15 @@ from prdrift.application.snapshot_store import (
     SnapshotStore,
 )
 from prdrift.domain.checklist import JudgedStatus
-from prdrift.domain.diff import PullRequestFiles
-from prdrift.domain.models import Category, CodeChange, Requirement, RequirementDecision, Snapshot
+from prdrift.domain.diff import PullRequestFiles, parse_unified_diff
+from prdrift.domain.models import (
+    Category,
+    CodeChange,
+    PullRequestRefs,
+    Requirement,
+    RequirementDecision,
+    Snapshot,
+)
 from prdrift.domain.requirements import make_quote_key
 
 
@@ -122,6 +129,7 @@ class FakeGitHubClient(DiffSource, Publisher):
         self.publish_error = publish_error
         self.current_head_sha = current_head_sha
         self.change_requests: list[tuple[str, int]] = []
+        self.file_list_requests: list[tuple[str, int]] = []
         self.file_requests: list[tuple[str, str, str]] = []
         self.published: list[tuple[str, int, str]] = []
         self.stored_comments: list[PullRequestComment | None] = []
@@ -142,10 +150,27 @@ class FakeGitHubClient(DiffSource, Publisher):
         assert self.code_change is not None, "this test did not expect a change to be read"
         return self.code_change
 
+    def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
+        """Return the branches and commits of code_change."""
+        assert self.code_change is not None, "this test did not expect the refs to be read"
+        return PullRequestRefs(
+            base_ref=self.code_change.base_ref,
+            head_ref=self.code_change.head_ref,
+            merge_base_sha=self.code_change.merge_base_sha,
+            head_sha=self.code_change.head_sha,
+        )
+
     def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
-        """Return the fixed file list."""
-        assert self.pull_request_files is not None, "this test did not expect a file list"
-        return self.pull_request_files
+        """Record the request and return the fixed file list, or the files of code_change's diff.
+
+        GitHub lists the same files, with the same patches, that its whole diff holds.
+        """
+        self.file_list_requests.append((repository, number))
+        if self.pull_request_files is not None:
+            return self.pull_request_files
+        assert self.code_change is not None, "this test did not expect a file list"
+        changed_files = tuple(parse_unified_diff(self.code_change.diff))
+        return PullRequestFiles(changed_files=changed_files, total_file_count=len(changed_files))
 
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
         """Return the head the PR has now: current_head_sha, or the head of code_change."""

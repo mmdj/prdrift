@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Protocol
 
 from prdrift.domain.diff import PullRequestFiles
-from prdrift.domain.models import CodeChange
+from prdrift.domain.models import CodeChange, PullRequestRefs
 
 
 class CodeHostError(Exception):
@@ -41,7 +41,10 @@ class UnusableFileError(CodeHostError):
 
 
 class DiffTooLargeError(CodeHostError):
-    """The code host does not return a diff this large; the PR is skipped (ADR-0015)."""
+    """The code host does not return a diff this large in one request (ADR-0015).
+
+    Not a dead end: application/pull_request_diff.py then builds the diff from the file list.
+    """
 
 
 class DiffSource(Protocol):
@@ -50,6 +53,15 @@ class DiffSource(Protocol):
     @abstractmethod
     def get_pull_request_change(self, repository: str, number: int) -> CodeChange:
         """Return the PR's diff from its base and its changed files; raise a CodeHostError."""
+        ...
+
+    @abstractmethod
+    def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
+        """Return the PR's branches and commits without its diff; raise a CodeHostError.
+
+        Cheap and never too large, so a run can read the PR's config before it decides how to
+        read the diff.
+        """
         ...
 
     @abstractmethod

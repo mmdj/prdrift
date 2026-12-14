@@ -826,13 +826,83 @@ def test_code_host_error_while_reading_the_prd_publishes_nothing(
     assert llm_client.call_count == 0
 
 
-def test_diff_too_large_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
-    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: the PR is skipped"))
+LOCK_FILE_SECTION = (
+    "diff --git a/src/yarn.lock b/src/yarn.lock\n"
+    "--- a/src/yarn.lock\n"
+    "+++ b/src/yarn.lock\n"
+    "@@ -1 +1 @@\n"
+    "-left-pad@1.0.0\n"
+    "+left-pad@1.3.0\n"
+)
+
+
+def test_diff_too_large_is_assembled_from_the_file_list_and_checked(tmp_path, llm_client):
+    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: too large"))
 
     run_event(github, llm_client, tmp_path)
 
-    assert "the PR is skipped" in github.published[0][2]
+    assert github.file_list_requests == [(REPOSITORY, NUMBER)]
+    assert "| REQ-001 | DONE |" in github.published[0][2]
+    assert "return total * 0.9" in llm_client.prompts[-1]
+
+
+def test_ignored_paths_read_the_file_list_not_the_whole_diff(tmp_path, llm_client):
+    github = make_github(
+        config_text=CONFIG_TEXT + "ignored_paths: ['src/generated/**']\n",
+        code_change=make_code_change(
+            diff=DIFF + LOCK_FILE_SECTION.replace("src/yarn.lock", "src/generated/model.py"),
+            changed_files=("src/pricing.py", "src/generated/model.py"),
+        ),
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.change_requests == []
+    assert github.file_list_requests == [(REPOSITORY, NUMBER)]
+    check_prompt = llm_client.prompts[-1]
+    assert "src/pricing.py" in check_prompt
+    assert "src/generated/model.py" not in check_prompt
+
+
+def test_a_noise_file_never_reaches_the_prompt(tmp_path, llm_client):
+    github = make_github(
+        code_change=make_code_change(
+            diff=DIFF + LOCK_FILE_SECTION, changed_files=("src/pricing.py", "src/yarn.lock")
+        )
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    # Small and without ignored_paths: the whole diff in one request, filtered the same way.
+    assert github.file_list_requests == []
+    check_prompt = llm_client.prompts[-1]
+    assert "return total * 0.9" in check_prompt
+    assert "yarn.lock" not in check_prompt
+
+
+def test_a_pull_request_of_only_noise_files_gets_a_comment_and_no_llm_call(tmp_path, llm_client):
+    github = make_github(
+        code_change=make_code_change(diff=LOCK_FILE_SECTION, changed_files=("src/yarn.lock",))
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "check not run" in body
+    assert "nothing is checked" in body
+    assert "src/yarn.lock (lock file)" in body
     assert llm_client.call_count == 0
+
+
+def test_comment_command_on_a_pull_request_too_large_for_one_diff_is_checked(tmp_path, llm_client):
+    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: too large"))
+
+    run_event(github, llm_client, tmp_path, event=make_comment_event())
+
+    # The refs come first (for the config), then the file list: no "skipped" comment.
+    assert (REPOSITORY, CONFIG_PATH, BASE_SHA) in github.file_requests
+    assert github.file_list_requests == [(REPOSITORY, NUMBER)]
+    assert "| REQ-001 | DONE |" in github.published[0][2]
 
 
 def test_diff_over_the_limit_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
@@ -849,7 +919,8 @@ def test_diff_over_the_limit_gives_a_comment_and_no_llm_call(tmp_path, llm_clien
 
 
 def test_diff_of_exactly_the_limit_is_checked(tmp_path, llm_client):
-    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF))
+    # The last line ends with a line break, as every diff section the check reads does.
+    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF) - 1) + "\n"
     github = make_github(code_change=make_code_change(diff=long_diff))
 
     run_event(github, llm_client, tmp_path)

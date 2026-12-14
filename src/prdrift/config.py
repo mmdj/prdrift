@@ -400,8 +400,8 @@ class RepositoryConfig(BaseModel):
     # Format version of this file, so a later format can be told apart.
     version: Literal[1] = 1
     documents: list[DocumentMapping] = []
-    # Glob patterns of files that do not link a PR to a PRD, e.g. generated code or docs. They are
-    # still in the diff sent to the model, until the diff is built from single files (ADR-0015).
+    # Glob patterns of files that neither link a PR to a PRD nor go into the checked diff, e.g.
+    # generated code or docs (ADR-0015).
     ignored_paths: list[RepositoryGlob] = []
     # Requirements in these categories are always critical. Pydantic copies a list default for
     # every new object, so the list below is never shared between two configs.
