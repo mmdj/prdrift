@@ -14,9 +14,12 @@ Category = Literal["functional", "limit", "ui", "data", "security", "other"]
 # Allowed results of checking one requirement against one PR (PRD F-08).
 # DONE: implemented. CONTRADICTED: the code does the opposite. MISSING: the check did not find it
 # implemented in this PR. NOT_IN_THIS_PR: a person decided it is not this PR's job; only a person
-# sets it, a model answer NOT_IN_THIS_PR becomes MISSING (ADR-0024). NEEDS_DECISION: unclear, a
-# human must decide.
-Status = Literal["DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NEEDS_DECISION"]
+# sets it, a model answer NOT_IN_THIS_PR becomes MISSING (ADR-0024). NOT_VERIFIED: not found in
+# the files the check read, and it may sit in a file it left out; only the code sets it
+# (domain/unread_files.py, ADR-0015). NEEDS_DECISION: unclear, a human must decide.
+Status = Literal[
+    "DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NOT_VERIFIED", "NEEDS_DECISION"
+]
 
 # "REQ-" plus three or more digits: the counter never reuses a number, so a long-lived document
 # goes past REQ-999 (ADR-0014). [0-9], not \d: \d also accepts digits of other scripts (Arabic-

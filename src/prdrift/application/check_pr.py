@@ -12,7 +12,7 @@ from prdrift.domain.grounding import find_status_problems
 from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 from prdrift.domain.requirements import collapse_whitespace
 from prdrift.domain.secret_filter import filter_diff
-from prdrift.domain.status_rules import replace_model_not_in_this_pr
+from prdrift.domain.status_rules import replace_model_not_in_this_pr, replace_model_not_verified
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,9 @@ def apply_status_gate(
     The output has exactly one status per requirement, in the order of the requirements: statuses
     for unknown requirements are dropped, and a requirement the model skipped gets one. A
     NOT_IN_THIS_PR from the model becomes MISSING, because only a person sets it (ADR-0024); a
-    problem found above still wins, so a duplicate NOT_IN_THIS_PR is NEEDS_DECISION.
+    problem found above still wins, so a duplicate NOT_IN_THIS_PR is NEEDS_DECISION. A
+    NOT_VERIFIED from the model becomes MISSING the same way: only the code knows which files it
+    did not read (domain/unread_files.py).
     """
     problems = find_status_problems(requirements, check_result, diff)
     # The first status per requirement; a duplicate is already a problem, so which one wins
@@ -87,23 +89,26 @@ def apply_status_gate(
     known_ids = {requirement.req_id for requirement in requirements}
     changed_count = len(known_ids & problems.keys())
     dropped_count = len(problems.keys() - known_ids)
-    # Counted before the rule below, which turns them into MISSING: how often a model breaks it.
+    # Counted before the rules below, which turn them into MISSING: how often a model breaks them.
     model_not_in_this_pr_count = sum(
         1 for requirement_status in gated_statuses if requirement_status.status == "NOT_IN_THIS_PR"
     )
+    model_not_verified_count = sum(
+        1 for requirement_status in gated_statuses if requirement_status.status == "NOT_VERIFIED"
+    )
     logger.info(
         "gate: %d of %d statuses set to NEEDS_DECISION, %d unknown dropped, "
-        "%d NOT_IN_THIS_PR from the model set to MISSING",
+        "%d NOT_IN_THIS_PR and %d NOT_VERIFIED from the model set to MISSING",
         changed_count,
         len(requirements),
         dropped_count,
         model_not_in_this_pr_count,
+        model_not_verified_count,
     )
-    return replace_model_not_in_this_pr(
-        CheckResult(
-            statuses=gated_statuses, undocumented_behaviour=check_result.undocumented_behaviour
-        )
+    gated_result = CheckResult(
+        statuses=gated_statuses, undocumented_behaviour=check_result.undocumented_behaviour
     )
+    return replace_model_not_verified(replace_model_not_in_this_pr(gated_result))
 
 
 def check_pr(

@@ -32,6 +32,7 @@ STATUS_ORDER: tuple[ChecklistStatus, ...] = (
     "CONTRADICTED",
     "MISSING",
     "NEEDS_DECISION",
+    "NOT_VERIFIED",
     "DONE",
     "NOT_IN_THIS_PR",
     NOT_CHECKED,

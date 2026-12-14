@@ -7,11 +7,11 @@ import pytest
 from prdrift.adapters.vcs.github import convert_listed_file
 from prdrift.application.diff_source import CodeHostTemporaryError, DiffTooLargeError
 from prdrift.application.pull_request_diff import (
-    MAX_NAMED_DROPPED_FILES,
     describe_nothing_to_check,
     read_pull_request_diff,
 )
 from prdrift.domain.diff import (
+    MAX_NAMED_DROPPED_FILES,
     ChangedFile,
     DroppedFile,
     FilteredFiles,
@@ -343,7 +343,7 @@ def test_nothing_to_check_names_only_the_first_files_and_counts_the_rest():
     assert f"assets/{MAX_NAMED_DROPPED_FILES - 1}.prefab" in text
     assert f"assets/{MAX_NAMED_DROPPED_FILES}.prefab" not in text
     assert f"and {15 - MAX_NAMED_DROPPED_FILES} more" in text
-    assert "4 more files were not listed by GitHub" in text
+    assert "4 changed files were not listed by GitHub" in text
 
 
 def test_nothing_to_check_for_a_pull_request_without_files():

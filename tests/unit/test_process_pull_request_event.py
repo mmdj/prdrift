@@ -894,6 +894,70 @@ def test_a_pull_request_of_only_noise_files_gets_a_comment_and_no_llm_call(tmp_p
     assert llm_client.call_count == 0
 
 
+IGNORED_CAP_SECTION = (
+    "diff --git a/src/legacy/cap.py b/src/legacy/cap.py\n"
+    "--- a/src/legacy/cap.py\n"
+    "+++ b/src/legacy/cap.py\n"
+    "@@ -1 +1 @@\n"
+    "-MAX_DISCOUNT = 40\n"
+    "+MAX_DISCOUNT = 50\n"
+)
+
+
+def make_github_with_an_ignored_file():
+    return make_github(
+        config_text=CONFIG_TEXT + "ignored_paths: ['src/legacy/**']\n",
+        code_change=make_code_change(
+            diff=DIFF + IGNORED_CAP_SECTION,
+            changed_files=("src/pricing.py", "src/legacy/cap.py"),
+        ),
+    )
+
+
+def test_a_requirement_not_found_with_an_ignored_file_is_not_verified(tmp_path, llm_client):
+    # ADR-0015: the cap may sit in the ignored file, so MISSING would be a guess.
+    github = make_github_with_an_ignored_file()
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    # REQ-001 rests on code the check read: it stays DONE.
+    assert "| REQ-001 | DONE |" in body
+    assert "Not verified: files PRDrift did not read" in body
+    assert (
+        "Why not verified: it may sit in files PRDrift did not read: src/legacy/cap.py "
+        "(ignored path)"
+    ) in body
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not implemented in this diff" not in body
+
+
+def test_a_cached_check_is_marked_not_verified_again(tmp_path, llm_client):
+    github = make_github_with_an_ignored_file()
+    run_event(github, llm_client, tmp_path)
+
+    run_event(github, llm_client, tmp_path, run_id="run-2")
+
+    assert llm_client.call_count == 2  # the extraction and the first check only
+    body = github.published[-1][2]
+    assert "Why not verified: it may sit in files PRDrift did not read" in body
+    assert "- REQ-002: No cap in the changed code." in body
+
+
+def test_a_dropped_lock_file_keeps_missing(tmp_path, llm_client):
+    github = make_github(
+        code_change=make_code_change(
+            diff=DIFF + LOCK_FILE_SECTION, changed_files=("src/pricing.py", "src/yarn.lock")
+        )
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not verified" not in body
+
+
 def test_comment_command_on_a_pull_request_too_large_for_one_diff_is_checked(tmp_path, llm_client):
     github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: too large"))
 

@@ -124,6 +124,7 @@ from prdrift.domain.pull_request_comment import (
 )
 from prdrift.domain.secret_filter import FilteredDiff, filter_diff
 from prdrift.domain.status_rules import replace_model_not_in_this_pr
+from prdrift.domain.unread_files import UnreadFiles, find_unread_files, mark_not_verified
 
 logger = logging.getLogger(__name__)
 
@@ -485,11 +486,14 @@ def check_document(
     check_prompt_version: str,
     run_id: str,
     progress: RunProgress,
+    unread_files: UnreadFiles,
 ) -> DocumentCheckResult:
     """Check the diff against one PRD's requirements, or take the same check from the exact cache.
 
     Every LLM call made here adds its ledger entry to progress.ledger_entries; a cached step adds
     none. A check against a stored set adds a record to progress.document_checks for the history.
+    A MISSING becomes NOT_VERIFIED when unread_files may hold the requirement (ADR-0015); this is
+    done after the cache, so a cached result stays what the model and the gate said.
     """
     document_name = document_requirements.document_name
     requirements = document_requirements.requirements
@@ -536,6 +540,7 @@ def check_document(
         # (which offered NOT_IN_THIS_PR) are no longer found, but no cached NOT_IN_THIS_PR from
         # a model may reach the comment. The rule changes nothing in a newer entry.
         check_result = replace_model_not_in_this_pr(check_result)
+    check_result = mark_not_verified(check_result, unread_files)
 
     # File storage has no set ids, and it keeps no history either.
     if document_requirements.requirement_set_id is not None:
@@ -593,6 +598,7 @@ def build_checks_comment(
     progress: RunProgress,
     pull_request_number: int,
     filtered_diff: FilteredDiff,
+    unread_files: UnreadFiles,
     decision_message: str | None = None,
     task_key: str | None = None,
     read_tracker_task: TaskReader | None = None,
@@ -601,9 +607,10 @@ def build_checks_comment(
     """Check the diff against the PR's card and every linked PRD; one comment, a section each.
 
     filtered_diff is the PR's diff after the secret filter: the only diff text that is checked,
-    cached by key and counted in the comment. skipped_document_names are the documents linked by
-    paths that the card replaced; the comment names them, so a reviewer sees what this PR was not
-    checked against.
+    cached by key and counted in the comment. unread_files are the changed files the noise filter
+    left out that may hold a requirement: a requirement not found gets NOT_VERIFIED, not MISSING.
+    skipped_document_names are the documents linked by paths that the card replaced; the comment
+    names them, so a reviewer sees what this PR was not checked against.
     """
     # The card, all registered names and all prd: files first: a bad one must stop the run before
     # any paid call.
@@ -664,6 +671,7 @@ def build_checks_comment(
             check_prompt_version=check_prompt_version,
             run_id=run_id,
             progress=progress,
+            unread_files=unread_files,
         )
         for document_requirements in documents_to_check
     ]
@@ -935,6 +943,7 @@ def build_comment_for_event(
             progress=progress,
             pull_request_number=number,
             filtered_diff=filtered_diff,
+            unread_files=find_unread_files(pull_request_diff.filtered_files),
             decision_message=decision_message,
             task_key=task_key,
             read_tracker_task=read_tracker_task,

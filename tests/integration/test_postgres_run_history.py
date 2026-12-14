@@ -28,9 +28,11 @@ from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerg
 from prdrift.domain.models import CheckResult, RequirementStatus
 from tests.fakes import FakeGitHubClient, FakeLLMClient
 from tests.unit.test_process_pull_request_event import (
+    CONFIG_TEXT,
     DIFF,
     EXTRACTION_ANSWER,
     FULL_ANSWER,
+    IGNORED_CAP_SECTION,
     PRD_PATH,
     REPOSITORY_KEY,
     make_code_change,
@@ -128,6 +130,27 @@ def test_a_published_run_keeps_its_statuses_with_the_quote_and_the_cost_of_its_c
     assert read_statuses(connection, run_id) == [
         ("REQ-001", "DONE", "return total * 0.9", False),
         ("REQ-002", "MISSING", None, False),
+    ]
+
+
+def test_a_not_verified_status_is_stored_like_the_others(connection, tmp_path):
+    # ADR-0015: the cap may sit in the ignored file, so REQ-002 is NOT_VERIFIED, not MISSING.
+    github = make_github(
+        config_text=CONFIG_TEXT + "ignored_paths: ['src/legacy/**']\n",
+        code_change=make_code_change(
+            diff=DIFF + IGNORED_CAP_SECTION,
+            changed_files=("src/pricing.py", "src/legacy/cap.py"),
+        ),
+    )
+    storage = make_postgres_storage(connection, tmp_path)
+    run_and_return_id(github, make_paid_client(), tmp_path, storage)
+    approve_event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+
+    run_id = run_and_return_id(github, make_paid_client(), tmp_path, storage, event=approve_event)
+
+    assert read_statuses(connection, run_id) == [
+        ("REQ-001", "DONE", "return total * 0.9", False),
+        ("REQ-002", "NOT_VERIFIED", None, False),
     ]
 
 

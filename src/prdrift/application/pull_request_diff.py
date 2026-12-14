@@ -21,15 +21,14 @@ from prdrift.application.diff_source import DiffSource, DiffTooLargeError
 from prdrift.domain.diff import (
     FilteredFiles,
     assemble_unified_diff,
+    describe_unlisted_files,
     filter_changed_files,
+    name_dropped_files,
     parse_unified_diff,
 )
 from prdrift.domain.models import CodeChange
 
 logger = logging.getLogger(__name__)
-
-# How many dropped files the "nothing to check" comment names; the rest are counted.
-MAX_NAMED_DROPPED_FILES = 10
 
 
 class NothingToCheckError(Exception):
@@ -107,23 +106,13 @@ def describe_nothing_to_check(filtered_files: FilteredFiles) -> str:
     dropped_files = filtered_files.dropped_files
     if not dropped_files and filtered_files.unlisted_file_count == 0:
         return "this pull request changes no file, so there is nothing to check"
-    named_files = [
-        f"{dropped_file.path} ({dropped_file.reason.replace('_', ' ')})"
-        for dropped_file in dropped_files[:MAX_NAMED_DROPPED_FILES]
-    ]
     text = (
         "every file this pull request changed was left out by ignored_paths in .prdrift.yml or by "
         "the noise filter (lock files, generated files, binary files, serialized assets, files "
         "without a readable change), so nothing is checked"
     )
-    if named_files:
-        text += ": " + ", ".join(named_files)
-    more_count = len(dropped_files) - len(named_files)
-    if more_count > 0:
-        text += f", and {more_count} more"
+    if dropped_files:
+        text += ": " + name_dropped_files(dropped_files)
     if filtered_files.unlisted_file_count > 0:
-        text += (
-            f"; {filtered_files.unlisted_file_count} more files were not listed by GitHub "
-            "(it lists at most 3000)"
-        )
+        text += "; " + describe_unlisted_files(filtered_files.unlisted_file_count)
     return text

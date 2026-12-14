@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,10 @@ from experiments import baseline
 from prdrift.application.check_pr import GATE_REASON_PREFIX
 from prdrift.application.llm_client import LLMProviderError, LLMTimeoutError
 from prdrift.domain.models import CheckResult, RequirementStatus
-from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
+from prdrift.domain.status_rules import (
+    MODEL_NOT_IN_THIS_PR_REASON_PREFIX,
+    MODEL_NOT_VERIFIED_REASON_PREFIX,
+)
 from tests.fakes import FakeLLMClient, make_requirement
 
 REQUIREMENTS = [
@@ -278,6 +282,49 @@ def test_case7_and_case8_are_read_with_their_labels():
     }
 
 
+def test_case9_expects_not_verified_for_the_cap_in_an_ignored_file():
+    assert baseline.read_expected_answers()["case9"] == {
+        "REQ-001": "DONE",
+        "REQ-002": "NOT_VERIFIED",
+        "REQ-003": "DONE",
+        "EXTRA": False,
+    }
+
+
+def test_case9_sends_only_the_kept_file_and_turns_missing_into_not_verified(tmp_path, monkeypatch):
+    # The ledger file goes to tmp_path, never to the real data folder.
+    monkeypatch.setattr(baseline.config, "DATA_DIR", tmp_path)
+    answer_text = json.dumps(
+        {
+            "statuses": [
+                {
+                    "req_id": "REQ-001",
+                    "status": "DONE",
+                    "reason": "10% off",
+                    "diff_quote": "return total - cap_discount(total * 0.10)",
+                },
+                {"req_id": "REQ-002", "status": "MISSING", "reason": "no cap of 50"},
+                {
+                    "req_id": "REQ-003",
+                    "status": "DONE",
+                    "reason": "small orders keep their total",
+                    "diff_quote": "return total",
+                },
+            ],
+            "undocumented_behaviour": [],
+        }
+    )
+    llm_client = FakeLLMClient(answer_text)
+
+    requirements = baseline.load_approved_requirements()
+
+    run = baseline.run_one_check(llm_client, requirements, "case9", repeat=1)
+
+    assert "legacy/checkout.py" not in llm_client.prompts[-1]
+    assert "pricing.py" in llm_client.prompts[-1]
+    assert run.answers == baseline.read_expected_answers()["case9"]
+
+
 def test_every_case_in_the_table_has_a_diff_file():
     for case_name in baseline.EXPECTED:
         assert (baseline.CASES_DIR / f"{case_name}.diff").is_file(), case_name
@@ -297,17 +344,31 @@ def test_a_model_not_in_this_pr_is_counted_apart_from_other_gate_changes():
                 reason=GATE_REASON_PREFIX + "DONE quote not found in the code after the change",
             ),
             RequirementStatus(req_id="REQ-003", status="MISSING", reason="no cap"),
+            RequirementStatus(
+                req_id="REQ-004",
+                status="MISSING",
+                reason=MODEL_NOT_VERIFIED_REASON_PREFIX + "maybe in another file",
+            ),
         ],
         undocumented_behaviour=[],
     )
 
+    # Only REQ-002 is a status the model could not prove; the two mappings are counted apart.
     assert baseline.count_gate_changes(check_result) == 1
     assert baseline.count_model_not_in_this_pr(check_result) == 1
+    assert baseline.count_model_not_verified(check_result) == 1
 
 
 def test_the_report_names_the_prompt_version_and_counts_the_mapping(capsys):
     run = baseline.CheckRun(
-        "case1", 1, "case1-1", {}, None, gate_change_count=0, model_not_in_this_pr_count=3
+        "case1",
+        1,
+        "case1-1",
+        {},
+        None,
+        gate_change_count=0,
+        model_not_in_this_pr_count=3,
+        model_not_verified_count=2,
     )
     result = baseline.ProviderResult("groq", "openai/gpt-oss-20b", runs=[run])
 
@@ -315,6 +376,6 @@ def test_the_report_names_the_prompt_version_and_counts_the_mapping(capsys):
 
     report = capsys.readouterr().out
     assert "## check_pr baseline: prompt v3," in report
-    assert "| Gate changes | Model NOT_IN_THIS_PR |" in report
+    assert "| Gate changes | Model NOT_IN_THIS_PR | Model NOT_VERIFIED |" in report
     [provider_row] = [line for line in report.splitlines() if line.startswith("| groq |")]
-    assert provider_row.endswith("| 0 | 3 |")
+    assert provider_row.endswith("| 0 | 3 | 2 |")

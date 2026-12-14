@@ -1,0 +1,106 @@
+"""NOT_VERIFIED: what the check did not find may sit in a file PRDrift never read (ADR-0015).
+
+The model sees only the files the noise filter kept. When it does not find a requirement there,
+the requirement may still be implemented in a file that was left out: a path the team ignores, an
+image, a scene or prefab, a file GitHub sent without a patch, or a file beyond GitHub's list of
+3000. Then MISSING would be a guess, so it becomes NOT_VERIFIED with those files named (the
+ADR-0003 rule: low confidence means "say so").
+
+Only files that can hold a feature count. A lock file, generated output and a file whose path or
+mode alone changed cannot, so a PR that updates package-lock.json still reports MISSING.
+Pure functions, no I/O.
+"""
+
+from dataclasses import dataclass
+
+from prdrift.domain.diff import (
+    DroppedFile,
+    DropReason,
+    FilteredFiles,
+    describe_unlisted_files,
+    name_dropped_files,
+)
+from prdrift.domain.models import CheckResult, RequirementStatus
+
+# Drop reasons of files that may hold a requirement's implementation.
+EVIDENCE_DROP_REASONS: frozenset[DropReason] = frozenset(
+    {"ignored_path", "binary_file", "serialized_asset", "no_patch"}
+)
+# Between the model's own reason and the files it could not see.
+NOT_VERIFIED_REASON_SEPARATOR = " | not verified: "
+
+
+@dataclass(frozen=True)
+class UnreadFiles:
+    """The changed files the check never read and that may hold a requirement's implementation."""
+
+    dropped_files: tuple[DroppedFile, ...]
+    # Changed files the code host did not list at all: their paths are unknown.
+    unlisted_file_count: int = 0
+
+    @property
+    def is_empty(self) -> bool:
+        """Say whether every file that could hold evidence was read."""
+        return not self.dropped_files and self.unlisted_file_count == 0
+
+
+def find_unread_files(filtered_files: FilteredFiles) -> UnreadFiles:
+    """Return the dropped and unlisted files that may hold evidence, in the filter's order."""
+    return UnreadFiles(
+        dropped_files=tuple(
+            dropped_file
+            for dropped_file in filtered_files.dropped_files
+            if dropped_file.reason in EVIDENCE_DROP_REASONS
+        ),
+        unlisted_file_count=filtered_files.unlisted_file_count,
+    )
+
+
+def describe_unread_files(unread_files: UnreadFiles) -> str:
+    """Return the unread files as one line: up to 10 named with their reasons, the rest counted."""
+    parts = []
+    if unread_files.dropped_files:
+        parts.append(
+            "it may sit in files PRDrift did not read: "
+            + name_dropped_files(unread_files.dropped_files)
+        )
+    if unread_files.unlisted_file_count > 0:
+        parts.append(describe_unlisted_files(unread_files.unlisted_file_count))
+    return "; ".join(parts)
+
+
+def mark_not_verified(check_result: CheckResult, unread_files: UnreadFiles) -> CheckResult:
+    """Return the result with every MISSING turned into NOT_VERIFIED when files were left unread.
+
+    DONE, CONTRADICTED and NEEDS_DECISION stay: they rest on code the check did read. The model's
+    reason is kept, and the unread files are named after it. Running it twice changes nothing.
+    """
+    if unread_files.is_empty:
+        return check_result
+    unread_text = describe_unread_files(unread_files)
+    statuses = []
+    for requirement_status in check_result.statuses:
+        if requirement_status.status == "MISSING":
+            statuses.append(
+                RequirementStatus(
+                    req_id=requirement_status.req_id,
+                    status="NOT_VERIFIED",
+                    reason=requirement_status.reason + NOT_VERIFIED_REASON_SEPARATOR + unread_text,
+                )
+            )
+        else:
+            statuses.append(requirement_status)
+    return CheckResult(
+        statuses=statuses, undocumented_behaviour=check_result.undocumented_behaviour
+    )
+
+
+def split_not_verified_reason(reason: str) -> tuple[str, str | None]:
+    """Return the model's own reason and the unread files of a NOT_VERIFIED reason.
+
+    The files are None when the reason has no separator, so any reason can be shown.
+    """
+    model_reason, separator, unread_text = reason.partition(NOT_VERIFIED_REASON_SEPARATOR)
+    if not separator:
+        return reason, None
+    return model_reason, unread_text

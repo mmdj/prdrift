@@ -45,6 +45,10 @@ NO_FILE = "/dev/null"
 # file, which is what almost every changed file has.
 DEFAULT_FILE_MODE = "100644"
 
+# How many dropped files a PR comment names; the rest are counted, so a PR of 3000 asset files
+# does not fill the comment with paths.
+MAX_NAMED_DROPPED_FILES = 10
+
 # Why the noise filter dropped a file. The PR comment names the reason next to the file.
 DropReason = Literal[
     # The path matches ignored_paths in .prdrift.yml: the team chose not to check it.
@@ -166,6 +170,24 @@ class FilteredFiles(BaseModel, frozen=True):
     # Changed files the code host did not list at all (GitHub lists at most 3000). Their paths
     # are unknown, so only the number can be reported.
     unlisted_file_count: int = 0
+
+
+def name_dropped_files(dropped_files: Sequence[DroppedFile]) -> str:
+    """Return up to 10 dropped files with their reasons and how many more, for a PR comment."""
+    named_files = [
+        f"{dropped_file.path} ({dropped_file.reason.replace('_', ' ')})"
+        for dropped_file in dropped_files[:MAX_NAMED_DROPPED_FILES]
+    ]
+    text = ", ".join(named_files)
+    more_count = len(dropped_files) - len(named_files)
+    if more_count > 0:
+        text += f", and {more_count} more"
+    return text
+
+
+def describe_unlisted_files(unlisted_file_count: int) -> str:
+    """Return the sentence that counts the changed files the code host did not list."""
+    return f"{unlisted_file_count} changed files were not listed by GitHub (it lists at most 3000)"
 
 
 def find_changed_line_ranges(patch: str) -> tuple[LineRange, ...]:
