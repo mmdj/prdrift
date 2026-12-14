@@ -8,7 +8,9 @@ What the API gives compared to local_git.get_code_change():
 - the diff is the same three-dot diff from the merge base that GitHub shows in "Files changed";
 - the PR JSON has no merge-base SHA, so merge_base_sha holds the tip of the base branch (`base.sha`);
 - a diff of more than about 300 files or 20 000 lines is refused with 406: DiffTooLargeError, and
-  the caller skips the PR (ADR-0015).
+  the caller skips the PR (ADR-0015);
+- the file list (list_pull_request_files()) still works for such a PR: up to 3000 files, each
+  with its own patch, except binary files and very large ones, where GitHub leaves it out.
 
 The token lives only in the client's default headers: it is never stored on the object, logged or
 put in an error message.
@@ -33,6 +35,13 @@ from prdrift.application.diff_source import (
 )
 from prdrift.application.publisher import Publisher, PullRequestComment
 from prdrift.config import check_repository_path
+from prdrift.domain.diff import (
+    ChangedFile,
+    ChangeKind,
+    LineRange,
+    PullRequestFiles,
+    find_changed_line_ranges,
+)
 from prdrift.domain.models import CodeChange
 from prdrift.domain.pull_request_comment import (
     PULL_REQUEST_COMMENT_MARKER,
@@ -52,6 +61,23 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 ITEMS_PER_PAGE = 100
 # GitHub lists at most 3000 files of a PR, whatever page is asked for.
 MAX_PULL_REQUEST_FILES = 3000
+# GitHub's file statuses and what they are in a git diff. "copied" is a new file made from another
+# one; "changed" is a change of the file mode only.
+CHANGE_KINDS: dict[str, ChangeKind] = {
+    "added": "added",
+    "removed": "deleted",
+    "modified": "modified",
+    "renamed": "renamed",
+    "copied": "added",
+    "changed": "modified",
+    "unchanged": "modified",
+}
+# Statuses where "changes": 0 means the content stayed as it was, so a missing patch hides nothing.
+# With any other status, a missing patch and zero changed lines is how GitHub shows a binary file.
+SAME_CONTENT_STATUSES = frozenset({"renamed", "copied", "changed", "unchanged"})
+# The git object id of an empty file: the same in every repository, because git computes it from
+# the content only. GitHub sends no patch for an empty file either, and this tells it from a binary.
+EMPTY_FILE_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 # The fallback search reads at most this many comments of a PR; the limit stops an endless loop.
 # Normally no search runs: the stored comment id is enough (ADR-0020).
 MAX_COMMENTS_READ = 3000
@@ -344,6 +370,33 @@ class GitHubClient(DiffSource, Publisher):
             diff=diff_response.text,
         )
 
+    def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
+        """Return the PR's changed files with their patches, up to 3000 (DiffSource)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        what = f"{repository}#{number}"
+        path = f"/repos/{repository}/pulls/{number}"
+
+        # The PR JSON says how many files the PR changed, so a list cut at 3000 is noticed.
+        pull_request = self.read_json(path, what)
+        file_infos = self.read_all_pages(f"{path}/files", what, MAX_PULL_REQUEST_FILES)
+        changed_files = tuple(convert_listed_file(file_info, what) for file_info in file_infos)
+        total_file_count = pull_request.get("changed_files")
+        # bool is a kind of int; a strange answer falls back to the files actually listed.
+        if isinstance(total_file_count, bool) or not isinstance(total_file_count, int):
+            total_file_count = len(changed_files)
+        if total_file_count > len(changed_files):
+            logger.warning(
+                "%s: GitHub listed %d of %d changed files; the rest are not read",
+                what,
+                len(changed_files),
+                total_file_count,
+            )
+        return PullRequestFiles(
+            changed_files=changed_files,
+            total_file_count=max(total_file_count, len(changed_files)),
+        )
+
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
         """Return the SHA of the PR's last commit as it is now (DiffSource)."""
         check_repository(repository)
@@ -537,6 +590,46 @@ class GitHubClient(DiffSource, Publisher):
             if published_comment is not None:
                 return published_comment
         return self.create_comment(repository, number, body, result_fingerprint)
+
+
+def convert_listed_file(file_info: dict[str, Any], what: str) -> ChangedFile:
+    """Turn one item of GitHub's PR file list into a ChangedFile; raise CodeHostError if broken.
+
+    GitHub leaves "patch" out of a binary file, an empty file and a file too large to show.
+    "changes" tells the large file apart (it counts changed lines), and the empty file has the
+    well-known git id of empty content.
+    """
+    path = file_info.get("filename")
+    status = file_info.get("status")
+    if not isinstance(path, str) or not path or not isinstance(status, str):
+        raise CodeHostError(f"GitHub sent a file without a name or a status for {what}")
+    change_kind = CHANGE_KINDS.get(status, "modified")
+    # previous_path means "the path before a rename". A copied file also names its source, but
+    # that source still exists, so it is not a previous path.
+    previous_path = file_info.get("previous_filename")
+    if not isinstance(previous_path, str) or previous_path == path or status == "copied":
+        previous_path = None
+    patch = file_info.get("patch")
+    if not isinstance(patch, str):
+        patch = None
+    is_binary = False
+    if patch is None and file_info.get("changes") == 0:
+        if status in SAME_CONTENT_STATUSES or file_info.get("sha") == EMPTY_FILE_SHA:
+            # A pure rename, a mode change or an empty file: read in full, there is just no hunk.
+            patch = ""
+        else:
+            is_binary = True
+    changed_line_ranges: tuple[LineRange, ...] = ()
+    if patch:
+        changed_line_ranges = find_changed_line_ranges(patch)
+    return ChangedFile(
+        path=path,
+        previous_path=previous_path,
+        change_kind=change_kind,
+        is_binary=is_binary,
+        changed_line_ranges=changed_line_ranges,
+        patch=patch,
+    )
 
 
 def is_own_comment(comment: dict[str, Any], own_login: str) -> bool:

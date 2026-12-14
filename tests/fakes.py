@@ -25,6 +25,7 @@ from prdrift.application.snapshot_store import (
     SnapshotStore,
 )
 from prdrift.domain.checklist import JudgedStatus
+from prdrift.domain.diff import PullRequestFiles
 from prdrift.domain.models import Category, CodeChange, Requirement, RequirementDecision, Snapshot
 from prdrift.domain.requirements import make_quote_key
 
@@ -111,8 +112,10 @@ class FakeGitHubClient(DiffSource, Publisher):
         change_error: Exception | None = None,
         publish_error: Exception | None = None,
         current_head_sha: str | None = None,
+        pull_request_files: PullRequestFiles | None = None,
     ) -> None:
         self.code_change = code_change
+        self.pull_request_files = pull_request_files
         self.files = files or {}
         self.file_errors = file_errors or {}
         self.change_error = change_error
@@ -138,6 +141,11 @@ class FakeGitHubClient(DiffSource, Publisher):
             raise self.change_error
         assert self.code_change is not None, "this test did not expect a change to be read"
         return self.code_change
+
+    def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
+        """Return the fixed file list."""
+        assert self.pull_request_files is not None, "this test did not expect a file list"
+        return self.pull_request_files
 
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
         """Return the head the PR has now: current_head_sha, or the head of code_change."""

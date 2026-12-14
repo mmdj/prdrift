@@ -11,6 +11,7 @@ from abc import abstractmethod
 from datetime import datetime
 from typing import Protocol
 
+from prdrift.domain.diff import PullRequestFiles
 from prdrift.domain.models import CodeChange
 
 
@@ -49,6 +50,15 @@ class DiffSource(Protocol):
     @abstractmethod
     def get_pull_request_change(self, repository: str, number: int) -> CodeChange:
         """Return the PR's diff from its base and its changed files; raise a CodeHostError."""
+        ...
+
+    @abstractmethod
+    def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
+        """Return the PR's changed files with their own patches; raise a CodeHostError.
+
+        Works also for a PR too large for one diff (ADR-0015); a list cut by the code host says
+        so through total_file_count.
+        """
         ...
 
     @abstractmethod

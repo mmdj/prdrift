@@ -30,7 +30,12 @@ def test_an_added_file_has_every_line_changed():
     )
 
     assert parse_unified_diff(diff) == [
-        ChangedFile(path="src/billing.py", change_kind="added", changed_line_ranges=((1, 3),))
+        ChangedFile(
+            path="src/billing.py",
+            change_kind="added",
+            changed_line_ranges=((1, 3),),
+            patch="@@ -0,0 +1,3 @@\n+def total(items):\n+    return sum(items)\n+",
+        )
     ]
 
 
@@ -132,7 +137,12 @@ def test_a_deleted_file_keeps_its_old_path_and_has_no_changed_lines():
     )
 
     assert parse_unified_diff(diff) == [
-        ChangedFile(path="src/old.py", change_kind="deleted", changed_line_ranges=())
+        ChangedFile(
+            path="src/old.py",
+            change_kind="deleted",
+            changed_line_ranges=(),
+            patch="@@ -1,2 +0,0 @@\n-import os\n-print(os.name)",
+        )
     ]
 
 

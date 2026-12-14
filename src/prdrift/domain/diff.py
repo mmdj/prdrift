@@ -2,11 +2,20 @@
 
 A unified diff is the text "git diff" prints and GitHub returns for a PR. Retrieval needs two facts
 from it per file: whether the file still exists as text at the head commit, and which lines of that
-version the PR added or changed, so that the code around them can be preferred. The noise filter
-over this list of files (ADR-0015) belongs here too.
+version the PR added or changed, so that the code around them can be preferred.
+
+The noise filter over this list of files (ADR-0015) is here too: it drops the files a check
+should not read (ignored_paths, lock files, generated files, binaries, serialized assets, files
+with no changed line) and says why for each one, so the PR comment can list what was not read.
+
+Paths from GitHub always use "/", on every operating system, so they are matched as PurePosixPath:
+it works on the text only and never looks at the disk. full_match reads "*" as "inside one folder"
+and "**" as "any number of folders"; fnmatch would let "*" cross "/" and catch nested files.
 """
 
 import re
+from collections.abc import Sequence
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel
@@ -30,6 +39,84 @@ HEADER_PATHS_PATTERN = re.compile(rf"({QUOTED_PATH_PATTERN}|\S+) ({QUOTED_PATH_P
 PATH_ESCAPES = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r"}
 NO_FILE = "/dev/null"
 
+# Why the noise filter dropped a file. The PR comment names the reason next to the file.
+DropReason = Literal[
+    # The path matches ignored_paths in .prdrift.yml: the team chose not to check it.
+    "ignored_path",
+    # A dependency lock file: written by a package manager, not by a person.
+    "lock_file",
+    # Minified, compiled or code-generated output: its source is checked, not the output.
+    "generated_file",
+    # Images, fonts, archives, compiled libraries: no text lines to read.
+    "binary_file",
+    # Scene, prefab and animation files of game engines: mostly numbers and internal IDs.
+    "serialized_asset",
+    # GitHub sent no patch for a changed file (too large to show): the file was not read.
+    "no_patch",
+    # Only the path or the file mode changed: there is no changed line to check.
+    "no_changed_lines",
+]
+
+# Every "*.lock" file (yarn.lock, uv.lock, poetry.lock, Cargo.lock, Podfile.lock) is written and
+# updated by a package manager, not by a person.
+LOCK_FILE_SUFFIX = ".lock"
+# Lock files whose names do not end with ".lock".
+LOCK_FILE_NAMES = frozenset({"go.sum", "package-lock.json", "packages.lock.json", "pnpm-lock.yaml"})
+# Endings of file names that tools generate from a readable source, which stays in the check.
+# Compared with the end of the lower-case name, so endings with two dots ("_pb2.py", ".min.js")
+# work too. ".designer.cs" is not here on purpose: WinForms keeps the form a developer drew in
+# that file, so a UI requirement may be implemented only there.
+GENERATED_FILE_ENDINGS = (
+    ".min.js",
+    ".min.css",
+    ".js.map",
+    ".css.map",
+    "_pb2.py",
+    "_pb2.pyi",
+    "_pb2_grpc.py",
+    ".pb.go",
+    ".pb.cc",
+    ".pb.h",
+    ".pb.swift",
+    ".g.dart",
+    ".freezed.dart",
+    ".g.cs",
+    ".generated.cs",
+)
+BINARY_FILE_SUFFIXES = frozenset(
+    {
+        # Images and design files.
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff", ".psd",
+        ".tga", ".exr", ".hdr",
+        # Documents, archives and packages.
+        ".pdf", ".zip", ".gz", ".tgz", ".tar", ".7z", ".rar", ".jar", ".whl", ".nupkg",
+        # Compiled code.
+        ".exe", ".dll", ".so", ".dylib", ".a", ".o", ".lib", ".class", ".pyc", ".wasm",
+        # Fonts.
+        ".ttf", ".otf", ".woff", ".woff2", ".eot",
+        # Sound, video and 3D models.
+        ".mp3", ".wav", ".ogg", ".mp4", ".mov", ".avi", ".webm", ".fbx", ".blend", ".obj",
+    }
+)  # fmt: skip
+# Serialized game engine assets (Unity). ".asset" and ".json" are kept on purpose: numbers and
+# limits of a feature often live there (ADR-0015, decision 5).
+SERIALIZED_ASSET_SUFFIXES = frozenset(
+    {
+        ".prefab",
+        ".unity",
+        ".anim",
+        ".controller",
+        ".overridecontroller",
+        ".meta",
+        ".mat",
+        ".mask",
+        ".physicmaterial",
+        ".playable",
+        ".spriteatlas",
+        ".lighting",
+    }
+)
+
 
 class ChangedFile(BaseModel, frozen=True):
     """One file of a diff: its path at the head, how it changed and which of its lines."""
@@ -44,6 +131,35 @@ class ChangedFile(BaseModel, frozen=True):
     # Lines of the head version that the PR added or changed, sorted, without overlaps. Where lines
     # were only removed, the line before and the line after the gap count as changed.
     changed_line_ranges: tuple[LineRange, ...] = ()
+    # The hunks of this file, from its first "@@" line, without the file headers: the "patch"
+    # GitHub sends per file. "" when the file has no hunk (a pure rename, a mode change, a binary
+    # file); None when the patch was never read (GitHub leaves it out for very large files).
+    patch: str | None = ""
+
+
+class PullRequestFiles(BaseModel, frozen=True):
+    """The changed files a code host listed for a PR, and how many the PR changed in all."""
+
+    changed_files: tuple[ChangedFile, ...]
+    # The code host's own count; more than len(changed_files) when its list stopped early.
+    total_file_count: int
+
+
+class DroppedFile(BaseModel, frozen=True):
+    """A changed file the noise filter left out of the check, and why."""
+
+    path: str
+    reason: DropReason
+
+
+class FilteredFiles(BaseModel, frozen=True):
+    """The result of the noise filter: files to check, files left out and files never listed."""
+
+    kept_files: tuple[ChangedFile, ...]
+    dropped_files: tuple[DroppedFile, ...]
+    # Changed files the code host did not list at all (GitHub lists at most 3000). Their paths
+    # are unknown, so only the number can be reported.
+    unlisted_file_count: int = 0
 
 
 def find_changed_line_ranges(patch: str) -> tuple[LineRange, ...]:
@@ -172,7 +288,20 @@ def parse_file_section(section: list[str]) -> ChangedFile | None:
         change_kind=change_kind,
         is_binary=is_binary,
         changed_line_ranges=find_changed_line_ranges("\n".join(section)),
+        patch=read_hunks(section),
     )
+
+
+def read_hunks(section: list[str]) -> str:
+    """Return the lines of a file section from its first "@@" line on, or "" with no hunk.
+
+    Like GitHub's per-file patch, it has no newline at the end. A hunk line never is empty (it
+    starts with "+", "-", " " or "\\"), so only the line end of the diff itself is removed.
+    """
+    for index, line in enumerate(section):
+        if line.startswith("@@"):
+            return "\n".join(section[index:]).rstrip("\n")
+    return ""
 
 
 def read_header_paths(header: str) -> tuple[str | None, str | None]:
@@ -232,3 +361,80 @@ def unquote_git_path(text: str) -> str:
             path_bytes.extend(PATH_ESCAPES.get(escaped, escaped).encode("utf-8"))
             index += 2
     return path_bytes.decode("utf-8", errors="replace")
+
+
+def matches_any_pattern(file_path: str, patterns: Sequence[str]) -> bool:
+    """Say whether a repository path matches at least one glob pattern."""
+    path = PurePosixPath(file_path)
+    return any(path.full_match(pattern) for pattern in patterns)
+
+
+def find_noise_reason(file_path: str) -> DropReason | None:
+    """Return why a path is noise by its name alone, or None for a file worth reading."""
+    file_name = PurePosixPath(file_path).name.lower()
+    suffix = PurePosixPath(file_name).suffix
+    if file_name in LOCK_FILE_NAMES or suffix == LOCK_FILE_SUFFIX:
+        return "lock_file"
+    if file_name.endswith(GENERATED_FILE_ENDINGS):
+        return "generated_file"
+    if suffix in BINARY_FILE_SUFFIXES:
+        return "binary_file"
+    if suffix in SERIALIZED_ASSET_SUFFIXES:
+        return "serialized_asset"
+    return None
+
+
+def find_drop_reason(changed_file: ChangedFile, ignored_paths: Sequence[str]) -> DropReason | None:
+    """Return why the noise filter drops this file, or None when the check should read it.
+
+    The team's own ignored_paths come first, so the comment names the rule the team wrote.
+    """
+    if matches_any_pattern(changed_file.path, ignored_paths):
+        return "ignored_path"
+    noise_reason = find_noise_reason(changed_file.path)
+    if noise_reason is not None:
+        return noise_reason
+    if changed_file.is_binary:
+        return "binary_file"
+    if changed_file.patch is None:
+        return "no_patch"
+    # An added file with no hunk is empty and a deleted one is gone: both are real changes, which
+    # a requirement may ask for. Only a modified or renamed file without hunks changed no line.
+    # Both facts are asked, so a file built with changed lines but without its patch text stays.
+    has_no_hunks = "@@" not in changed_file.patch
+    has_no_changed_lines = not changed_file.changed_line_ranges
+    if (
+        changed_file.change_kind in ("modified", "renamed")
+        and has_no_hunks
+        and has_no_changed_lines
+    ):
+        return "no_changed_lines"
+    return None
+
+
+def filter_changed_files(
+    changed_files: Sequence[ChangedFile],
+    ignored_paths: Sequence[str],
+    total_file_count: int | None = None,
+) -> FilteredFiles:
+    """Split a PR's changed files into the ones to check and the dropped ones (ADR-0015).
+
+    total_file_count is how many files the PR changed by the code host's count; when it is more
+    than the files given, the rest were never listed and are reported as a number.
+    """
+    kept_files: list[ChangedFile] = []
+    dropped_files: list[DroppedFile] = []
+    for changed_file in changed_files:
+        reason = find_drop_reason(changed_file, ignored_paths)
+        if reason is None:
+            kept_files.append(changed_file)
+        else:
+            dropped_files.append(DroppedFile(path=changed_file.path, reason=reason))
+    unlisted_file_count = 0
+    if total_file_count is not None:
+        unlisted_file_count = max(total_file_count - len(changed_files), 0)
+    return FilteredFiles(
+        kept_files=tuple(kept_files),
+        dropped_files=tuple(dropped_files),
+        unlisted_file_count=unlisted_file_count,
+    )

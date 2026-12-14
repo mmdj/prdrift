@@ -20,6 +20,7 @@ from prdrift.application.diff_source import (
     UnusableFileError,
 )
 from prdrift.application.publisher import Publisher, PullRequestComment
+from prdrift.domain.diff import PullRequestFiles
 from prdrift.domain.pull_request_comment import (
     PULL_REQUEST_COMMENT_MARKER,
     make_result_fingerprint,
@@ -820,3 +821,214 @@ def test_head_sha_that_is_not_text_is_a_clear_error() -> None:
 
     with make_client(handler) as client, pytest.raises(CodeHostError, match="no head commit"):
         client.get_pull_request_head_sha(REPOSITORY, 1)
+
+
+def serve_listed_files(
+    file_pages: list[list[dict[str, Any]]], changed_file_count: Any
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Return a handler with a PR that says it changed changed_file_count files, and its pages."""
+    pull_request = read_fixture_json("pull_request.json")
+    pull_request["changed_files"] = changed_file_count
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == PULL_REQUEST_PATH:
+            return httpx.Response(200, json=pull_request)
+        if request.url.path == f"{PULL_REQUEST_PATH}/files":
+            page = int(request.url.params["page"])
+            if page > len(file_pages):
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json=file_pages[page - 1])
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return handler
+
+
+def list_files(
+    file_infos: list[dict[str, Any]], changed_file_count: int | None = None
+) -> PullRequestFiles:
+    """Serve file_infos as one page and return what the client lists."""
+    if changed_file_count is None:
+        changed_file_count = len(file_infos)
+    handler = serve_listed_files([file_infos], changed_file_count)
+    with make_client(handler) as client:
+        return client.list_pull_request_files(REPOSITORY, 1)
+
+
+def test_listed_files_carry_their_patch_and_changed_lines():
+    handler = PullRequestServer()
+    with make_client(handler) as client:
+        listed = client.list_pull_request_files(REPOSITORY, 1)
+
+    code_file, logo = listed.changed_files
+    assert code_file.path == "pricing.py"
+    assert code_file.change_kind == "modified"
+    assert code_file.patch is not None
+    assert code_file.patch.startswith("@@ -1,4 +1,8 @@")
+    assert code_file.changed_line_ranges == ((4, 7),)
+    # No patch and no changed line on an added file: GitHub's way to show a binary file.
+    assert logo.path == "assets/logo.png"
+    assert logo.is_binary
+    assert logo.patch is None
+    # The file list is read without asking for the diff, so a 406 cannot stop it.
+    accept_headers = {request.headers["accept"] for request in handler.requests}
+    assert accept_headers == {github.JSON_MEDIA_TYPE}
+
+
+def test_listed_files_are_read_over_three_pages():
+    pages = [[make_file(number) for number in range(first, first + 100)] for first in (0, 100)]
+    pages.append([make_file(number) for number in range(200, 250)])
+    handler = serve_listed_files(pages, 250)
+    with make_client(handler) as client:
+        listed = client.list_pull_request_files(REPOSITORY, 1)
+
+    assert [changed_file.path for changed_file in listed.changed_files] == [
+        f"src/file_{number}.py" for number in range(250)
+    ]
+    assert listed.total_file_count == 250
+
+
+@pytest.mark.parametrize(("changed_file_count", "expected_total"), [(3000, 3000), (3500, 3500)])
+def test_a_list_cut_at_3000_keeps_the_count_of_the_rest(changed_file_count, expected_total, caplog):
+    requested_pages: list[int] = []
+    files_handler = serve_file_pages(5000, requested_pages)
+    pull_request = read_fixture_json("pull_request.json")
+    pull_request["changed_files"] = changed_file_count
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == PULL_REQUEST_PATH:
+            return httpx.Response(200, json=pull_request)
+        return files_handler(request)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="prdrift.adapters.vcs.github"),
+        make_client(handler) as client,
+    ):
+        listed = client.list_pull_request_files(REPOSITORY, 1)
+
+    assert len(listed.changed_files) == 3000
+    assert listed.total_file_count == expected_total
+    assert requested_pages == list(range(1, 31))
+    cut_warning = f"GitHub listed 3000 of {changed_file_count} changed files"
+    # The warning is there only when files were really left out.
+    assert (cut_warning in caplog.text) == (changed_file_count > 3000)
+
+
+def test_an_added_empty_file_is_read_in_full_not_called_binary():
+    # GitHub sends no patch and no changed line for an empty file, like for a binary one.
+    empty_file = {
+        "filename": "pkg/__init__.py",
+        "status": "added",
+        "changes": 0,
+        "sha": github.EMPTY_FILE_SHA,
+    }
+
+    [changed_file] = list_files([empty_file]).changed_files
+
+    assert changed_file.patch == ""
+    assert not changed_file.is_binary
+    assert changed_file.change_kind == "added"
+
+
+def test_an_added_file_without_patch_and_another_sha_is_binary():
+    image = {"filename": "assets/photo", "status": "added", "changes": 0, "sha": "a1b2c3"}
+
+    [changed_file] = list_files([image]).changed_files
+
+    assert changed_file.is_binary
+    assert changed_file.patch is None
+
+
+def test_a_copied_file_has_no_previous_path():
+    # The source of a copy still exists; previous_path is only for the path before a rename.
+    copied_file = {
+        "filename": "src/copy.py",
+        "previous_filename": "src/original.py",
+        "status": "copied",
+        "patch": "@@ -1 +1 @@\n-a\n+b",
+    }
+
+    [changed_file] = list_files([copied_file]).changed_files
+
+    assert changed_file.change_kind == "added"
+    assert changed_file.previous_path is None
+
+
+def test_a_large_text_file_without_patch_is_not_called_binary():
+    large_file = {"filename": "src/table.py", "status": "modified", "changes": 40000}
+
+    [changed_file] = list_files([large_file]).changed_files
+
+    assert changed_file.patch is None
+    assert not changed_file.is_binary
+
+
+@pytest.mark.parametrize("status", ["renamed", "changed"])
+def test_a_rename_or_mode_change_without_changes_is_read_in_full(status):
+    file_info = {
+        "filename": "src/new name.py",
+        "previous_filename": "src/old name.py",
+        "status": status,
+        "changes": 0,
+    }
+
+    [changed_file] = list_files([file_info]).changed_files
+
+    assert changed_file.patch == ""
+    assert not changed_file.is_binary
+    assert changed_file.changed_line_ranges == ()
+
+
+def test_statuses_map_to_git_change_kinds():
+    statuses = ["added", "removed", "modified", "renamed", "copied", "changed", "something_new"]
+    file_infos = [
+        {"filename": f"src/{status}.py", "status": status, "patch": "@@ -1 +1 @@\n+x = 1"}
+        for status in statuses
+    ]
+
+    listed = list_files(file_infos)
+
+    assert [changed_file.change_kind for changed_file in listed.changed_files] == [
+        "added",
+        "deleted",
+        "modified",
+        "renamed",
+        "added",
+        "modified",
+        "modified",
+    ]
+
+
+def test_unicode_and_spaces_in_listed_paths_stay_as_they_are():
+    file_info = {
+        "filename": "docs/ガイド del usuario.md",
+        "previous_filename": "docs/old guide.md",
+        "status": "renamed",
+        "patch": "@@ -1 +1 @@\n-a\n+b",
+    }
+
+    [changed_file] = list_files([file_info]).changed_files
+
+    assert changed_file.path == "docs/ガイド del usuario.md"
+    assert changed_file.previous_path == "docs/old guide.md"
+
+
+def test_a_listed_file_without_a_name_is_an_error():
+    with pytest.raises(CodeHostError, match="without a name"):
+        list_files([{"status": "modified", "patch": "@@ -1 +1 @@"}])
+
+
+@pytest.mark.parametrize("changed_file_count", ["many", None, True, 0])
+def test_a_strange_or_low_file_count_falls_back_to_the_listed_files(changed_file_count):
+    handler = serve_listed_files([[make_file(1), make_file(2)]], changed_file_count)
+    with make_client(handler) as client:
+        listed = client.list_pull_request_files(REPOSITORY, 1)
+
+    assert listed.total_file_count == 2
+
+
+def test_bad_arguments_are_refused_before_any_request():
+    with make_client(PullRequestServer()) as client:
+        with pytest.raises(ValueError):
+            client.list_pull_request_files("not a repository", 1)
+        with pytest.raises(ValueError):
+            client.list_pull_request_files(REPOSITORY, 0)
