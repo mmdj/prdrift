@@ -75,7 +75,7 @@ class RunProgress:
         """Remember the head commit and the size of the diff, but not the diff.
 
         Not the base commit: base_sha is the commit the config and the PRDs were read at, and
-        code_change knows only the base commit that the PR names, which may be older.
+        code_change does not know it.
         """
         self.head_sha = code_change.head_sha
         self.diff_hash = compute_sha256(code_change.diff.encode("utf-8"))

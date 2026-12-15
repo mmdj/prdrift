@@ -172,13 +172,12 @@ class DocumentCheckResult(BaseModel):
 
 
 class PullRequestRefs(BaseModel):
-    """The branches and commits of a PR, without its diff: enough to read its config first."""
+    """The branches and the head commit of a PR, without its diff."""
 
     model_config = ConfigDict(frozen=True)
 
     base_ref: str
     head_ref: str
-    merge_base_sha: str
     head_sha: str
 
 
@@ -190,9 +189,6 @@ class CodeChange(BaseModel):
     # Branch names as the user gave them, e.g. "main" and "feature/discount".
     base_ref: str
     head_ref: str
-    # The commit where the head branch started from the base branch. From GitHub it is the base
-    # commit that the PR names, because the PR JSON has no merge base (adapters/vcs/github.py).
-    merge_base_sha: str
     head_sha: str
     # A tuple, not a list, for the same reason as in Snapshot: frozen=True does not freeze a list.
     changed_files: tuple[str, ...]

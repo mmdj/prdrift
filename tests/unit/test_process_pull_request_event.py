@@ -149,7 +149,6 @@ def make_code_change(diff=DIFF, changed_files=("src/pricing.py",)):
     return CodeChange(
         base_ref="main",
         head_ref="feature",
-        merge_base_sha=BASE_SHA,
         head_sha=HEAD_SHA,
         changed_files=changed_files,
         diff=diff,
@@ -161,6 +160,8 @@ def make_github(config_text=CONFIG_TEXT, **fields):
     if config_text is not None:
         files[(CONFIG_PATH, BASE_SHA)] = config_text
     fields.setdefault("code_change", make_code_change())
+    # The base branch did not move, unless a test gives another commit.
+    fields.setdefault("base_branch_head_sha", BASE_SHA)
     return FakeGitHubClient(files=files, **fields)
 
 
@@ -551,14 +552,22 @@ def test_repository_without_a_config_publishes_nothing_and_reads_no_diff(tmp_pat
     assert llm_client.call_count == 0
 
 
+def assert_nothing_was_read(github):
+    """Check that the run stopped before any request to GitHub."""
+    assert github.refs_requests == []
+    assert github.branch_requests == []
+    assert github.file_requests == []
+    assert github.change_requests == []
+    assert github.file_list_requests == []
+
+
 def test_draft_does_nothing_at_all(tmp_path, llm_client):
     github = make_github()
 
     run_event(github, llm_client, tmp_path, event=make_pull_request_event(draft=True))
 
     assert github.published == []
-    assert github.file_requests == []
-    assert github.change_requests == []
+    assert_nothing_was_read(github)
     assert llm_client.call_count == 0
 
 
@@ -579,7 +588,7 @@ def test_trigger_switched_off_in_the_config_publishes_nothing(tmp_path, llm_clie
     assert llm_client.call_count == 0
 
 
-def test_comment_command_reads_the_base_commit_from_the_pull_request(tmp_path, llm_client):
+def test_comment_command_reads_the_settings_at_the_head_of_the_base_branch(tmp_path, llm_client):
     github = make_github()
 
     run_event(github, llm_client, tmp_path, event=make_comment_event())
@@ -596,7 +605,7 @@ def test_comment_command_from_a_stranger_does_nothing(tmp_path, llm_client):
     run_event(github, llm_client, tmp_path, event=make_comment_event("NONE"))
 
     assert github.published == []
-    assert github.change_requests == []
+    assert_nothing_was_read(github)
     assert llm_client.call_count == 0
 
 
@@ -1531,7 +1540,32 @@ def test_a_decision_command_from_a_stranger_does_nothing(tmp_path, llm_client):
 
     assert store.saved_decisions == []
     assert github.published == []
+    assert_nothing_was_read(github)
     assert llm_client.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ("/drift approve pricing REQ-002", "accepted"),
+        ("/drift reject pricing REQ-002", "not_a_requirement"),
+    ],
+)
+def test_a_decision_command_reads_the_config_at_the_head_of_a_moved_base_branch(
+    tmp_path, llm_client, command, decision
+):
+    # The config names "pricing" only since the base branch moved: at BASE_SHA the command
+    # would decide nothing.
+    moved_base_sha = "d" * 40
+    github = make_github(base_branch_head_sha=moved_base_sha)
+    github.files[(CONFIG_PATH, moved_base_sha)] = REGISTERED_CONFIG_TEXT
+    store, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+
+    run_event(github, llm_client, tmp_path, event=make_comment_event(body=command), storage=storage)
+
+    assert [saved[1:3] for saved in store.saved_decisions] == [("REQ-002", decision)]
+    assert github.branch_requests == [(REPOSITORY, "main")]
+    assert github.file_requests == [(REPOSITORY, CONFIG_PATH, moved_base_sha)]
 
 
 def test_a_decision_for_a_name_not_in_the_config_is_said_above_the_check(tmp_path, llm_client):

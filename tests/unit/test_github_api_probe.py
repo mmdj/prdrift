@@ -170,7 +170,6 @@ def test_code_change_skips_files_without_patch():
         "@@ -1 +1 @@\n-old\n+new\n"
     )
     assert code_change.base_ref == "3.14"
-    assert code_change.merge_base_sha == "base-sha"
     assert code_change.head_sha == "head-sha"
 
 

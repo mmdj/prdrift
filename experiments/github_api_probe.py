@@ -11,7 +11,7 @@ the PR and one per page of files (100 files per page). GitHub lists at most 3000
 
 What the API gives compared to local_git.get_code_change() (printed at the end as a CodeChange):
 - no merge-base SHA: `base.sha` is a commit of the base branch, not always its tip and not always
-  the commit the PR branch started from, so the CodeChange gets a different value in merge_base_sha;
+  the commit the PR branch started from, so the CodeChange does not hold it;
 - gaps in the diff: files without `patch` (binary, very large, pure renames) are skipped;
 - a thinner diff: `patch` has no `diff --git`, `index` or mode lines, so the probe rebuilds the
   first three header lines; file modes and blob hashes are lost.
@@ -164,8 +164,6 @@ def build_code_change(pull_request: dict[str, Any], files: list[dict[str, Any]])
     return CodeChange(
         base_ref=pull_request["base"]["ref"],
         head_ref=pull_request["head"]["ref"],
-        # Not the merge base: the PR JSON has no merge-base SHA (see the module docstring).
-        merge_base_sha=pull_request["base"]["sha"],
         head_sha=pull_request["head"]["sha"],
         changed_files=tuple(changed_file["filename"] for changed_file in files),
         diff="".join(make_file_diff(changed_file) for changed_file in files_with_patch),

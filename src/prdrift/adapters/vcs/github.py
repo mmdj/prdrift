@@ -6,9 +6,9 @@ access token (PRDRIFT_GITHUB_TOKEN; the GitHub App replaces it at M7).
 
 What the API gives compared to local_git.get_code_change():
 - the diff is the same three-dot diff from the merge base that GitHub shows in "Files changed";
-- the PR JSON has no merge-base SHA, so merge_base_sha holds its `base.sha`. This is not the tip of
-  the base branch either: GitHub can keep an old commit there after the branch moved, even after a
-  new push to the PR, and its docs do not say when it changes. get_branch_head_sha() gives the tip;
+- the PR JSON's `base.sha` is never used. It is not always the tip of the base branch: GitHub can
+  keep an old commit there after the branch moved, even after a new push to the PR, and its docs do
+  not say when it changes. get_branch_head_sha() gives the tip;
 - a diff of more than about 300 files or 20 000 lines is refused with 406: DiffTooLargeError, and
   the caller builds the diff from the file list instead (ADR-0015);
 - the file list (list_pull_request_files()) still works for such a PR: up to 3000 files, each
@@ -369,7 +369,7 @@ class GitHubClient(DiffSource, Publisher):
         )
 
     def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
-        """Return the PR's branches and commits from the PR JSON alone (DiffSource)."""
+        """Return the PR's branches and head commit from the PR JSON alone (DiffSource)."""
         check_repository(repository)
         check_pull_request_number(number)
         what = f"{repository}#{number}"
@@ -617,12 +617,10 @@ class GitHubClient(DiffSource, Publisher):
 
 
 def convert_pull_request_refs(pull_request: dict[str, Any]) -> PullRequestRefs:
-    """Return the branches and commits of a PR from its JSON."""
+    """Return the branches and the head commit of a PR from its JSON."""
     return PullRequestRefs(
         base_ref=pull_request["base"]["ref"],
         head_ref=pull_request["head"]["ref"],
-        # Not the merge base: the PR JSON has none (see the module docstring).
-        merge_base_sha=pull_request["base"]["sha"],
         head_sha=pull_request["head"]["sha"],
     )
 

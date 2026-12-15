@@ -60,7 +60,6 @@ def github_client() -> FakeGitHubClient:
         code_change=CodeChange(
             base_ref="main",
             head_ref="feature",
-            merge_base_sha=BASE_SHA,
             head_sha="a" * 40,
             changed_files=("src/app.py",),
             diff=(
@@ -71,6 +70,7 @@ def github_client() -> FakeGitHubClient:
                 "+print(1)\n"
             ),
         ),
+        base_branch_head_sha=BASE_SHA,
         files={
             (".prdrift.yml", BASE_SHA): "documents:\n  - prd: docs/p.md\n    paths: ['src/**']\n",
             ("docs/p.md", BASE_SHA): "Rule.\n",

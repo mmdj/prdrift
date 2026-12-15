@@ -262,8 +262,8 @@ flowchart TD
     c_head --> c_diff["run_git: diff --no-color --no-ext-diff --no-textconv<br/>{merge_base} {head}"]
     c_diff --> c_names["run_git: diff --name-only {merge_base} {head}"]
     c_mb -->|"git fails or is missing"| c_err2(["GitCommandError with git's message"])
-    c_names --> c_model["domain/models.py<br/>CodeChange: SHAs, changed_files, diff"]
-    c_model --> c_out(["SHAs, changed files, then the diff"])
+    c_names --> c_model["domain/models.py<br/>CodeChange: both refs, head_sha, changed_files, diff"]
+    c_model --> c_out(["head sha, changed files, then the diff"])
 ```
 
 ## Flow D — webhook (`entrypoints/api/webhooks.py`, `application/ingest_webhook.py`, PRD F-06, F-12, F-14)
@@ -382,7 +382,7 @@ logged or put in a message. Every request waits at most 30 s (opening the connec
 `local_git.py` does not implement `DiffSource` yet: it reads two branches, not a PR by number.
 `get_file_text()` is described in "Linking and triggers". `get_pull_request_head_sha()` reads only
 the PR JSON (`head.sha`): Flow D asks it just before publishing. `get_pull_request_refs()` reads the
-same JSON for both branches and commits. `get_branch_head_sha()` reads
+same JSON for both branch names and the head commit. `get_branch_head_sha()` reads
 `GET /repos/{r}/git/ref/heads/{branch}`: Flow D reads the config and the PRDs at that commit, because
 the PR's `base.sha` can be older than the base branch. `list_pull_request_files()` asks no diff, so a `406` cannot
 stop it; `read_pull_request_diff()` calls both when it assembles the diff (ADR-0015).
@@ -397,8 +397,8 @@ flowchart TD
     v_pr --> v_diff["same path, Accept: application/vnd.github.diff"]
     v_diff -->|"406"| v_large(["DiffTooLargeError: the caller assembles the diff<br/>from the file list (ADR-0015)"])
     v_diff --> v_files["GET /pulls/{n}/files, 100 per page,<br/>until a short page or 3000 files"]
-    v_files --> v_change(["CodeChange: merge_base_sha = base.sha<br/>(the PR JSON has no merge base), changed_files, diff"])
-    v_caller -->|"get_pull_request_refs(repository, number)"| v_refs(["same checks; GET /repos/{r}/pulls/{n} (JSON) only:<br/>PullRequestRefs: base and head ref, merge_base_sha = base.sha, head_sha"])
+    v_files --> v_change(["CodeChange: base and head ref, head_sha, changed_files, diff"])
+    v_caller -->|"get_pull_request_refs(repository, number)"| v_refs(["same checks; GET /repos/{r}/pulls/{n} (JSON) only:<br/>PullRequestRefs: base and head ref, head_sha"])
     v_caller -->|"list_pull_request_files(repository, number)"| v_list_pr["same checks; GET /repos/{r}/pulls/{n} (JSON):<br/>changed_files = the PR's file count"]
     v_list_pr --> v_list_files["GET /pulls/{n}/files, 100 per page,<br/>until a short page or 3000 files"]
     v_list_files --> v_convert["convert_listed_file(): status → change_kind,<br/>patch: remove_windows_line_ends(), → changed_line_ranges;<br/>no patch + 0 changes: binary, or read in full<br/>for renamed / copied / changed and an empty file<br/>(sha = EMPTY_FILE_SHA); copied: no previous_path;<br/>no patch + changes: patch None (not read)"]

@@ -186,7 +186,6 @@ def test_check_with_repo_reads_the_diff_from_git(tmp_path, monkeypatch, capsys):
         return CodeChange(
             base_ref=base_ref,
             head_ref=head_ref,
-            merge_base_sha="a" * 40,
             head_sha="b" * 40,
             changed_files=("shop/discount.py",),
             diff=DIFF_TEXT,

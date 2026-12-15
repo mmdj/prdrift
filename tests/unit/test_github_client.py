@@ -179,8 +179,6 @@ def test_diff_and_files_are_read_into_a_code_change():
     assert code_change.base_ref == "main"
     assert code_change.head_ref == "case2-missing-cap"
     assert code_change.head_sha == "bb75076e0f3a6c1d2b4e5f60718293a4b5c6d7e8"
-    # The PR JSON has no merge base; the PR's base.sha stands in for it.
-    assert code_change.merge_base_sha == "ff5664b306b740eccca35407c8336783afa838d8"
     # A file without a patch (the binary logo) is still a changed file.
     assert code_change.changed_files == ("pricing.py", "assets/logo.png")
     assert code_change.diff == read_fixture_text("pull_request.diff")
@@ -820,7 +818,6 @@ def test_refs_are_read_from_the_pull_request_json_only():
 
     assert refs.base_ref == pull_request["base"]["ref"]
     assert refs.head_ref == pull_request["head"]["ref"]
-    assert refs.merge_base_sha == pull_request["base"]["sha"]
     assert refs.head_sha == pull_request["head"]["sha"]
     # Never the diff: a PR too large for one diff still gives its refs.
     assert len(handler.requests) == 1

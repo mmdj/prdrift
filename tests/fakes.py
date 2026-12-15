@@ -105,8 +105,8 @@ class FakeGitHubClient(DiffSource, Publisher):
     Pass change_error to make get_pull_request_change() raise, and publish_error for the comment.
     current_head_sha is what the PR's head is when the run is about to publish (a push during
     the check); by default it is the head of code_change.
-    base_branch_head_sha is the last commit of the PR's base branch; by default the base branch
-    did not move, so it is the base commit of code_change. branch_error is raised instead of it.
+    base_branch_head_sha is the last commit of the PR's base branch; branch_error is raised
+    instead of it.
     Like GitHubClient, it creates a comment when no stored comment is given or the result
     fingerprint changed (the old one counts as minimized), and updates the stored one otherwise:
     created_comment_count tells whether two runs made two comments, stored_comments what each
@@ -135,6 +135,7 @@ class FakeGitHubClient(DiffSource, Publisher):
         self.base_branch_head_sha = base_branch_head_sha
         self.branch_error = branch_error
         self.branch_requests: list[tuple[str, str]] = []
+        self.refs_requests: list[tuple[str, int]] = []
         self.change_requests: list[tuple[str, int]] = []
         self.file_list_requests: list[tuple[str, int]] = []
         self.file_requests: list[tuple[str, str, str]] = []
@@ -158,12 +159,12 @@ class FakeGitHubClient(DiffSource, Publisher):
         return self.code_change
 
     def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
-        """Return the branches and commits of code_change."""
+        """Record the request and return the branches and the head commit of code_change."""
+        self.refs_requests.append((repository, number))
         assert self.code_change is not None, "this test did not expect the refs to be read"
         return PullRequestRefs(
             base_ref=self.code_change.base_ref,
             head_ref=self.code_change.head_ref,
-            merge_base_sha=self.code_change.merge_base_sha,
             head_sha=self.code_change.head_sha,
         )
 
@@ -191,10 +192,8 @@ class FakeGitHubClient(DiffSource, Publisher):
         self.branch_requests.append((repository, branch))
         if self.branch_error is not None:
             raise self.branch_error
-        if self.base_branch_head_sha is not None:
-            return self.base_branch_head_sha
-        assert self.code_change is not None, "this test did not expect a branch to be read"
-        return self.code_change.merge_base_sha
+        assert self.base_branch_head_sha is not None, "this test did not expect a branch to be read"
+        return self.base_branch_head_sha
 
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
         """Record the request and return the file's text at that commit, None, or the given error."""

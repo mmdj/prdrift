@@ -27,7 +27,6 @@ from tests.fakes import FakeGitHubClient
 
 REPOSITORY = "octo-org/shop"
 NUMBER = 7
-BASE_SHA = "b" * 40
 HEAD_SHA = "a" * 40
 
 # The whole diff as GitHub returns it in one request: "index" lines, a tab after a path with a
@@ -137,7 +136,6 @@ def make_code_change(diff: str, changed_files: tuple[str, ...]) -> CodeChange:
     return CodeChange(
         base_ref="main",
         head_ref="feature",
-        merge_base_sha=BASE_SHA,
         head_sha=HEAD_SHA,
         changed_files=changed_files,
         diff=diff,

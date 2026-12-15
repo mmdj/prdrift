@@ -57,7 +57,7 @@ class DiffSource(Protocol):
 
     @abstractmethod
     def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
-        """Return the PR's branches and commits without its diff; raise a CodeHostError.
+        """Return the PR's branches and head commit without its diff; raise a CodeHostError.
 
         Cheap and never too large, so a run can read the PR's config before it decides how to
         read the diff.
