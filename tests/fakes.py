@@ -266,6 +266,9 @@ class UnusedSnapshotStore(SnapshotStore):
     ) -> DocumentReviewState | None:
         raise make_unexpected_call_error("load_document_version")
 
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        raise make_unexpected_call_error("find_latest_version_number")
+
     def save_requirement_decisions(
         self,
         tenant_id: str,

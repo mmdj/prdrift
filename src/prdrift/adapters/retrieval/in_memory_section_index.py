@@ -18,8 +18,9 @@ from prdrift.application.section_index import (
 )
 
 # Vectors are compared only inside one such group: the tenant, the host and id of the repository
-# (None for a document registered by name), the document name, its version and the model.
-SectionGroup = tuple[str, tuple[str, int] | None, str, int, EmbeddingModelKey]
+# (None for a document registered by name), the document name, its version, the version of the
+# section cutter and the model.
+SectionGroup = tuple[str, tuple[str, int] | None, str, int, int, EmbeddingModelKey]
 
 
 def make_section_group(
@@ -31,7 +32,14 @@ def make_section_group(
         repository_id = None
     else:
         repository_id = (repository.host, repository.external_id)
-    return (tenant_id, repository_id, version.document.name, version.version_number, model)
+    return (
+        tenant_id,
+        repository_id,
+        version.document.name,
+        version.version_number,
+        version.cutter_version,
+        model,
+    )
 
 
 class InMemorySectionIndex(SectionIndex):
@@ -39,8 +47,8 @@ class InMemorySectionIndex(SectionIndex):
 
     def __init__(self, vector_size: int) -> None:
         self.vector_size = vector_size
-        # Inside a group: anchor id → section.
-        self.groups: dict[SectionGroup, dict[str, EmbeddedSection]] = {}
+        # Inside a group: anchor id and part number → section.
+        self.groups: dict[SectionGroup, dict[tuple[str, int], EmbeddedSection]] = {}
 
     def save_sections(
         self,
@@ -53,7 +61,13 @@ class InMemorySectionIndex(SectionIndex):
         check_searchable_vectors([section.vector for section in sections], self.vector_size, model)
         group = self.groups.setdefault(make_section_group(tenant_id, version, model), {})
         for section in sections:
-            group.setdefault(section.anchor_id, section)
+            group.setdefault((section.anchor_id, section.part_number), section)
+
+    def has_sections(
+        self, tenant_id: str, version: DocumentVersion, model: EmbeddingModelKey
+    ) -> bool:
+        """Say whether the version has sections of this model."""
+        return bool(self.groups.get(make_section_group(tenant_id, version, model)))
 
     def find_nearest(
         self,
@@ -63,16 +77,18 @@ class InMemorySectionIndex(SectionIndex):
         query_vector: Sequence[float],
         limit: int,
     ) -> list[FoundSection]:
-        """Return up to limit sections, the closest first; equal distances go by anchor id."""
+        """Return up to limit sections, the closest first; equal distances go in document order."""
         check_search_input(query_vector, self.vector_size, model, limit)
         group = self.groups.get(make_section_group(tenant_id, version, model), {})
+        # Sorted before the search: the stable sort below keeps this order for equal distances.
+        sections = [section for _, section in sorted(group.items(), key=lambda item: item[0])]
         found_sections = [
             FoundSection(
                 anchor_id=section.anchor_id,
                 text=section.text,
                 distance=1.0 - cosine_similarity(query_vector, section.vector),
             )
-            for section in group.values()
+            for section in sections
         ]
-        found_sections.sort(key=lambda section: (section.distance, section.anchor_id))
+        found_sections.sort(key=lambda section: section.distance)
         return found_sections[:limit]

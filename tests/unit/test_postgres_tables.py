@@ -43,7 +43,8 @@ DROP_TABLE_PATTERN = re.compile(r"DROP TABLE (\w+)")
 ALTER_TABLE_PATTERN = re.compile(
     r"ALTER TABLE (\w+) "
     r"(?:ADD (CONSTRAINT \w+ .*?)|DROP CONSTRAINT (\w+)|DROP COLUMN (\w+)"
-    r"|ADD COLUMN (.*?)|ALTER COLUMN (\w+) SET NOT NULL);\n"
+    r"|ADD COLUMN (.*?)|ALTER COLUMN (\w+) SET NOT NULL"
+    r"|ALTER COLUMN (\w+) TYPE (.*?));\n"
 )
 
 
@@ -53,7 +54,8 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
     Lines are compared as a set, because the order of the constraints does not matter. The
     statements are read in order, so a constraint that a later revision drops and adds again ends
     up as the later revision wrote it, and a dropped column is gone. A column added as nullable
-    and then set NOT NULL ends up with the same line as in a CREATE TABLE.
+    and then set NOT NULL ends up with the same line as in a CREATE TABLE. A new type replaces the
+    old one in the column's line (one word, such as VECTOR(1024)).
     """
     tables: dict[str, set[str]] = {}
     for table_name, body in CREATE_TABLE_PATTERN.findall(sql):
@@ -67,6 +69,8 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
             dropped_column,
             added_column,
             required_column,
+            retyped_column,
+            new_type,
         ) = match.groups()
         table_lines = tables[table_name]
         if added_constraint:
@@ -79,6 +83,13 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
             table_lines -= {line for line in table_lines if line.startswith(f"{dropped_column} ")}
         elif added_column:
             table_lines.add(added_column)
+        elif retyped_column:
+            column_line = next(
+                line for line in table_lines if line.startswith(f"{retyped_column} ")
+            )
+            table_lines.remove(column_line)
+            name, _old_type, *rest = column_line.split(" ")
+            table_lines.add(" ".join([name, new_type, *rest]))
         else:
             column_line = next(
                 line for line in table_lines if line.startswith(f"{required_column} ")

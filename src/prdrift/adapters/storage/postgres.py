@@ -112,9 +112,6 @@ DELIVERY_STATUSES: tuple[str, ...] = get_args(DeliveryStatus)
 # Display ids carry three or more digits: the counter never reuses a number, so a long-lived
 # document goes past REQ-999 (ADR-0014). [0-9], not \d: \d may match more than ASCII digits.
 REQ_ID_SQL_PATTERN = "^REQ-[0-9]{3,}$"
-# A pgvector column holds vectors of one size: 1024 numbers, as BAAI/bge-m3 makes them (ADR-0022).
-# A model with another size needs a new column in a new migration.
-SECTION_VECTOR_SIZE = 1024
 
 
 def make_allowed_values_check(column_name: str, allowed_values: tuple[str, ...]) -> str:
@@ -293,8 +290,8 @@ class SnapshotSectionRow(Base):
     __tablename__ = "snapshot_sections"
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id", "snapshot_id"], ["snapshots.tenant_id", "snapshots.id"]),
-        # Query: the sections of one snapshot for one model and revision. The same section saved
-        # twice keeps one row; a new revision of the model adds its own rows.
+        # Query: the sections of one snapshot for one cutter version, model and revision. The same
+        # section saved twice keeps one row; a new revision or a new cutter adds its own rows.
         # There is no vector index (HNSW) on purpose. A search reads one snapshot, usually tens of
         # sections, so comparing all of them is fast and exact. HNSW is approximate, and it looks
         # through the sections of every tenant first, so it can miss the ones we search in.
@@ -303,7 +300,9 @@ class SnapshotSectionRow(Base):
             "snapshot_id",
             "model_name",
             "model_revision",
+            "cutter_version",
             "anchor_id",
+            "part_number",
             name="uq_snapshot_sections_embedded_section",
         ),
     )
@@ -311,13 +310,19 @@ class SnapshotSectionRow(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     tenant_id: Mapped[str]
     snapshot_id: Mapped[int] = mapped_column(BigInteger)
+    # SECTION_CUTTER_VERSION (domain/snapshot.py) of the code that cut the sections.
+    cutter_version: Mapped[int]
     # The anchor of the section's first line in the snapshot.
     anchor_id: Mapped[str]
+    # 1, or 2, 3 ... for the next pieces of one very long line.
+    part_number: Mapped[int]
     text: Mapped[str]
     # Vectors of two models, or of two revisions of one model, are never compared (ADR-0022).
     model_name: Mapped[str]
     model_revision: Mapped[str]
-    embedding: Mapped[list[float]] = mapped_column(Vector(SECTION_VECTOR_SIZE))
+    # No fixed size: bge-m3 makes 1024 numbers, the fallback model 384 (ADR-0022), and a search
+    # compares only vectors of one model. A fixed size would be needed only for a vector index.
+    embedding: Mapped[list[float]] = mapped_column(Vector())
     created_at: Mapped[datetime]
 
 
@@ -1007,6 +1012,17 @@ class PostgresSnapshotStore:
                 decisions=self.load_decisions(
                     session, tenant_id, document_id, up_to_version=version_number
                 ),
+            )
+
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        """Return the number of the document's latest version, or None for an unknown document."""
+        document_id = make_document_id_query(tenant_id, document).scalar_subquery()
+        with self.open_session() as session:
+            return session.scalar(
+                select(func.max(SnapshotRow.version_number)).where(
+                    SnapshotRow.tenant_id == tenant_id,
+                    SnapshotRow.source_document_id == document_id,
+                )
             )
 
     def save_requirement_decisions(

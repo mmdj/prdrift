@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prdrift import config
+from prdrift.adapters.retrieval.in_memory_section_index import InMemorySectionIndex
 from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.adapters.trackers import jira
@@ -21,6 +22,8 @@ from prdrift.application.accounting import (
     LedgerEntry,
     append_ledger_entry,
 )
+from prdrift.application.embed_sections import SectionStorage
+from prdrift.application.embedder import EmbeddingServiceError
 from prdrift.application.llm_client import LLMAnswer, LLMResponseError, LLMTimeoutError
 from prdrift.application.pull_request_lock import DocumentLockKey
 from prdrift.application.snapshot_store import (
@@ -32,7 +35,7 @@ from prdrift.application.snapshot_store import (
 from prdrift.domain.cost import compute_cost_usd
 from prdrift.domain.models import CodeChange, Decision, RequirementDecision, Snapshot
 from prdrift.entrypoints import cli
-from tests.fakes import FakeLLMClient, UnusedSnapshotStore, make_requirement
+from tests.fakes import FakeEmbedder, FakeLLMClient, UnusedSnapshotStore, make_requirement
 from tests.unit.test_living_checklist import (
     BIG_ORDERS,
     StatusHistory,
@@ -311,6 +314,7 @@ def record_document_names(monkeypatch):
     monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: None)
     monkeypatch.setattr(cli, "make_ledger", lambda storage, data_dir: None)
     monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: None)
+    monkeypatch.setattr(cli, "make_section_storage", lambda storage: None)
     return document_names
 
 
@@ -977,6 +981,7 @@ def record_ingested_snapshots(monkeypatch):
     monkeypatch.setattr(cli, "make_snapshot_store", lambda storage, data_dir: None)
     monkeypatch.setattr(cli, "make_ledger", lambda storage, data_dir: None)
     monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: None)
+    monkeypatch.setattr(cli, "make_section_storage", lambda storage: None)
     return calls
 
 
@@ -995,6 +1000,62 @@ def test_ingest_jira_registers_only_the_done_when_section(monkeypatch):
     assert snapshot.markdown == "## Done when\n\nOrders of 100 or more get a 10% discount.\n"
 
 
+class OneVersionStore(LocalFileStore):
+    """The file store that numbers its documents: every one has only version 1."""
+
+    def find_latest_version_number(self, tenant_id, document):
+        return 1
+
+
+class ClosingEmbedder(FakeEmbedder):
+    """A fake embedder that remembers close() and can fail like a service that is down."""
+
+    def __init__(self, error=None):
+        super().__init__()
+        self.error = error
+        self.is_closed = False
+
+    def embed(self, texts):
+        if self.error is not None:
+            raise self.error
+        return super().embed(texts)
+
+    def close(self):
+        self.is_closed = True
+
+
+def use_section_storage(monkeypatch, embedder):
+    monkeypatch.setattr(
+        cli, "make_snapshot_store", lambda storage, data_dir: OneVersionStore(data_dir)
+    )
+    section_storage = SectionStorage(InMemorySectionIndex(vector_size=8), embedder)
+    monkeypatch.setattr(cli, "make_section_storage", lambda storage: section_storage)
+
+
+def test_ingest_embeds_the_sections_and_closes_the_embedder(tmp_path, monkeypatch):
+    prd_path, _ = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    embedder = ClosingEmbedder()
+    use_section_storage(monkeypatch, embedder)
+
+    assert cli.main(["ingest", str(prd_path)]) == 0
+
+    assert embedder.calls == [["Discounts\n\n- Orders of 100 or more get a 10% discount."]]
+    assert embedder.is_closed
+
+
+def test_an_embedding_service_that_is_down_does_not_fail_the_ingest(tmp_path, monkeypatch, capsys):
+    prd_path, _ = write_inputs(tmp_path)
+    use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
+    embedder = ClosingEmbedder(EmbeddingServiceError("Cloudflare is busy"))
+    use_section_storage(monkeypatch, embedder)
+
+    assert cli.main(["ingest", str(prd_path)]) == 0
+
+    assert "requirements: new" in capsys.readouterr().out
+    assert embedder.is_closed
+
+
 def test_ingest_jira_prints_requirements_and_the_ai_extracted_note(monkeypatch, capsys):
     # The file store stands in for Postgres: the flow is the same, and no database is needed.
     monkeypatch.setattr(config, "STORAGE", "postgres")
@@ -1005,6 +1066,7 @@ def test_ingest_jira_prints_requirements_and_the_ai_extracted_note(monkeypatch, 
         cli, "make_ledger", lambda storage, data_dir: JsonLinesLedger(data_dir / LEDGER_FILE_NAME)
     )
     monkeypatch.setattr(cli, "make_pull_request_lock", lambda storage: InProcessPullRequestLock())
+    monkeypatch.setattr(cli, "make_section_storage", lambda storage: None)
     use_fake_client(monkeypatch, ScriptedLLMClient([EXTRACTION_ANSWER]))
     use_fake_jira(monkeypatch, answer_jira_with(200, JIRA_CARD))
 

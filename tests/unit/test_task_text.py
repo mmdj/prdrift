@@ -254,6 +254,17 @@ def test_every_line_that_starts_like_a_heading_or_fence_is_escaped():
     assert find_done_when_sections(markdown)[0].endswith("Last rule.\n")
 
 
+def test_a_paragraph_that_starts_with_tildes_does_not_hide_the_section():
+    card = document(
+        paragraph(text("~~~ draft")), heading(2, "Done when"), paragraph(text("First rule."))
+    )
+
+    markdown = convert_adf_to_markdown(card)
+
+    assert markdown.startswith("\\~~~ draft\n")
+    assert find_done_when_sections(markdown) == ["## Done when\n\nFirst rule.\n"]
+
+
 def test_line_after_a_rare_line_separator_is_escaped_too():
     # U+2028 comes with text pasted from Word; splitlines() starts a new line after it.
     adf = document(heading(2, "Done when"), paragraph(text("Cap is 10.\u2028# of retries")))

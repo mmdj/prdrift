@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
+from prdrift.adapters.retrieval.in_memory_section_index import InMemorySectionIndex
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FilePullRequestCommentStore,
@@ -24,6 +25,7 @@ from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
     JsonLinesLedger,
+    choose_entries_of_kind,
     read_ledger,
 )
 from prdrift.application.check_cache import make_check_cache_key
@@ -34,6 +36,8 @@ from prdrift.application.diff_source import (
     DiffTooLargeError,
     UnusableFileError,
 )
+from prdrift.application.embed_sections import SectionStorage
+from prdrift.application.embedder import EmbeddingServiceError
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
@@ -61,7 +65,13 @@ from prdrift.domain.models import (
     Snapshot,
 )
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
-from tests.fakes import FakeGitHubClient, FakeLLMClient, UnusedRunHistory, make_requirement
+from tests.fakes import (
+    FakeEmbedder,
+    FakeGitHubClient,
+    FakeLLMClient,
+    UnusedRunHistory,
+    make_requirement,
+)
 
 REPOSITORY = "octo-org/shop"
 REPOSITORY_ID = 1296269
@@ -177,6 +187,7 @@ def make_file_storage(data_dir):
         pull_request_lock=InProcessPullRequestLock(),
         # File storage keeps no run history.
         run_history=None,
+        section_storage=None,
     )
 
 
@@ -2036,3 +2047,47 @@ def test_a_run_with_no_secret_records_empty_counts(tmp_path, llm_client):
 
     [(_, run)] = run_history.runs
     assert run.masked_secret_counts == {}
+
+
+# --- The sections of a linked document are embedded ---------------------------------------------
+
+
+class NumberedDecisionStore(DecisionStore):
+    """A DecisionStore that numbers its documents: every one has only version 1."""
+
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        return 1
+
+
+def make_embedding_storage(data_dir, embedder):
+    section_storage = SectionStorage(InMemorySectionIndex(vector_size=8), embedder)
+    return replace(
+        make_file_storage(data_dir),
+        snapshot_store=NumberedDecisionStore(data_dir),
+        section_storage=section_storage,
+    )
+
+
+def test_a_prd_file_is_embedded_once_for_two_runs(tmp_path):
+    embedder = FakeEmbedder()
+    storage = make_embedding_storage(tmp_path, embedder)
+
+    for _ in range(2):
+        run_event(make_github(), FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
+
+    assert len(embedder.calls) == 1
+    entries = choose_entries_of_kind(read_ledger(tmp_path / LEDGER_FILE_NAME), "embedding")
+    assert [entry.run_id for entry in entries] == [RUN_ID]
+
+
+def test_an_embedder_that_is_down_does_not_stop_the_check(tmp_path):
+    class BrokenEmbedder(FakeEmbedder):
+        def embed(self, texts):
+            raise EmbeddingServiceError("busy")
+
+    github = make_github()
+    storage = make_embedding_storage(tmp_path, BrokenEmbedder())
+
+    run_event(github, FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
+
+    assert len(github.published) == 1

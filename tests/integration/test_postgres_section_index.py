@@ -5,31 +5,38 @@ import math
 import pytest
 from sqlalchemy import Connection, func, select, text
 
+from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.storage.postgres import (
-    SECTION_VECTOR_SIZE,
     PostgresSnapshotStore,
     SnapshotSectionRow,
 )
+from prdrift.adapters.storage.postgres_records import PostgresLedger
 from prdrift.adapters.storage.postgres_section_index import PostgresSectionIndex
+from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
 from prdrift.application.accounting import LOCAL_TENANT_ID
+from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.embedder import BadVectorError, VectorSizeError
+from prdrift.application.ingest_document import ingest_document
 from prdrift.application.section_index import (
     DocumentVersion,
     EmbeddedSection,
     EmbeddingModelKey,
+    search_sections,
 )
 from prdrift.application.snapshot_store import DocumentKey, ExtractionKey, RequirementSet
 from prdrift.domain.models import Snapshot
 from prdrift.domain.snapshot import compute_sha256
+from tests.fakes import FakeEmbedder, FakeLLMClient
 
 DOCUMENT = DocumentKey(name="pricing")
 VERSION = DocumentVersion(document=DOCUMENT, version_number=1)
+VECTOR_SIZE = 1024
 MODEL = EmbeddingModelKey(name="fake-model", revision="revision-1")
 
 
 def make_vector(*first_numbers: float) -> list[float]:
-    """Return a vector of the column's size: the given numbers, then zeros."""
-    return [*first_numbers, *[0.0] * (SECTION_VECTOR_SIZE - len(first_numbers))]
+    """Return a vector of the model's size: the given numbers, then zeros."""
+    return [*first_numbers, *[0.0] * (VECTOR_SIZE - len(first_numbers))]
 
 
 def make_section(anchor_id: str, vector: list[float]) -> EmbeddedSection:
@@ -206,3 +213,100 @@ def test_a_zero_query_vector_and_a_negative_limit_are_refused(index):
         index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(0.0), limit=10)
     with pytest.raises(ValueError, match="limit must not be negative"):
         index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(1.0), limit=-1)
+
+
+def test_has_sections_is_true_only_for_the_stored_version_model_and_cutter(index):
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0000", make_vector(1.0))])
+
+    assert index.has_sections(LOCAL_TENANT_ID, VERSION, MODEL)
+    assert not index.has_sections("other", VERSION, MODEL)
+    for changed_version in ({"version_number": 2}, {"cutter_version": 99}):
+        other_version = VERSION.model_copy(update=changed_version)
+        assert not index.has_sections(LOCAL_TENANT_ID, other_version, MODEL)
+    other_revision = EmbeddingModelKey(name=MODEL.name, revision="revision-2")
+    assert not index.has_sections(LOCAL_TENANT_ID, VERSION, other_revision)
+
+
+def test_sections_of_an_older_cutter_are_not_mixed_with_the_new_ones(index, connection):
+    new_cutter = VERSION.model_copy(update={"cutter_version": 99})
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0000", make_vector(1.0))])
+    index.save_sections(
+        LOCAL_TENANT_ID, new_cutter, MODEL, [make_section("p-0000", make_vector(1.0))]
+    )
+
+    found = index.find_nearest(LOCAL_TENANT_ID, new_cutter, MODEL, make_vector(1.0), limit=10)
+
+    assert len(found) == 1
+    assert count_rows(connection) == 2
+
+
+def test_the_pieces_of_one_long_line_are_all_stored_in_order(index):
+    pieces = [
+        EmbeddedSection(
+            anchor_id="p-0000", part_number=number, text=f"Piece {number}.", vector=make_vector(1.0)
+        )
+        for number in (2, 1)
+    ]
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, pieces)
+
+    found = index.find_nearest(LOCAL_TENANT_ID, VERSION, MODEL, make_vector(1.0), limit=10)
+
+    assert [section.text for section in found] == ["Piece 1.", "Piece 2."]
+
+
+def test_vectors_of_the_smaller_fallback_model_are_stored_next_to_the_others(index):
+    fallback_model = EmbeddingModelKey(name="fallback-model", revision="revision-1")
+    small_vector = [1.0] + [0.0] * 383
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0000", make_vector(1.0))])
+    index.save_sections(
+        LOCAL_TENANT_ID, VERSION, fallback_model, [make_section("p-0001", small_vector)]
+    )
+
+    found = index.find_nearest(LOCAL_TENANT_ID, VERSION, fallback_model, small_vector, limit=10)
+
+    assert [section.anchor_id for section in found] == ["p-0001"]
+
+
+def test_an_ingest_embeds_each_version_once(connection, tmp_path):
+    path = tmp_path / "pricing.md"
+    embedder = FakeEmbedder(vector_size=VECTOR_SIZE)
+    section_storage = SectionStorage(
+        section_index=PostgresSectionIndex(connection), embedder=embedder
+    )
+    ledger = PostgresLedger(connection)
+
+    def ingest(markdown: str) -> None:
+        path.write_text(markdown, encoding="utf-8")
+        ingest_document(
+            path,
+            FakeLLMClient('{"requirements": []}', provider="ollama", model="fake-model"),
+            ledger=ledger,
+            document=DOCUMENT,
+            snapshot_store=PostgresSnapshotStore(connection),
+            snapshot_readers=SNAPSHOT_READERS,
+            tenant_id=LOCAL_TENANT_ID,
+            run_entries=[],
+            ingest_lock=InProcessPullRequestLock(),
+            section_storage=section_storage,
+        )
+
+    first_text = "# Pricing\n\nAt most 50%.\n"
+    ingest(first_text)
+    ingest(first_text)
+    assert embedder.calls == [["Pricing\n\nAt most 50%."]]
+
+    ingest("# Pricing\n\nAt most 60%.\n")
+    assert embedder.calls[1:] == [["Pricing\n\nAt most 60%."]]
+    question = "Pricing\n\nAt most 50%."
+    for version_number, text_of_version in ((1, "At most 50%."), (2, "At most 60%.")):
+        version = DocumentVersion(document=DOCUMENT, version_number=version_number)
+        [found] = search_sections(
+            section_storage.section_index, embedder, LOCAL_TENANT_ID, version, question, limit=10
+        )
+        assert found.text.endswith(text_of_version)
+
+    # The first text again is version 3 (a reverted PRD), so it is embedded for that version.
+    ingest(first_text)
+    third_version = DocumentVersion(document=DOCUMENT, version_number=3)
+    model = EmbeddingModelKey.from_embedder(embedder)
+    assert section_storage.section_index.has_sections(LOCAL_TENANT_ID, third_version, model)

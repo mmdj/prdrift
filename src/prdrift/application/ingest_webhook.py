@@ -51,6 +51,7 @@ from prdrift.application.accounting import (
 from prdrift.application.check_cache import CheckCache, make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
 from prdrift.application.diff_source import DiffSource, UnusableFileError
+from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
 from prdrift.application.ingest_document import (
     IngestResult,
@@ -160,6 +161,8 @@ class WebhookStorage:
     pull_request_lock: PullRequestLock
     # Finished runs and merged PRs; None with file storage, which keeps no history.
     run_history: RunHistory | None
+    # The embedded sections of PRDs and cards; None with file storage, which keeps no versions.
+    section_storage: SectionStorage | None
 
 
 @dataclass(frozen=True)
@@ -414,6 +417,7 @@ def ingest_repository_document(
         # extract it once. The PR lock stays held meanwhile; a run holds at most one document at a
         # time, so two runs never wait for each other in a circle.
         ingest_lock=storage.pull_request_lock,
+        section_storage=storage.section_storage,
     )
     return choose_ingested_requirements(
         repository_path, document, ingest_result, storage.snapshot_store, tenant_id
@@ -449,6 +453,7 @@ def ingest_task_document(
         tenant_id=tenant_id,
         run_entries=progress.ledger_entries,
         ingest_lock=storage.pull_request_lock,
+        section_storage=storage.section_storage,
     )
     document_requirements = choose_ingested_requirements(
         document_name, document, ingest_result, storage.snapshot_store, tenant_id

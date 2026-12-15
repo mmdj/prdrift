@@ -6,7 +6,10 @@ The last test loads the real default model. It is marked "real_model" and runs o
 
 import math
 import sys
+import threading
+import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
@@ -292,11 +295,25 @@ def test_a_broken_model_answer_is_an_error_that_names_the_model(rows, error_type
         embedder.embed(["one text"])
 
 
-def test_asking_for_the_revision_loads_the_model():
-    embedder, loader = make_embedder()
+def test_asking_for_the_revision_does_not_load_the_model():
+    loader = ModelLoaderSpy(FakeTextEncoder(), revision="loaded-revision")
+    embedder = SentenceTransformersEmbedder(
+        model_name="any/model", load_model=loader, find_revision=lambda _name: "current-revision"
+    )
 
-    assert embedder.model_revision == "fake-revision"
-    assert loader.loaded_model_names == ["sentence-transformers/fake-model"]
+    assert embedder.model_revision == "current-revision"
+    assert loader.loaded_model_names == []
+
+    # New weights can come out between the question and the load: the loaded ones count.
+    embedder.embed(["one text"])
+    assert embedder.model_revision == "loaded-revision"
+
+
+def test_the_revision_without_the_package_names_the_install_command(monkeypatch):
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+
+    with pytest.raises(EmbeddingsNotInstalledError, match="uv sync --extra embeddings"):
+        _ = SentenceTransformersEmbedder(model_name="any/model").model_revision
 
 
 def test_a_model_without_a_revision_embeds_but_its_revision_is_an_error():
@@ -355,6 +372,7 @@ def test_the_model_is_loaded_with_the_revision_that_is_reported(monkeypatch):
     loaded_revisions = install_fake_libraries(monkeypatch, FakeHub())
 
     embedder = SentenceTransformersEmbedder(model_name="any/model")
+    embedder.embed(["one text"])
 
     assert embedder.model_revision == "old-revision"
     assert loaded_revisions == ["old-revision"]
@@ -412,3 +430,27 @@ def test_the_real_default_model_puts_translations_close_together():
     assert math.isclose(math.hypot(*english), 1.0, rel_tol=1e-4)
     assert cosine_similarity(english, hebrew) > cosine_similarity(english, unrelated)
     assert cosine_similarity(english, russian) > cosine_similarity(english, unrelated)
+
+
+def test_threads_that_need_the_model_at_once_load_it_once():
+    thread_count = 4
+    loader = ModelLoaderSpy(FakeTextEncoder())
+    all_started = threading.Barrier(thread_count)
+
+    def load_slowly(model_name: str) -> LoadedModel:
+        loaded_model = loader(model_name)
+        # Long enough for the other threads to ask for the model before this load ends.
+        time.sleep(0.05)
+        return loaded_model
+
+    embedder = SentenceTransformersEmbedder(model_name="any/model", load_model=load_slowly)
+
+    def embed_one_text(number: int) -> int:
+        all_started.wait()
+        return len(embedder.embed([f"text {number}"]))
+
+    with ThreadPoolExecutor(thread_count) as executor:
+        vector_counts = list(executor.map(embed_one_text, range(thread_count)))
+
+    assert vector_counts == [1] * thread_count
+    assert loader.loaded_model_names == ["any/model"]

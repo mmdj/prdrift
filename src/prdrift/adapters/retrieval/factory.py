@@ -1,4 +1,6 @@
-"""Build the embedder that PRDRIFT_EMBEDDER names: the one place that picks local or Cloudflare.
+"""Build the embedder that PRDRIFT_EMBEDDER names, and the storage of embedded PRD sections.
+
+The one place that picks the local model or Cloudflare.
 
 A run gets one embedder and keeps it to the end: when Cloudflare is down, the run fails and can be
 sent again; it never switches to the local model halfway, because its question and its chunks would
@@ -19,6 +21,8 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     SentenceTransformersEmbedder,
     TextRole,
 )
+from prdrift.adapters.storage.factory import make_section_index
+from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.embedder import Embedder
 
 
@@ -53,3 +57,15 @@ def make_embedder(text_role: TextRole = "passage") -> Embedder:
         )
     # embedder_kind == "local"
     return SentenceTransformersEmbedder(text_role=text_role)
+
+
+def make_section_storage(storage: str) -> SectionStorage | None:
+    """Return where PRD sections are embedded and kept, or None with file storage.
+
+    The caller closes its embedder when done with it.
+    """
+    section_index = make_section_index(storage)
+    if section_index is None:
+        return None
+    # A section is a text that is searched in, not the question.
+    return SectionStorage(section_index=section_index, embedder=make_embedder("passage"))

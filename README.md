@@ -599,6 +599,10 @@ CI downloads the tree-sitter grammars, then runs the two ruff checks, mypy, the 
 
 ### Embeddings (optional)
 
+With `PRDRIFT_STORAGE=postgres`, every new version of a PRD or Jira card is also cut into sections by
+its headings, and each section is embedded once and stored; no check reads these vectors yet. File
+storage embeds nothing.
+
 Search over code and PRD sections turns texts into vectors with a local Hugging Face model
 (`src/prdrift/adapters/retrieval/`). Its libraries, sentence-transformers and PyTorch for the CPU,
 take about 0.7 GB, so they are an optional group that CI does not install:
@@ -607,8 +611,9 @@ take about 0.7 GB, so they are an optional group that CI does not install:
 uv sync --extra embeddings
 ```
 
-Without it, embedding a text stops with one line that names this command. The model comes from
-`PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`) and is
+Without it, or when the embedder fails for another reason (Cloudflare does not answer, see below), an
+ingest goes on and logs a warning; the next ingest of the document embeds its sections. The model
+comes from `PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`) and is
 downloaded on first use into the Hugging Face cache.
 
 `uv run pytest` leaves out the test that loads this model. Run it by hand after a change of the model

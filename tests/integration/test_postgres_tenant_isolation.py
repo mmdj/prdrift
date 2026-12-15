@@ -30,7 +30,6 @@ from sqlalchemy import Connection, insert, select
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
 from prdrift.adapters.storage.postgres import (
-    SECTION_VECTOR_SIZE,
     AnalysisRunRow,
     PostgresSnapshotStore,
     PullRequestCommentRow,
@@ -118,7 +117,7 @@ CACHE_KEY = make_check_cache_key(
 
 DOCUMENT_VERSION = DocumentVersion(document=DOCUMENT, version_number=1)
 EMBEDDING_MODEL = EmbeddingModelKey(name="fake-model", revision="revision-1")
-SECTION_VECTOR = [1.0] + [0.0] * (SECTION_VECTOR_SIZE - 1)
+SECTION_VECTOR = [1.0] + [0.0] * 7
 
 
 def save_section(connection: Connection, tenant_id: str) -> None:
@@ -542,7 +541,9 @@ def make_child_row(child_kind: str, parents: dict[str, object]) -> tuple[type, d
         return SnapshotSectionRow, {
             "tenant_id": OTHER_TENANT_ID,
             "snapshot_id": parents["snapshot_id"],
+            "cutter_version": 1,
             "anchor_id": "p-0000",
+            "part_number": 1,
             "text": "x",
             "model_name": "fake-model",
             "model_revision": "revision-1",

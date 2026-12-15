@@ -3,12 +3,11 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from sqlalchemy import Connection, Engine, select
+from sqlalchemy import ColumnElement, Connection, Engine, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from prdrift.adapters.storage.postgres import (
-    SECTION_VECTOR_SIZE,
     SnapshotRow,
     SnapshotSectionRow,
     make_document_id_query,
@@ -37,6 +36,19 @@ def find_snapshot_id(session: Session, tenant_id: str, version: DocumentVersion)
     )
 
 
+def make_section_conditions(
+    tenant_id: str, snapshot_id: int, version: DocumentVersion, model: EmbeddingModelKey
+) -> list[ColumnElement[bool]]:
+    """Return the WHERE parts that keep the sections of one version, cutter and model."""
+    return [
+        SnapshotSectionRow.tenant_id == tenant_id,
+        SnapshotSectionRow.snapshot_id == snapshot_id,
+        SnapshotSectionRow.cutter_version == version.cutter_version,
+        SnapshotSectionRow.model_name == model.name,
+        SnapshotSectionRow.model_revision == model.revision,
+    ]
+
+
 class PostgresSectionIndex(SectionIndex):
     """Embedded PRD sections in PostgreSQL; every query filters by tenant_id (AP-6)."""
 
@@ -54,9 +66,9 @@ class PostgresSectionIndex(SectionIndex):
         """Store the sections in one transaction; ValueError when the version is not stored."""
         if not sections:
             return
-        check_searchable_vectors(
-            [section.vector for section in sections], SECTION_VECTOR_SIZE, model
-        )
+        # The column takes any size (one per model); inside one save all vectors have the same.
+        vectors = [section.vector for section in sections]
+        check_searchable_vectors(vectors, len(vectors[0]), model)
         created_at = datetime.now(UTC)
         with open_session(self.bind) as session, session.begin():
             snapshot_id = find_snapshot_id(session, tenant_id, version)
@@ -68,7 +80,9 @@ class PostgresSectionIndex(SectionIndex):
                 {
                     "tenant_id": tenant_id,
                     "snapshot_id": snapshot_id,
+                    "cutter_version": version.cutter_version,
                     "anchor_id": section.anchor_id,
+                    "part_number": section.part_number,
                     "text": section.text,
                     "model_name": model.name,
                     "model_revision": model.revision,
@@ -85,6 +99,21 @@ class PostgresSectionIndex(SectionIndex):
                 rows,
             )
 
+    def has_sections(
+        self, tenant_id: str, version: DocumentVersion, model: EmbeddingModelKey
+    ) -> bool:
+        """Say whether the version has sections of this model."""
+        with open_session(self.bind) as session:
+            snapshot_id = find_snapshot_id(session, tenant_id, version)
+            if snapshot_id is None:
+                return False
+            query = (
+                select(SnapshotSectionRow.id)
+                .where(*make_section_conditions(tenant_id, snapshot_id, version, model))
+                .limit(1)
+            )
+            return session.scalar(query) is not None
+
     def find_nearest(
         self,
         tenant_id: str,
@@ -93,8 +122,8 @@ class PostgresSectionIndex(SectionIndex):
         query_vector: Sequence[float],
         limit: int,
     ) -> list[FoundSection]:
-        """Return up to limit sections, the closest first; equal distances go by anchor id."""
-        check_search_input(query_vector, SECTION_VECTOR_SIZE, model, limit)
+        """Return up to limit sections, the closest first; equal distances go in document order."""
+        check_search_input(query_vector, len(query_vector), model, limit)
         distance = SnapshotSectionRow.embedding.cosine_distance(query_vector)
         with open_session(self.bind) as session:
             snapshot_id = find_snapshot_id(session, tenant_id, version)
@@ -102,13 +131,8 @@ class PostgresSectionIndex(SectionIndex):
                 return []
             query = (
                 select(SnapshotSectionRow.anchor_id, SnapshotSectionRow.text, distance)
-                .where(
-                    SnapshotSectionRow.tenant_id == tenant_id,
-                    SnapshotSectionRow.snapshot_id == snapshot_id,
-                    SnapshotSectionRow.model_name == model.name,
-                    SnapshotSectionRow.model_revision == model.revision,
-                )
-                .order_by(distance, SnapshotSectionRow.anchor_id)
+                .where(*make_section_conditions(tenant_id, snapshot_id, version, model))
+                .order_by(distance, SnapshotSectionRow.anchor_id, SnapshotSectionRow.part_number)
                 .limit(limit)
             )
             return [

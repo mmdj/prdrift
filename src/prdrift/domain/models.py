@@ -213,6 +213,18 @@ class Anchor(BaseModel):
     snapshot_line: int
 
 
+class SnapshotSection(BaseModel):
+    """One piece of a snapshot that is searched by meaning: its headings and the text under them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # The anchor of the section's first line in the snapshot.
+    anchor_id: str
+    # 1, or 2, 3 ... for the next pieces of one very long line, which all share its anchor.
+    part_number: int = 1
+    text: str
+
+
 class DocComment(BaseModel):
     """One reviewer comment from the original document."""
 
