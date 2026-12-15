@@ -7,10 +7,14 @@ image, a scene or prefab, a file GitHub sent without a patch, or a file beyond G
 ADR-0003 rule: low confidence means "say so").
 
 Only files that can hold a feature count. A lock file, generated output and a file whose path or
-mode alone changed cannot, so a PR that updates package-lock.json still reports MISSING.
-Pure functions, no I/O.
+mode alone changed cannot, so a PR that updates package-lock.json still reports MISSING. A binary
+file (an image, a font, an archive) counts only for a requirement of a category it can hold:
+what a person sees or reads, never a rule or a limit, so a PR that adds a logo still reports a
+forgotten rate limit as MISSING. A scene or prefab counts for every category: in Unity it keeps
+numbers and the method a button calls. Pure functions, no I/O.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from prdrift.domain.diff import (
@@ -20,12 +24,15 @@ from prdrift.domain.diff import (
     describe_unlisted_files,
     name_dropped_files,
 )
-from prdrift.domain.models import CheckResult, RequirementStatus
+from prdrift.domain.models import Category, CheckResult, Requirement, RequirementStatus
 
 # Drop reasons of files that may hold a requirement's implementation.
 EVIDENCE_DROP_REASONS: frozenset[DropReason] = frozenset(
     {"ignored_path", "binary_file", "serialized_asset", "no_patch"}
 )
+# Categories of requirements that a binary file can implement: an image, a font or a bundled
+# document shows something, it never runs a rule, a limit or a security check.
+BINARY_FILE_CATEGORIES: frozenset[Category] = frozenset({"ui", "data", "other"})
 # Between the model's own reason and the files it could not see.
 NOT_VERIFIED_REASON_SEPARATOR = " | not verified: "
 
@@ -69,18 +76,43 @@ def describe_unread_files(unread_files: UnreadFiles) -> str:
     return "; ".join(parts)
 
 
-def mark_not_verified(check_result: CheckResult, unread_files: UnreadFiles) -> CheckResult:
-    """Return the result with every MISSING turned into NOT_VERIFIED when files were left unread.
+def select_unread_files(unread_files: UnreadFiles, category: Category | None) -> UnreadFiles:
+    """Return the unread files that may hold a requirement of this category.
 
+    None is a requirement the caller does not know: every unread file counts, so nothing is
+    reported MISSING on a guess.
+    """
+    if category is None or category in BINARY_FILE_CATEGORIES:
+        return unread_files
+    return UnreadFiles(
+        dropped_files=tuple(
+            dropped_file
+            for dropped_file in unread_files.dropped_files
+            if dropped_file.reason != "binary_file"
+        ),
+        unlisted_file_count=unread_files.unlisted_file_count,
+    )
+
+
+def mark_not_verified(
+    check_result: CheckResult, unread_files: UnreadFiles, requirements: Sequence[Requirement]
+) -> CheckResult:
+    """Return the result with each MISSING that unread files may hold turned into NOT_VERIFIED.
+
+    Which unread files may hold a requirement depends on its category (select_unread_files()).
     DONE, CONTRADICTED and NEEDS_DECISION stay: they rest on code the check did read. The model's
     reason is kept, and the unread files are named after it. Running it twice changes nothing.
     """
     if unread_files.is_empty:
         return check_result
-    unread_text = describe_unread_files(unread_files)
+    category_by_id = {requirement.req_id: requirement.category for requirement in requirements}
     statuses = []
     for requirement_status in check_result.statuses:
-        if requirement_status.status == "MISSING":
+        requirement_unread_files = select_unread_files(
+            unread_files, category_by_id.get(requirement_status.req_id)
+        )
+        if requirement_status.status == "MISSING" and not requirement_unread_files.is_empty:
+            unread_text = describe_unread_files(requirement_unread_files)
             statuses.append(
                 RequirementStatus(
                     req_id=requirement_status.req_id,

@@ -16,6 +16,7 @@ from prdrift.domain.pull_request_comment import (
     NOT_VERIFIED_SECTION_NOTE,
     PULL_REQUEST_COMMENT_MARKER,
     ZERO_WIDTH_SPACE,
+    make_list_item,
     make_result_fingerprint,
     make_table_cell,
     remove_comment_marker,
@@ -783,6 +784,32 @@ def test_the_unread_files_are_shown_once_for_every_not_verified_item():
     assert lines.count(f"Why not verified: {unread_text}") == 1
     assert "- REQ-002: no REQ-002 here" in lines
     assert "- REQ-003: no REQ-003 here" in lines
+
+
+def test_different_unread_files_are_shown_under_their_own_requirement():
+    unread_text_by_id = {
+        "REQ-001": "it may sit in static/logo.png, legacy/cap.py",
+        "REQ-002": "it may sit in [x](http://evil)",
+        "REQ-003": "it may sit in static/logo.png, legacy/cap.py",
+    }
+    statuses = [
+        make_status(
+            req_id=req_id,
+            status="NOT_VERIFIED",
+            reason=f"no {req_id} here" + NOT_VERIFIED_REASON_SEPARATOR + unread_text,
+        )
+        for req_id, unread_text in unread_text_by_id.items()
+    ]
+
+    lines = render_not_verified_items(statuses)
+
+    expected_lines = []
+    for req_id, unread_text in unread_text_by_id.items():
+        expected_lines.append(f"- {req_id}: no {req_id} here")
+        expected_lines.append(f"  - Why not verified: {make_list_item(unread_text)}")
+    assert lines[-6:] == expected_lines
+    assert "\n".join(lines).count("Why not verified:") == 3
+    assert "[x](http://evil)" not in "\n".join(lines)
 
 
 def test_a_not_verified_reason_without_the_separator_is_shown_whole():

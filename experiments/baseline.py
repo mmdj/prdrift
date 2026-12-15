@@ -294,7 +294,7 @@ def run_one_check(
         check_result = call_check_pr_once_more_after_rate_limit(
             requirements, diff, llm_client, run_id, prompt_version
         )
-        check_result = mark_not_verified(check_result, unread_files)
+        check_result = mark_not_verified(check_result, unread_files, requirements)
     except (*ANSWER_ERRORS, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server mean a wrong key, model or URL: a setup error,
         # not a result, so it stops the baseline instead of scoring 0/20. A timeout

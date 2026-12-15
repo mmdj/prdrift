@@ -540,7 +540,7 @@ def check_document(
         # (which offered NOT_IN_THIS_PR) are no longer found, but no cached NOT_IN_THIS_PR from
         # a model may reach the comment. The rule changes nothing in a newer entry.
         check_result = replace_model_not_in_this_pr(check_result)
-    check_result = mark_not_verified(check_result, unread_files)
+    check_result = mark_not_verified(check_result, unread_files, requirements)
 
     # File storage has no set ids, and it keeps no history either.
     if document_requirements.requirement_set_id is not None:

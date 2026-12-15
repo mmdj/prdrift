@@ -416,16 +416,17 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
 
 
 def render_not_verified_items(not_verified_statuses: list[RequirementStatus]) -> list[str]:
-    """Return the NOT_VERIFIED section: the unread files once, then each requirement's reason.
+    """Return the NOT_VERIFIED section: each requirement with its reason and its unread files.
 
-    Every NOT_VERIFIED of one run names the same files, so they are shown once, not per line: a
-    list of 10 paths repeated for 20 requirements would bury the reasons.
+    When every requirement names the same files, they are shown once above the list: 10 paths
+    repeated for 20 requirements would bury the reasons. The files depend on the requirement's
+    category, so they may differ; then each requirement is followed by its own files.
     """
-    model_reasons = []
+    reason_parts: list[tuple[str, str, str | None]] = []
     unread_texts: list[str] = []
     for requirement_status in not_verified_statuses:
         model_reason, unread_text = split_not_verified_reason(requirement_status.reason)
-        model_reasons.append((requirement_status.req_id, model_reason))
+        reason_parts.append((requirement_status.req_id, model_reason, unread_text))
         if unread_text is not None and unread_text not in unread_texts:
             unread_texts.append(unread_text)
     lines = [
@@ -435,11 +436,13 @@ def render_not_verified_items(not_verified_statuses: list[RequirementStatus]) ->
         NOT_VERIFIED_SECTION_NOTE,
         "",
     ]
-    for unread_text in unread_texts:
-        # File paths come from the PR author: made safe like every other untrusted text.
-        lines.extend([f"Why not verified: {make_list_item(unread_text)}", ""])
-    for req_id, model_reason in model_reasons:
+    # File paths come from the PR author: made safe like every other untrusted text.
+    if len(unread_texts) == 1:
+        lines.extend([f"Why not verified: {make_list_item(unread_texts[0])}", ""])
+    for req_id, model_reason, unread_text in reason_parts:
         lines.append(f"- {req_id}: {make_list_item(model_reason)}")
+        if len(unread_texts) > 1 and unread_text is not None:
+            lines.append(f"  - Why not verified: {make_list_item(unread_text)}")
     return lines
 
 

@@ -1,7 +1,11 @@
 """NOT_VERIFIED for a requirement that may sit in a file the check never read (ADR-0015)."""
 
+from typing import get_args
+
+import pytest
+
 from prdrift.domain.diff import MAX_NAMED_DROPPED_FILES, DroppedFile, FilteredFiles
-from prdrift.domain.models import CheckResult, RequirementStatus
+from prdrift.domain.models import Category, CheckResult, RequirementStatus
 from prdrift.domain.unread_files import (
     NOT_VERIFIED_REASON_SEPARATOR,
     UnreadFiles,
@@ -9,6 +13,7 @@ from prdrift.domain.unread_files import (
     find_unread_files,
     mark_not_verified,
 )
+from tests.fakes import make_requirement
 
 DONE = RequirementStatus(
     req_id="REQ-001", status="DONE", reason="rate is 10%", diff_quote="rate = 0.10"
@@ -18,6 +23,16 @@ CONTRADICTED = RequirementStatus(
     req_id="REQ-003", status="CONTRADICTED", reason="15% for small orders", diff_quote="0.15"
 )
 NEEDS_DECISION = RequirementStatus(req_id="REQ-004", status="NEEDS_DECISION", reason="gate: x")
+# REQ-002 is a cap: a limit, which an image can never implement.
+REQUIREMENTS = [
+    make_requirement("REQ-001", category="functional"),
+    make_requirement("REQ-002", category="limit"),
+    make_requirement("REQ-003", category="functional"),
+    make_requirement("REQ-004", category="functional"),
+]
+LOGO = DroppedFile(path="static/logo.png", reason="binary_file")
+PREFAB = DroppedFile(path="Assets/Shop.prefab", reason="serialized_asset")
+IGNORED_CAP = DroppedFile(path="legacy/cap.py", reason="ignored_path")
 
 
 def make_result(*statuses: RequirementStatus) -> CheckResult:
@@ -56,7 +71,7 @@ def test_missing_becomes_not_verified_and_names_the_unread_files():
         dropped_files=(DroppedFile(path="legacy/cap.py", reason="ignored_path"),)
     )
 
-    result = mark_not_verified(make_result(DONE, MISSING), unread_files)
+    result = mark_not_verified(make_result(DONE, MISSING), unread_files, REQUIREMENTS)
 
     assert result.statuses == [
         DONE,
@@ -75,13 +90,15 @@ def test_a_status_based_on_read_code_stays_when_other_files_were_dropped():
     unread_files = UnreadFiles(dropped_files=(DroppedFile(path="logo.png", reason="binary_file"),))
     statuses = (DONE, CONTRADICTED, NEEDS_DECISION)
 
-    result = mark_not_verified(make_result(*statuses), unread_files)
+    result = mark_not_verified(make_result(*statuses), unread_files, REQUIREMENTS)
 
     assert result.statuses == list(statuses)
 
 
 def test_nothing_unread_keeps_missing():
-    result = mark_not_verified(make_result(DONE, MISSING), UnreadFiles(dropped_files=()))
+    result = mark_not_verified(
+        make_result(DONE, MISSING), UnreadFiles(dropped_files=()), REQUIREMENTS
+    )
 
     assert result.statuses == [DONE, MISSING]
 
@@ -92,22 +109,23 @@ def test_only_noise_dropped_keeps_missing():
         make_filtered_files(DroppedFile(path="yarn.lock", reason="lock_file"))
     )
 
-    result = mark_not_verified(make_result(MISSING), unread_files)
+    result = mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS)
 
     assert result.statuses == [MISSING]
 
 
 def test_running_the_rule_twice_changes_nothing_more():
-    unread_files = UnreadFiles(dropped_files=(DroppedFile(path="a.png", reason="binary_file"),))
-    once = mark_not_verified(make_result(MISSING), unread_files)
+    unread_files = UnreadFiles(dropped_files=(PREFAB,))
+    once = mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS)
+    assert once.statuses[0].status == "NOT_VERIFIED"
 
-    assert mark_not_verified(once, unread_files) == once
+    assert mark_not_verified(once, unread_files, REQUIREMENTS) == once
 
 
 def test_files_beyond_the_list_count_as_unread():
     unread_files = find_unread_files(make_filtered_files(unlisted_file_count=500))
 
-    result = mark_not_verified(make_result(MISSING), unread_files)
+    result = mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS)
 
     assert result.statuses[0].status == "NOT_VERIFIED"
     assert result.statuses[0].reason.endswith(
@@ -149,3 +167,74 @@ def test_unicode_paths_are_named_as_they_are():
     )
 
     assert "docs/ündér räte.png (binary file)" in describe_unread_files(unread_files)
+
+
+def test_an_image_does_not_hide_a_forgotten_limit():
+    # A web PR that adds a logo must still report the rate limit it forgot.
+    unread_files = UnreadFiles(dropped_files=(LOGO,))
+
+    result = mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS)
+
+    assert result.statuses == [MISSING]
+
+
+@pytest.mark.parametrize("category", ["functional", "limit", "security"])
+def test_a_binary_file_never_holds_a_rule(category: Category):
+    requirements = [make_requirement("REQ-002", category=category)]
+
+    result = mark_not_verified(make_result(MISSING), UnreadFiles((LOGO,)), requirements)
+
+    assert result.statuses == [MISSING]
+
+
+@pytest.mark.parametrize("category", ["ui", "data", "other"])
+def test_a_binary_file_may_hold_what_a_person_sees(category: Category):
+    requirements = [make_requirement("REQ-002", category=category)]
+
+    result = mark_not_verified(make_result(MISSING), UnreadFiles((LOGO,)), requirements)
+
+    assert result.statuses[0].status == "NOT_VERIFIED"
+    assert result.statuses[0].reason.endswith("static/logo.png (binary file)")
+
+
+@pytest.mark.parametrize("category", get_args(Category))
+def test_a_prefab_may_hold_a_requirement_of_any_category(category: Category):
+    # In Unity a prefab keeps numbers and the method a button calls (ADR-0015).
+    requirements = [make_requirement("REQ-002", category=category)]
+
+    result = mark_not_verified(make_result(MISSING), UnreadFiles((PREFAB,)), requirements)
+
+    assert result.statuses[0].status == "NOT_VERIFIED"
+    assert result.statuses[0].reason.endswith("Assets/Shop.prefab (serialized asset)")
+
+
+def test_each_requirement_names_only_the_files_that_may_hold_it():
+    ui_missing = RequirementStatus(req_id="REQ-005", status="MISSING", reason="no badge shown")
+    requirements = [*REQUIREMENTS, make_requirement("REQ-005", category="ui")]
+    unread_files = UnreadFiles(dropped_files=(LOGO, IGNORED_CAP))
+
+    result = mark_not_verified(make_result(MISSING, ui_missing), unread_files, requirements)
+
+    limit_reason, ui_reason = (status.reason for status in result.statuses)
+    assert limit_reason.endswith("did not read: legacy/cap.py (ignored path)")
+    assert ui_reason.endswith("static/logo.png (binary file), legacy/cap.py (ignored path)")
+
+
+def test_unlisted_files_count_for_a_limit_even_when_only_an_image_was_dropped():
+    unread_files = UnreadFiles(dropped_files=(LOGO,), unlisted_file_count=5)
+
+    result = mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS)
+
+    assert result.statuses[0].status == "NOT_VERIFIED"
+    assert "logo.png" not in result.statuses[0].reason
+    assert result.statuses[0].reason.endswith(
+        NOT_VERIFIED_REASON_SEPARATOR
+        + "5 changed files were not listed by GitHub (it lists at most 3000)"
+    )
+
+
+def test_a_requirement_the_caller_does_not_know_counts_every_unread_file():
+    # Nothing is reported MISSING on a guess.
+    result = mark_not_verified(make_result(MISSING), UnreadFiles((LOGO,)), requirements=[])
+
+    assert result.statuses[0].status == "NOT_VERIFIED"

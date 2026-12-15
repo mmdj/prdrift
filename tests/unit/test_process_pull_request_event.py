@@ -958,6 +958,30 @@ def test_a_dropped_lock_file_keeps_missing(tmp_path, llm_client):
     assert "Not verified" not in body
 
 
+LOGO_SECTION = (
+    "diff --git a/static/logo.png b/static/logo.png\n"
+    "new file mode 100644\n"
+    "index 0000000..3333333\n"
+    "Binary files /dev/null and b/static/logo.png differ\n"
+)
+
+
+def test_an_added_image_keeps_a_forgotten_limit_missing(tmp_path, llm_client):
+    # REQ-002 is a cap (category limit): an image cannot implement it, so it is not hidden.
+    github = make_github(
+        code_change=make_code_change(
+            diff=DIFF + LOGO_SECTION, changed_files=("src/pricing.py", "static/logo.png")
+        )
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "Not implemented in this diff" in body
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not verified" not in body
+
+
 def test_comment_command_on_a_pull_request_too_large_for_one_diff_is_checked(tmp_path, llm_client):
     github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: too large"))
 
