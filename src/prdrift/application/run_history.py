@@ -58,6 +58,7 @@ class RunProgress:
     """What a run has learned so far; a plain mutable object that the run steps fill in."""
 
     started_at: datetime
+    # The commit the config and the PRDs are read at: the base branch's head when the run started.
     base_sha: str | None = None
     head_sha: str | None = None
     # sha256 and length of the diff: the diff itself is never stored (NFR-7).
@@ -71,8 +72,11 @@ class RunProgress:
     document_checks: list[DocumentCheckRecord] = field(default_factory=list)
 
     def note_code_change(self, code_change: CodeChange) -> None:
-        """Remember the commits and the size of the diff, but not the diff."""
-        self.base_sha = code_change.merge_base_sha
+        """Remember the head commit and the size of the diff, but not the diff.
+
+        Not the base commit: base_sha is the commit the config and the PRDs were read at, and
+        code_change knows only the base commit that the PR names, which may be older.
+        """
         self.head_sha = code_change.head_sha
         self.diff_hash = compute_sha256(code_change.diff.encode("utf-8"))
         self.diff_characters = len(code_change.diff)

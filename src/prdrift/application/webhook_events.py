@@ -32,10 +32,13 @@ class HeadCommit(GitHubPayloadModel):
 
 
 class BaseBranch(GitHubPayloadModel):
-    """The branch the PR goes into: the diff is taken against it (PRD F-07)."""
+    """The branch the PR goes into: the diff is taken against it (PRD F-07).
+
+    The payload also has the branch's "sha", left out here on purpose: GitHub can keep an old
+    commit there after the branch moved. A run asks for the branch's last commit instead.
+    """
 
     ref: str
-    sha: str
 
 
 class PullRequest(GitHubPayloadModel):

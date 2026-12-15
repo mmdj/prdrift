@@ -77,3 +77,12 @@ class DiffSource(Protocol):
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
         """Return the SHA of the PR's last commit as it is now; raise a CodeHostError."""
         ...
+
+    @abstractmethod
+    def get_branch_head_sha(self, repository: str, branch: str) -> str:
+        """Return the SHA of the branch's last commit as it is now; raise a CodeHostError.
+
+        A run reads the config and the PRDs at the head of the PR's base branch. The base commit
+        named in the PR itself is not enough: GitHub may keep an older one.
+        """
+        ...

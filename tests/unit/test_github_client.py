@@ -179,7 +179,7 @@ def test_diff_and_files_are_read_into_a_code_change():
     assert code_change.base_ref == "main"
     assert code_change.head_ref == "case2-missing-cap"
     assert code_change.head_sha == "bb75076e0f3a6c1d2b4e5f60718293a4b5c6d7e8"
-    # The PR JSON has no merge base; the tip of the base branch stands in for it.
+    # The PR JSON has no merge base; the PR's base.sha stands in for it.
     assert code_change.merge_base_sha == "ff5664b306b740eccca35407c8336783afa838d8"
     # A file without a patch (the binary logo) is still a changed file.
     assert code_change.changed_files == ("pricing.py", "assets/logo.png")
@@ -837,6 +837,59 @@ def test_head_sha_that_is_not_text_is_a_clear_error() -> None:
 
     with make_client(handler) as client, pytest.raises(CodeHostError, match="no head commit"):
         client.get_pull_request_head_sha(REPOSITORY, 1)
+
+
+@pytest.mark.parametrize(
+    ("branch", "expected_path_end"),
+    [
+        # "heads/" in the address: a tag named "main" cannot answer instead of the branch.
+        ("main", b"/git/ref/heads/main"),
+        ("release/2.0", b"/git/ref/heads/release/2.0"),
+        ("fix#12", b"/git/ref/heads/fix%2312"),
+        ("caf\u00e9", b"/git/ref/heads/caf%C3%A9"),
+    ],
+)
+def test_branch_head_is_asked_by_the_full_name_of_the_branch(
+    branch: str, expected_path_end: bytes
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"object": {"type": "commit", "sha": "c" * 40}})
+
+    with make_client(handler) as client:
+        head_sha = client.get_branch_head_sha(REPOSITORY, branch)
+
+    assert head_sha == "c" * 40
+    [request] = requests
+    assert request.url.raw_path == f"/repos/{REPOSITORY}".encode() + expected_path_end
+
+
+def test_a_branch_that_github_does_not_find_is_an_error() -> None:
+    with (
+        make_client(PullRequestServer()) as client,
+        pytest.raises(CodeHostSetupError, match="branch main in octo-sandbox/shop not found"),
+    ):
+        client.get_branch_head_sha(REPOSITORY, "main")
+
+
+@pytest.mark.parametrize("answer", [{}, [], {"object": None}, {"object": {"sha": None}}])
+def test_a_branch_answer_without_a_commit_is_a_clear_error(answer: object) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer)
+
+    with make_client(handler) as client, pytest.raises(CodeHostError, match="no commit for"):
+        client.get_branch_head_sha(REPOSITORY, "main")
+
+
+def test_an_empty_branch_name_is_refused_before_any_request() -> None:
+    handler = PullRequestServer()
+
+    with make_client(handler) as client, pytest.raises(ValueError, match="branch"):
+        client.get_branch_head_sha(REPOSITORY, " ")
+
+    assert handler.requests == []
 
 
 def serve_listed_files(

@@ -240,6 +240,51 @@ def test_settings_and_prd_are_read_at_the_base_commit(tmp_path, llm_client):
     ]
 
 
+@pytest.mark.parametrize("event", [make_pull_request_event(), make_comment_event()])
+def test_a_base_branch_that_moved_after_the_pr_was_opened_is_read_at_its_head(
+    tmp_path, llm_client, event
+):
+    # The PR still names BASE_SHA, where the config links one PRD. Since then the base branch got
+    # a config with two PRDs: both must come from its head, found with one request.
+    moved_base_sha = "d" * 40
+    github = make_github(base_branch_head_sha=moved_base_sha)
+    github.files[(CONFIG_PATH, moved_base_sha)] = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        f"  - prd: {SECOND_PRD_PATH}\n    paths: ['src/**']\n"
+    )
+    github.files[(PRD_PATH, moved_base_sha)] = PRD_TEXT
+    github.files[(SECOND_PRD_PATH, moved_base_sha)] = PRD_TEXT
+
+    run_history = run_with_history(github, llm_client, tmp_path, event=event)
+
+    assert github.branch_requests == [(REPOSITORY, "main")]
+    assert github.file_requests == [
+        (REPOSITORY, CONFIG_PATH, moved_base_sha),
+        (REPOSITORY, PRD_PATH, moved_base_sha),
+        (REPOSITORY, SECOND_PRD_PATH, moved_base_sha),
+    ]
+    assert len(github.published) == 1
+    [(_, run)] = run_history.runs
+    assert (run.outcome, run.base_sha) == ("published", moved_base_sha)
+
+
+@pytest.mark.parametrize("event", [make_pull_request_event(), make_comment_event()])
+def test_a_failed_lookup_of_the_base_branch_fails_the_run_and_reads_nothing(
+    tmp_path, llm_client, event
+):
+    # Never a check against the older base commit that the PR names.
+    github = make_github(branch_error=CodeHostTemporaryError("GitHub failed; try again later"))
+
+    run_history = run_with_history(github, llm_client, tmp_path, event=event)
+
+    assert github.file_requests == []
+    assert github.published == []
+    assert llm_client.call_count == 0
+    [(_, run)] = run_history.runs
+    assert (run.outcome, run.error_type) == ("failed", "CodeHostTemporaryError")
+    assert (run.base_sha, run.head_sha) == (None, HEAD_SHA)
+
+
 def test_linked_prd_is_stored_under_sources(tmp_path, llm_client):
     run_event(make_github(), llm_client, tmp_path)
 
@@ -761,7 +806,7 @@ def test_linked_prd_missing_at_the_base_commit_gives_a_comment(tmp_path, llm_cli
 
     body = github.published[0][2]
     assert "docs/new.md" in body
-    assert "not found in the base commit" in body
+    assert "not found in the base branch at commit" in body
     assert llm_client.call_count == 0
 
 

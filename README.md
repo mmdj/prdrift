@@ -148,9 +148,12 @@ channel is public, so use it only with a test repository.
 npx smee-client --url https://smee.io/{channel} --target http://127.0.0.1:8000/v1/webhooks/github
 ```
 
-**Base branch.** `.prdrift.yml` and every linked PRD are read from the base branch (the commit the
+**Base branch.** `.prdrift.yml` and every linked PRD are read from the base branch (the branch the
 PR goes into), never from the PR branch: a pull request cannot change its own settings or
-requirements. A PRD must be Markdown and already merged there.
+requirements. A PRD must be Markdown and already merged there. Each check reads the branch's last
+commit at that moment, so a change merged there after the PR was opened counts too. It starts no
+check by itself: push to the PR or write `/drift check`. If GitHub does not return that commit, the
+run fails and the PR keeps its last comment.
 
 **The comment** (demo PRD and `case2.diff`, shortened):
 
@@ -466,14 +469,14 @@ covers. Both fields, or neither, is an error:
 documents:
   - document: discounts      # a PRD registered with "prdrift ingest {file} --name discounts"
     paths: [src/pricing/**]
-  - prd: docs/checkout.md    # a Markdown PRD in this repository, read at the base commit
+  - prd: docs/checkout.md    # a Markdown PRD in this repository, read from the base branch
     paths: [src/checkout/**]
 ```
 
 A `prd:` file is stored as a document of this repository under its path, so `docs/a/pricing.md` and
 `docs/b/pricing.md`, or the same path in two repositories, stay two documents.
 
-The webhook reads the file from the base commit, so a pull request cannot change its own settings.
+The webhook reads the file from the base branch, so a pull request cannot change its own settings.
 Anyone who can open a pull request in the checked repository can change the file, so it is read as
 untrusted input: `yaml.safe_load` only; aliases, duplicate keys, deep nesting and unknown fields
 fail; paths must stay inside the repository. A broken file gives one line per problem and exit

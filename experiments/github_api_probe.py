@@ -10,8 +10,8 @@ Without a token GitHub allows 60 requests per hour per IP address. The probe mak
 the PR and one per page of files (100 files per page). GitHub lists at most 3000 files of a PR.
 
 What the API gives compared to local_git.get_code_change() (printed at the end as a CodeChange):
-- no merge-base SHA: `base.sha` is the tip of the base branch, not the commit the branch started
-  from, so the CodeChange gets a different value in merge_base_sha;
+- no merge-base SHA: `base.sha` is a commit of the base branch, not always its tip and not always
+  the commit the PR branch started from, so the CodeChange gets a different value in merge_base_sha;
 - gaps in the diff: files without `patch` (binary, very large, pure renames) are skipped;
 - a thinner diff: `patch` has no `diff --git`, `index` or mode lines, so the probe rebuilds the
   first three header lines; file modes and blob hashes are lost.

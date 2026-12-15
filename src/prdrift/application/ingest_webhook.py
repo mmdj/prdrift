@@ -3,8 +3,10 @@
 It lives in application/, not in the FastAPI route, because the planned Lambda ingress and queue
 worker will run the same code (ARCHITECTURE §4). The payload is untrusted input (CLAUDE.md rule 4):
 its signature is checked before anything reads it, and the settings and the PRD are read from the
-base commit, because the PR author writes the PR branch. A PRD registered by name (ADR-0017) is not
-read at all: its stored requirements are loaded by name inside the tenant.
+base branch, because the PR author writes the PR branch. Each run asks once for the last commit of
+the base branch and reads every file at that commit: the base commit named in the PR may be older
+than the branch. A PRD registered by name (ADR-0017) is not read at all: its stored requirements
+are loaded by name inside the tenant.
 
 A PR is checked only against requirements a person accepted (PRD F-04, ADR-0018): the others of
 the newest version wait for "/drift approve" or "/drift reject" and are listed in the comment. File
@@ -234,7 +236,7 @@ def read_pull_request_number(event: PullRequestEvent | IssueCommentEvent) -> int
 def read_repository_config(
     repository: str, base_sha: str, read_file_text: FileTextReader
 ) -> RepositoryConfig:
-    """Return the settings from the base commit; a missing file gives the defaults."""
+    """Return the settings at the base branch's commit; a missing file gives the defaults."""
     config_text = read_file_text(repository, REPOSITORY_CONFIG_FILE_NAME, base_sha)
     if config_text is None:
         return RepositoryConfig()
@@ -248,7 +250,7 @@ def store_linked_document(
     read_file_text: FileTextReader,
     save_source_document: SourceDocumentSaver,
 ) -> Path:
-    """Read a linked PRD at the base commit, store a copy and return the copy's path."""
+    """Read a linked PRD from the base branch, store a copy and return the copy's path."""
     if PurePosixPath(repository_path).suffix.lower() != REPOSITORY_DOCUMENT_SUFFIX:
         raise LinkedDocumentError(
             f"{repository_path}: only Markdown PRDs ({REPOSITORY_DOCUMENT_SUFFIX}) can be read "
@@ -257,7 +259,7 @@ def store_linked_document(
     document_text = read_file_text(repository, repository_path, base_sha)
     if document_text is None:
         raise LinkedDocumentError(
-            f"{repository_path}: not found in the base commit "
+            f"{repository_path}: not found in the base branch at commit "
             f"{base_sha[:SHORT_COMMIT_SHA_CHARACTERS]}; a PRD is read from the base branch, so it "
             "must be merged there first"
         )
@@ -274,7 +276,7 @@ def store_linked_documents(
     read_file_text: FileTextReader,
     save_source_document: SourceDocumentSaver,
 ) -> dict[str, Path]:
-    """Read every prd: file at the base commit, store a copy and return the copy paths by file.
+    """Read every prd: file from the base branch, store a copy and return the copy paths by file.
 
     Raises LinkedDocumentError or UnusableFileError for the first file that cannot be used. It
     runs before any LLM call, like load_registered_documents(): a bad second file must not come
@@ -822,17 +824,21 @@ def build_comment_for_event(
     head_ref: str | None = None
     try:
         if isinstance(event, PullRequestEvent):
-            base_sha = event.pull_request.base.sha
+            base_branch = event.pull_request.base.ref
             checked_head_sha = event.pull_request.head.sha
         else:
             # An issue_comment payload names no commits: only the PR itself can tell them. Only
             # the refs, not the diff: how the diff is read depends on the config (ADR-0015).
             refs = diff_source.get_pull_request_refs(repository, number)
-            base_sha = refs.merge_base_sha
+            base_branch = refs.base_ref
             checked_head_sha = refs.head_sha
             head_ref = refs.head_ref
-        progress.base_sha = base_sha
         progress.head_sha = checked_head_sha
+        # Asked once: the config and every PRD of this run come from one commit, also when the
+        # base branch moves during the run. An error here fails the run: checking against an
+        # older commit instead would show a result for old requirements without saying so.
+        base_sha = diff_source.get_branch_head_sha(repository, base_branch)
+        progress.base_sha = base_sha
 
         repository_config = read_repository_config(repository, base_sha, read_file_text)
         # Asked again with the real settings: the repository may have switched this trigger off.

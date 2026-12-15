@@ -6,7 +6,9 @@ access token (PRDRIFT_GITHUB_TOKEN; the GitHub App replaces it at M7).
 
 What the API gives compared to local_git.get_code_change():
 - the diff is the same three-dot diff from the merge base that GitHub shows in "Files changed";
-- the PR JSON has no merge-base SHA, so merge_base_sha holds the tip of the base branch (`base.sha`);
+- the PR JSON has no merge-base SHA, so merge_base_sha holds its `base.sha`. This is not the tip of
+  the base branch either: GitHub can keep an old commit there after the branch moved, even after a
+  new push to the PR, and its docs do not say when it changes. get_branch_head_sha() gives the tip;
 - a diff of more than about 300 files or 20 000 lines is refused with 406: DiffTooLargeError, and
   the caller builds the diff from the file list instead (ADR-0015);
 - the file list (list_pull_request_files()) still works for such a PR: up to 3000 files, each
@@ -413,6 +415,23 @@ class GitHubClient(DiffSource, Publisher):
         # The caller compares it with the SHA of the checked commit, so it must be text.
         if not isinstance(head_sha, str):
             raise CodeHostError(f"GitHub sent no head commit for {what}")
+        return head_sha
+
+    def get_branch_head_sha(self, repository: str, branch: str) -> str:
+        """Return the SHA of the branch's last commit as it is now (DiffSource)."""
+        check_repository(repository)
+        if not branch.strip():
+            raise ValueError("branch must not be empty")
+        what = f"branch {branch} in {repository}"
+        # "heads/" asks for a branch only: a tag with the same name cannot answer instead.
+        # quote() keeps "/" but encodes "#" and other characters that would change the URL.
+        branch_info = self.read_json(f"/repos/{repository}/git/ref/heads/{quote(branch)}", what)
+        try:
+            head_sha = branch_info["object"]["sha"]
+        except (KeyError, TypeError) as error:
+            raise CodeHostError(f"GitHub sent no commit for {what}") from error
+        if not isinstance(head_sha, str):
+            raise CodeHostError(f"GitHub sent no commit for {what}")
         return head_sha
 
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
