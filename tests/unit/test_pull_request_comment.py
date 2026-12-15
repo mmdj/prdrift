@@ -752,6 +752,8 @@ def test_a_not_verified_item_gets_its_own_section_after_the_missing_one():
     assert "| REQ-003 |" not in body
     assert "- REQ-003: It may sit in legacy/cap.py." in body
     assert "ignored\\_paths" in NOT_VERIFIED_SECTION_NOTE
+    # An image or a program is no general place for a requirement.
+    assert "binary" not in NOT_VERIFIED_SECTION_NOTE
     assert body.index(MISSING_SECTION_NOTE) < body.index(NOT_VERIFIED_SECTION_NOTE)
 
 

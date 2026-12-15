@@ -6,12 +6,11 @@ image, a scene or prefab, a file GitHub sent without a patch, or a file beyond G
 3000. Then MISSING would be a guess, so it becomes NOT_VERIFIED with those files named (the
 ADR-0003 rule: low confidence means "say so").
 
-Only files that can hold a feature count. A lock file, generated output and a file whose path or
-mode alone changed cannot, so a PR that updates package-lock.json still reports MISSING. A binary
-file (an image, a font, an archive) counts only for a requirement of a category it can hold:
-what a person sees or reads, never a rule or a limit, so a PR that adds a logo still reports a
-forgotten rate limit as MISSING. A scene or prefab counts for every category: in Unity it keeps
-numbers and the method a button calls. Pure functions, no I/O.
+Only files that can hold the requirement count. A lock file, generated output and a file whose
+path or mode alone changed hold none, so a PR that updates package-lock.json still reports
+MISSING. For the others the file type decides (domain/file_kinds.py): an image counts for what a
+person sees and never for a limit, so a PR that adds a logo still reports a forgotten rate limit.
+Pure functions, no I/O.
 """
 
 from collections.abc import Sequence
@@ -24,15 +23,13 @@ from prdrift.domain.diff import (
     describe_unlisted_files,
     name_dropped_files,
 )
+from prdrift.domain.file_kinds import find_holdable_categories
 from prdrift.domain.models import Category, CheckResult, Requirement, RequirementStatus
 
 # Drop reasons of files that may hold a requirement's implementation.
 EVIDENCE_DROP_REASONS: frozenset[DropReason] = frozenset(
     {"ignored_path", "binary_file", "serialized_asset", "no_patch"}
 )
-# Categories of requirements that a binary file can implement: an image, a font or a bundled
-# document shows something, it never runs a rule, a limit or a security check.
-BINARY_FILE_CATEGORIES: frozenset[Category] = frozenset({"ui", "data", "other"})
 # Between the model's own reason and the files it could not see.
 NOT_VERIFIED_REASON_SEPARATOR = " | not verified: "
 
@@ -82,13 +79,13 @@ def select_unread_files(unread_files: UnreadFiles, category: Category | None) ->
     None is a requirement the caller does not know: every unread file counts, so nothing is
     reported MISSING on a guess.
     """
-    if category is None or category in BINARY_FILE_CATEGORIES:
+    if category is None:
         return unread_files
     return UnreadFiles(
         dropped_files=tuple(
             dropped_file
             for dropped_file in unread_files.dropped_files
-            if dropped_file.reason != "binary_file"
+            if category in find_holdable_categories(dropped_file.path)
         ),
         unlisted_file_count=unread_files.unlisted_file_count,
     )
@@ -99,7 +96,8 @@ def mark_not_verified(
 ) -> CheckResult:
     """Return the result with each MISSING that unread files may hold turned into NOT_VERIFIED.
 
-    Which unread files may hold a requirement depends on its category (select_unread_files()).
+    Which unread files may hold a requirement depends on its category and on the file types
+    (select_unread_files()).
     DONE, CONTRADICTED and NEEDS_DECISION stay: they rest on code the check did read. The model's
     reason is kept, and the unread files are named after it. Running it twice changes nothing.
     """

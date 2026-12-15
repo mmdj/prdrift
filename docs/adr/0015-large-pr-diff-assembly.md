@@ -2,6 +2,7 @@
 
 **Date:** 2026-11-05 · **Status:** accepted · **PRD:** 2.10.0 (F-07, F-08, flow B) · **Related:**
 ADR-0003 (cost layer, noise filter and structural skip), ARCHITECTURE §11 (no cloning)
+**Amended:** 2026-12-15 (decision 4: the file type decides what an unread file may hold)
 
 ## Context
 
@@ -44,6 +45,11 @@ noise that makes teams switch AI reviewers off (ADR-0003, "noise per PR").
    patch and files beyond the 3000 cap are listed in the PR comment. A requirement whose evidence may
    sit in those files gets `NOT_VERIFIED` with a reason that names them, never `MISSING` or
    `CONTRADICTED`. This follows the ADR-0003 rule: low confidence means "say so", never a silent skip.
+   **Amendment 2026-12-15:** "may sit" is decided by a table of file types against requirement
+   categories (`domain/file_kinds.py`): an image may hold a `ui` requirement but no limit, a
+   compiled program holds none, an unknown type may hold all. Asking an LLM to judge the file names
+   was rejected for now: it adds seconds, a failure path and labelled data for a guess from a
+   name, while the table is free and always gives the same answer.
 5. **Asset-driven repositories keep their config files.** The default noise filter drops serialized
    scene and animation assets and binaries, but keeps `.json` and `.asset` (numbers and limits often
    live there); a client widens or narrows this with `ignored_paths`.

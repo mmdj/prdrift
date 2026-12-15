@@ -179,7 +179,7 @@ def test_an_image_does_not_hide_a_forgotten_limit():
 
 
 @pytest.mark.parametrize("category", ["functional", "limit", "security"])
-def test_a_binary_file_never_holds_a_rule(category: Category):
+def test_an_image_never_holds_a_rule(category: Category):
     requirements = [make_requirement("REQ-002", category=category)]
 
     result = mark_not_verified(make_result(MISSING), UnreadFiles((LOGO,)), requirements)
@@ -187,8 +187,8 @@ def test_a_binary_file_never_holds_a_rule(category: Category):
     assert result.statuses == [MISSING]
 
 
-@pytest.mark.parametrize("category", ["ui", "data", "other"])
-def test_a_binary_file_may_hold_what_a_person_sees(category: Category):
+@pytest.mark.parametrize("category", ["ui", "other"])
+def test_an_image_may_hold_what_a_person_sees(category: Category):
     requirements = [make_requirement("REQ-002", category=category)]
 
     result = mark_not_verified(make_result(MISSING), UnreadFiles((LOGO,)), requirements)
@@ -231,6 +231,23 @@ def test_unlisted_files_count_for_a_limit_even_when_only_an_image_was_dropped():
         NOT_VERIFIED_REASON_SEPARATOR
         + "5 changed files were not listed by GitHub (it lists at most 3000)"
     )
+
+
+@pytest.mark.parametrize(
+    "path", ["assets/logo.png", "legacy/package-lock.json", "legacy/api_pb2.py", "bin/app.exe"]
+)
+def test_an_ignored_path_does_not_hide_the_file_type(path: str):
+    # The team ignores the folder, but the file still cannot hold a limit.
+    unread_files = UnreadFiles((DroppedFile(path=path, reason="ignored_path"),))
+
+    assert mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS).statuses == [MISSING]
+
+
+def test_a_compiled_program_does_not_hide_a_forgotten_button():
+    requirements = [make_requirement("REQ-002", category="ui")]
+    unread_files = UnreadFiles((DroppedFile(path="bin/app.exe", reason="binary_file"),))
+
+    assert mark_not_verified(make_result(MISSING), unread_files, requirements).statuses == [MISSING]
 
 
 def test_a_requirement_the_caller_does_not_know_counts_every_unread_file():

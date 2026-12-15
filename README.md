@@ -173,9 +173,10 @@ scenes and prefabs and the paths in `ignored_paths` are never sent to the model.
 refuses as one diff (`406`, about 300 files or 20 000 lines) is built from its list of changed
 files (up to 3000), filtered the same way, and checked. A requirement that the check did not find
 while such a file may hold it gets `NOT_VERIFIED` instead of `MISSING`, in its own section of the
-comment that names the files PRDrift did not read. An image counts only for a requirement about
-what a person sees or reads (categories `ui`, `data`, `other`), so a PR that adds a logo still
-reports a forgotten limit as `MISSING`.
+comment that names the files PRDrift did not read. The file type decides what a file may hold: an
+image counts for a `ui` requirement and never for a limit, an archive only for `data`, a compiled
+program for none, a config or a file of an unknown type for all. So a PR that adds a logo still reports a
+forgotten limit as `MISSING`.
 
 These problems give a short "check not run" comment instead, with no LLM call (every linked PRD
 is read before the first one is checked, so a bad last PRD costs nothing either):

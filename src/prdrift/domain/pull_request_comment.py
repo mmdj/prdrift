@@ -46,9 +46,9 @@ MISSING_SECTION_NOTE = (
 # Above the NOT_VERIFIED items (ADR-0015): the check read only part of the PR, so it says so.
 NOT_VERIFIED_SECTION_NOTE = (
     "PRDrift did not find these requirements in the files it read, and they may be implemented "
-    "in files it left out: paths in ignored\\_paths, binary files, scenes and prefabs, files "
-    "GitHub sent without a patch, files beyond GitHub's list of 3000. A person should look; this "
-    "is not reported as drift."
+    "in files it left out, for example paths in ignored\\_paths, scenes and prefabs, files GitHub "
+    "sent without a patch, files beyond GitHub's list of 3000. A person should look; this is not "
+    "reported as drift."
 )
 # Our own text, so "_" is escaped by hand: GitHub shows "PRDRIFT_STORAGE".
 NOT_APPROVED_NOTE = (
