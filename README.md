@@ -168,6 +168,15 @@ requirements. A PRD must be Markdown and already merged there.
 >
 > <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · cloudflare/@cf/openai/gpt-oss-120b · cost n/a (free provider)</sub>
 
+**Large PRs and files left out** (ADR-0015). Lock files, generated output, binary files, Unity
+scenes and prefabs and the paths in `ignored_paths` are never sent to the model. A PR that GitHub
+refuses as one diff (`406`, about 300 files or 20 000 lines) is built from its list of changed
+files (up to 3000), filtered the same way, and checked. A requirement that the check did not find
+while such a file may hold it gets `NOT_VERIFIED` instead of `MISSING`, in its own section of the
+comment that names the files PRDrift did not read. An image counts only for a requirement about
+what a person sees or reads (categories `ui`, `data`, `other`), so a PR that adds a logo still
+reports a forgotten limit as `MISSING`.
+
 These problems give a short "check not run" comment instead, with no LLM call (every linked PRD
 is read before the first one is checked, so a bad last PRD costs nothing either):
 
@@ -175,7 +184,8 @@ is read before the first one is checked, so a bad last PRD costs nothing either)
 - a linked PRD file that is missing, empty or not Markdown, over 1 MB, not UTF-8 text, a folder,
   or a symlink that does not point to a file in the repository;
 - a `document:` name that nobody registered;
-- a diff over 200 000 characters, or one GitHub refuses as too large.
+- a diff over 200 000 characters after the files above are left out;
+- a PR whose every changed file is left out, so nothing is left to check.
 
 A decision command that cannot be done (a name that no `documents` entry has, an id the newest
 version does not have, `/drift reject` without ids, a server with file storage, a document with no
