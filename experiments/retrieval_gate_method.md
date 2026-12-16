@@ -1,6 +1,7 @@
 # Retrieval gate: how to find the best setup (method)
 
-Status: accepted by the owner, 2026-12-10. Gate of DRIFT-49, PRD F-10, ADR-0022 re-opened.
+Status: accepted by the owner, 2026-12-10; finished 2026-12-16, result in section 8 and ADR-0025.
+Gate of DRIFT-49, PRD F-10, ADR-0022 re-opened.
 Cards: DRIFT-86 (tooling), DRIFT-87 (held-out sets), DRIFT-88 (screen, confirm, decision).
 
 ## 1. Starting point
@@ -276,3 +277,23 @@ a PR check searches only the PR's changed code, which already holds the implemen
   checking is the product; the audit needs more than a retrieval setting (assembly of multi-chunk
   solutions, the model's accuracy with 20-30 chunks) and no measurement of it is needed now.
 
+## 8. Result (2026-12-16)
+
+The gate is closed. The decision and its numbers are in ADR-0025.
+
+- k = 20 in both modes. Against the k = 5 run (`miss_cost_20261209T193346Z`), the k = 20 run on the
+  dev pairs (`miss_cost_20261216T180623Z`, 132 calls) moved a_hit from 0.00 to 0.00 in English and
+  from 0.00 to 0.05 in Hebrew (limit B = 0.05), and d_neg stayed 1.00 in both. Hebrew is exactly at the
+  limit: one false CONTRADICTED (C20) in 20 calls.
+- `NEEDS_DECISION` with the right code shown is not in a_hit: 9 of 40 calls at k = 5 and 10 of 40 at
+  k = 20, all because the quote check did not find the model's quote.
+- The judge on set (b) at k = 5 (`miss_cost_20261213T101629Z`): d_neg 1.00 in both languages, a_hit
+  0.11 en / 0.22 he (B07 in both, B12 in Hebrew). These are model errors with the code shown, so
+  they do not count against the search.
+- The judge saw one requirement per call, so retrieved code is checked one requirement per call too.
+  All 28 dev requirements with 20 chunks each would not fit into one check (ADR-0025, Options).
+- The free mode fails recall@5 on set (b) (7 of 9) and passes at the k it will use. Reading the
+  threshold at the shown k, not at 5, was settled only now; section 7 implied it with k = 10 for the
+  free mode.
+- Models (owner, 2026-12-16): voyage-4 in the paid mode, Qwen3-Embedding-0.6B in the free mode, bge-m3
+  as its fallback. Cloudflare's Qwen3 vectors are not compared with the local ones yet (DRIFT-49).

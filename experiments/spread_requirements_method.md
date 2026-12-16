@@ -27,7 +27,8 @@ So retrieval nearly always finds one piece, but rarely all of them. With some pa
 check model sees half a solution and may answer "partly done" for finished work: a false alarm,
 the noise that makes teams switch a reviewer off. Raising k works, but blindly: it pays for
 20-30 chunks on every requirement, most of them unrelated, and the model's accuracy with that many
-chunks is not measured yet (the judge with `--chunks-shown 20` measures it).
+chunks was measured on 2026-12-16 (`--chunks-shown 20`, dev pairs): no worse than with 5 within the
+rule's limit, so the gate chose k = 20 (ADR-0025).
 
 The idea of this method: **use the first piece found as an entry point, and follow the code's own
 links from it**, instead of hoping that similarity finds every piece.
