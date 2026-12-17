@@ -8,7 +8,7 @@ Run from the repo root:
         --pairs experiments/data/heldout_b_slova_pairs.json
     uv run python -m experiments.miss_cost --dry-run --chunks-shown 20
     uv run python -m experiments.miss_cost --dry-run --chunks-shown 20 \
-        --ranking experiments/results/search_ranking_{model}.json
+        --ranking experiments/results/search_ranking_{model}__{pairs}.json
 
 When retrieval misses the chunk that implements a requirement, the check model sees code on the
 same topic without the feature. That input looks like a requirement that is really not built, so
@@ -861,7 +861,7 @@ def format_report(
         [
             "",
             "Requirements that live in several chunks (not in r_min): false alarms with every",
-            "chunk shown, and with only one of them shown.",
+            "chunk shown, and with only some of them shown.",
             "",
             "| Language | a_multi_hit | a_partial | calls full / partial |",
             "|---|---|---|---|",
@@ -1067,7 +1067,7 @@ def main() -> None:
     if arguments.ranking is not None:
         try:
             ranking = read_search_ranking(arguments.ranking, arguments.pairs)
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"--ranking {arguments.ranking}: {error}") from error
         if arguments.chunks_shown > ranking.depth:
             raise SystemExit(
@@ -1083,14 +1083,17 @@ def main() -> None:
             items, chunks_by_codebase, codebase_by_item, arguments.seed, arguments.chunks_shown
         )
     else:
-        call_inputs, search_misses = build_ranked_call_inputs(
-            items,
-            chunks_by_codebase,
-            codebase_by_item,
-            ranking,
-            arguments.seed,
-            arguments.chunks_shown,
-        )
+        try:
+            call_inputs, search_misses = build_ranked_call_inputs(
+                items,
+                chunks_by_codebase,
+                codebase_by_item,
+                ranking,
+                arguments.seed,
+                arguments.chunks_shown,
+            )
+        except ValueError as error:
+            raise SystemExit(f"--ranking {arguments.ranking}: {error}") from error
         ranking_settings = {
             "chunks chosen by": f"dense search with {ranking.model_name} ({arguments.ranking.name})",
             "search misses, not asked": ", ".join(search_misses) or "none",

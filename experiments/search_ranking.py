@@ -1,9 +1,9 @@
 """Save what the code search returns for every requirement, for the miss-cost judge (PRD F-10).
 
 Run from the repo root:
-    uv run --env-file .env python -m experiments.search_ranking
+    uv run --extra embeddings --env-file .env python -m experiments.search_ranking
     uv run --env-file .env python -m experiments.miss_cost --chunks-shown 20 \
-        --ranking experiments/results/search_ranking_{model}.json \
+        --ranking experiments/results/search_ranking_{model}__{pairs}.json \
         --allowed-false-alarms 0.05 --required-gap-share 0.9
 
 Without a ranking, miss_cost.py surrounds the implementing chunk with random neighbours. A real
@@ -30,11 +30,11 @@ from experiments.code_retrieval import (
     CacheKey,
     ChunkPool,
     ModelSource,
-    build_bm25_indexes,
     build_pool_for_pairs,
     build_query_set,
     embed_with_cache,
     format_chunk_texts,
+    is_remote_model,
     make_rewrite_client,
     open_model_by_name,
     rank_in_codebase,
@@ -76,11 +76,10 @@ def rank_items(
             source.model_name,
             source.revision,
             f"chunks-{TEXT_FORMAT}",
-            source.chunk_settings or source.settings,
+            source.settings,
         ),
         cache_dir,
     )
-    bm25_indexes = build_bm25_indexes(pool, TEXT_FORMAT)
     rankings: dict[str, dict[str, list[int]]] = {item.item_id: {} for item in items}
     for language in LANGUAGES:
         query_set = build_query_set(items, language, QUERY_VARIANT, rewrites)
@@ -99,10 +98,8 @@ def rank_items(
             ),
             cache_dir,
         )
-        for item, vector, text in zip(items, queries.vectors, query_texts, strict=True):
-            ranking = rank_in_codebase(
-                "dense", item.item_id, vector, text, chunks.vectors, bm25_indexes, pool
-            )
+        for item, vector in zip(items, queries.vectors, strict=True):
+            ranking = rank_in_codebase(item.item_id, vector, chunks.vectors, pool)
             rankings[item.item_id][language] = ranking[:RANKING_DEPTH]
     return rankings
 
@@ -132,6 +129,12 @@ def make_ranking_file(
     }
 
 
+def make_ranking_path(model_name: str, pairs_path: Path) -> Path:
+    """Return the ranking file of one model and pairs file, so two sets never share a file."""
+    safe_model_name = make_safe_file_part(model_name)
+    return RESULTS_DIR / f"search_ranking_{safe_model_name}__{pairs_path.stem}.json"
+
+
 def parse_arguments() -> argparse.Namespace:
     """Read the command line."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -149,7 +152,8 @@ def main() -> None:
     texts = [item.texts[language] for item in items for language in LANGUAGES]
     llm_client, ledger = make_rewrite_client(REWRITE_PROVIDER, is_local_only=False)
     rewrites = rewrite_queries(texts, DEFAULT_MODELS[REWRITE_PROVIDER], llm_client, ledger)
-    seed_torch()
+    if not is_remote_model(arguments.model):
+        seed_torch()
     source = open_model_by_name(arguments.model)
     try:
         rankings = rank_items(source, items, pool, rewrites)
@@ -157,7 +161,7 @@ def main() -> None:
         source.passage_embedder.close()
         source.query_embedder.close()
     content = make_ranking_file(rankings, pool, arguments.model, arguments.pairs)
-    path = RESULTS_DIR / f"search_ranking_{make_safe_file_part(arguments.model)}.json"
+    path = make_ranking_path(arguments.model, arguments.pairs)
     path.write_text(json.dumps(content, indent=1), encoding="utf-8")
     print(f"Written to {path}: {len(rankings)} requirements, top {RANKING_DEPTH}")
 

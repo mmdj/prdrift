@@ -647,6 +647,33 @@ def test_the_run_name_says_how_much_of_the_requirement_was_found(
     assert {call_input.run_name for call_input in call_inputs} == {expected}
 
 
+def test_the_other_half_of_a_split_function_counts_as_found_by_the_search() -> None:
+    halves = [
+        CodeChunk(
+            path="a.py", symbol_name=None, kind="window", start_line=line, end_line=line, text=text
+        )
+        for line, text in ((1, "first half"), (2, "other half"))
+    ]
+    part = ChunkReference("a.py", None, "first half", ("other half",))
+    item = GateItem("C01", False, "a.py", (part,), {"en": "text", "he": "text"})
+
+    call_inputs, search_misses = build_ranked(item, halves, [halves[1]], 1)
+
+    assert [call_input.run_name for call_input in call_inputs] == ["hit", "hit"]
+    assert search_misses == []
+
+
+def test_ranked_chunks_are_shown_in_a_shuffled_order_that_repeats() -> None:
+    """The place in the prompt must not tell the model which chunk the search liked best."""
+    code = [make_chunk("a.py", number) for number in range(20)]
+
+    first_run, _ = build_ranked(make_ranked_item([0]), code, code, 20)
+    second_run, _ = build_ranked(make_ranked_item([0]), code, code, 20)
+
+    assert list(first_run[0].chunks) != code
+    assert first_run == second_run
+
+
 def test_a_codebase_smaller_than_the_chunk_count_is_shown_whole() -> None:
     code = [make_chunk("a.py", number) for number in range(3)]
 
