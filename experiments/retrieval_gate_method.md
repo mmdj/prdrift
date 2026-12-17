@@ -303,3 +303,21 @@ The gate is closed. The decision and its numbers are in ADR-0025.
   free mode.
 - Models (owner, 2026-12-16): voyage-4 in the paid mode, Qwen3-Embedding-0.6B in the free mode, bge-m3
   as its fallback. Cloudflare's Qwen3 vectors are not compared with the local ones yet (DRIFT-49).
+
+## 9. The judge on real search results (DRIFT-95 Part 1, 2026-12-17)
+
+- Why: in section 8 the 19 other chunks were random neighbours and top-ups. A real search returns the
+  20 most similar chunks, which may confuse the model more, and Hebrew had passed exactly at the limit.
+- What: `search_ranking.py` saved the top 50 of the Qwen3 search (dense, header, keywords) on the dev
+  pairs; `miss_cost.py --ranking --chunks-shown 20` showed the top 20 in shuffled order, one requirement
+  per call. 76 calls, report `miss_cost_20261217T201005Z`.
+- Rule, written before the run: k = 20 stays if a_hit grows by at most 0.05 against the k = 5 run and
+  d_neg stays at 0.9 or more, in both languages. **Passed:** a_hit 0.00 / 0.00, d_neg 1.00 / 1.00
+  (en / he).
+- `NEEDS_DECISION` with the right code shown: 8 of 40 calls (9 at k = 5, 10 at k = 20 with random
+  neighbours).
+- Multi-chunk requirements: all parts found for 6 of 8 in both languages, no false alarm in 12 calls. For
+  G02 and G03 only some parts were found, and 3 of 4 calls said `DONE`. The requirements
+  are built, so the answer is true, but the model did not see all of the code: a half-built one could
+  get `DONE` the same way. The rule does not measure this, and four calls are too few for a share.
+- Not judged: the voyage-4 search, and set (b) at k = 20.
