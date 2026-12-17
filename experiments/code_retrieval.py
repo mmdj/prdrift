@@ -14,8 +14,8 @@ home files that live in a diff (cases/case2.diff). The pool is every chunk of th
 search is harder than in a real PR, where only the changed files are searched.
 With --pairs, a held-out pairs file of another project (experiments/data/heldout_b_slova_pairs.json)
 is read instead: each pair names its repository and commit, and is
-searched only in its own codebase (codebase_pool.py clones a repository once into
-data/heldout_repos/, or reads a frozen copy whose files must match their SHA-256).
+searched only in its own codebase (codebase_pool.py reads a frozen copy whose files must match
+their SHA-256).
 
 A setup is one embedding model, one chunk-text format and one query variant:
 - models: local sentence-transformers models (bge-m3, Qwen3-Embedding-0.6B with its query task
@@ -170,7 +170,7 @@ class ChunkPool:
     symbols: list[str | None]
     # Item id -> the chunk indexes of its implementing chunks (one for a single-chunk positive).
     part_indexes: dict[str, list[int]]
-    # For pairs of other projects (held-out sets): the codebase each item searches, and the text
+    # For pairs of other projects (held-out sets): the codebase each item searches, and the chunk
     # indexes of every codebase. Empty for this repository's pairs: they search the whole pool.
     codebase_by_item: dict[str, str] = field(default_factory=dict)
     indexes_by_codebase: dict[str, list[int]] = field(default_factory=dict)
@@ -1047,7 +1047,7 @@ def describe_code_source(pool: ChunkPool) -> str:
         return f"code of commit: {SOURCE_COMMIT}; pool: {len(pool.texts)} chunks"
     sizes = [len(indexes) for indexes in pool.indexes_by_codebase.values()]
     return (
-        f"code: {len(sizes)} codebases (repository at a commit), each item searched in its own; "
+        f"code: {len(sizes)} codebases (frozen copies), each item searched in its own; "
         f"{min(sizes)}-{max(sizes)} chunks a codebase, {len(pool.texts)} chunks in all"
     )
 

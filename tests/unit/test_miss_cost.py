@@ -3,6 +3,7 @@
 import argparse
 import json
 import random
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from experiments.miss_cost import (
     find_item_with_too_many_parts,
     format_chunks_as_diff,
     has_commit,
+    main,
     make_answer_key,
     make_run_settings,
     make_saved_result,
@@ -429,7 +431,8 @@ def test_top_up_never_takes_the_diff_file_of_another_item() -> None:
     assert "pricing.py" not in c01_paths
 
 
-def test_a_held_out_pairs_file_builds_inputs_from_its_frozen_copy(tmp_path: Path) -> None:
+def write_held_out_pairs(tmp_path: Path) -> Path:
+    """Write a frozen copy of one file and a pairs file with one positive and one negative."""
     folder = tmp_path / "copy"
     (folder / "pkg").mkdir(parents=True)
     functions = "\n\n".join(f"def step_{number}():\n    return {number}" for number in range(6))
@@ -461,6 +464,11 @@ def test_a_held_out_pairs_file_builds_inputs_from_its_frozen_copy(tmp_path: Path
     }
     pairs_path = tmp_path / "pairs.json"
     pairs_path.write_text(json.dumps(pairs), encoding="utf-8")
+    return pairs_path
+
+
+def test_a_held_out_pairs_file_builds_inputs_from_its_frozen_copy(tmp_path: Path) -> None:
+    pairs_path = write_held_out_pairs(tmp_path)
     items = read_gate_items(pairs_path)
 
     chunks_by_codebase, codebase_by_item = chunk_item_codebases(items, pairs_path)
@@ -547,3 +555,30 @@ def test_report_settings_name_the_chunks_shown_per_call() -> None:
 
     assert settings["chunks shown per call"] == "20"
     assert settings["date"] == "2026-12-13 00:00 UTC"
+
+
+def run_dry(monkeypatch: pytest.MonkeyPatch, pairs_path: Path, chunks_shown: int) -> None:
+    """Run the command line as a dry run with this many chunks per call."""
+    # The source commit is not read for held-out pairs, but the command line checks that it exists.
+    arguments = ["--dry-run", "--pairs", str(pairs_path), "--source-commit", "HEAD"]
+    monkeypatch.setattr(
+        sys, "argv", ["miss_cost.py", *arguments, "--chunks-shown", str(chunks_shown)]
+    )
+    main()
+
+
+def test_the_command_line_shows_the_asked_number_of_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dry(monkeypatch, write_held_out_pairs(tmp_path), chunks_shown=3)
+
+    call_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("B0")]
+    assert len(call_lines) == 6
+    assert all(line.count("core.py:") == 3 for line in call_lines)
+
+
+def test_the_command_line_refuses_fewer_chunks_than_a_requirement_has_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(SystemExit, match="--chunks-shown 1 is below the 3 parts"):
+        run_dry(monkeypatch, HELDOUT_B_PATH, chunks_shown=1)

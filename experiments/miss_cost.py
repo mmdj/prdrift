@@ -32,8 +32,8 @@ requirement, and D, the minimum share of real gaps the check must catch. The thr
 r_min = 1 - B / (a_miss - a_hit), rounded up to 0.05, never below 0.6.
 
 The chunks of this repository's pairs come from the code of one fixed commit (SOURCE_COMMIT), not
-the working tree. A held-out pairs file (--pairs) names each pair's own codebase, another
-repository at a commit or a frozen copy; codebase_pool.py cuts it, as for code_retrieval.py. Every
+the working tree. A held-out pairs file (--pairs) names each pair's own codebase, a
+frozen copy of another project; codebase_pool.py cuts it, as for code_retrieval.py. Every
 answer is saved in experiments/results/miss_cost_answers.jsonl, keyed by what the call
 showed. A rerun takes saved answers and calls the model only for the rest, so a run that stops at
 the free daily quota of the provider goes on the next day; the report is written once every call
@@ -53,7 +53,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from experiments.codebase_pool import Codebase, chunk_codebase, make_codebase
+from experiments.codebase_pool import Codebase, chunk_frozen_copy, make_codebase
 from experiments.json_lines import append_json_line, read_json_lines
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
@@ -125,7 +125,7 @@ class GateItem:
     texts: dict[str, str]
     # A diff whose new file is the home file (cases/case2.diff); None for a file of SOURCE_ROOT.
     from_diff: str | None = None
-    # For a pair of another project (a held-out set): the GitHub repository and the commit whose
+    # For a pair of another project (a held-out set): the project and the frozen version whose
     # code holds its chunks; None for a pair of this repository.
     repository: str | None = None
     commit: str | None = None
@@ -254,7 +254,7 @@ def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
 
 
 def read_repository_specs(path: Path = PAIRS_PATH) -> dict[str, dict[str, Any]]:
-    """Return how each codebase of a held-out pairs file is found (package paths or a frozen copy)."""
+    """Return how each codebase of a held-out pairs file is found (the folder of its copy)."""
     data = json.loads(path.read_text(encoding="utf-8"))
     specs: dict[str, dict[str, Any]] = data.get("repositories", {})
     return specs
@@ -317,7 +317,7 @@ def chunk_item_codebases(
 
     This repository's pairs name no repository: they share one codebase, src/prdrift at
     source_commit with the home files of their diffs. A held-out pair names its repository and
-    commit, and the pairs file says how that codebase is found (package paths or a frozen copy).
+    commit, and the pairs file says how that codebase is found (the folder of its frozen copy).
     """
     if all(item.repository is None for item in items):
         codebase_name = f"prdrift@{source_commit}"
@@ -334,7 +334,7 @@ def chunk_item_codebases(
         codebase = make_codebase(item.repository, item.commit, specs[item.repository])
         codebases[codebase.name] = codebase
         codebase_by_item[item.item_id] = codebase.name
-    chunks_by_codebase = {name: chunk_codebase(codebase) for name, codebase in codebases.items()}
+    chunks_by_codebase = {name: chunk_frozen_copy(codebase) for name, codebase in codebases.items()}
     return chunks_by_codebase, codebase_by_item
 
 

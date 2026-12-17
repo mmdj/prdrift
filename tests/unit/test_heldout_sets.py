@@ -20,9 +20,7 @@ from experiments.code_retrieval import (
 )
 from experiments.codebase_pool import (
     Codebase,
-    chunk_folder,
     chunk_frozen_copy,
-    is_package_file,
     make_codebase,
 )
 from experiments.miss_cost import (
@@ -71,40 +69,6 @@ def write_pairs(
 # --- codebase_pool -------------------------------------------------------------------------
 
 
-def test_package_files_leave_out_tests_vendored_code_and_other_folders() -> None:
-    package = ("src/flask", "pytest.py")
-
-    assert is_package_file("src/flask/app.py", package)
-    assert is_package_file("pytest.py", package)
-    assert not is_package_file("src/flask/tests/test_app.py", package)
-    assert not is_package_file("src/flask/packages/urllib3/pool.py", package)
-    assert not is_package_file("src/flask/test_helpers.py", package)
-    assert not is_package_file("src/flask/conftest.py", package)
-    assert not is_package_file("src/flaskext/app.py", package)
-    assert not is_package_file("docs/conf.py", package)
-    assert not is_package_file("src/flask/app.pyi", package)
-
-
-def test_chunk_folder_cuts_only_package_files_with_posix_paths(tmp_path: Path) -> None:
-    (tmp_path / "pkg" / "tests").mkdir(parents=True)
-    (tmp_path / "pkg" / "core.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
-    (tmp_path / "pkg" / "tests" / "test_core.py").write_text(
-        "def test_alpha():\n    pass\n", encoding="utf-8"
-    )
-    (tmp_path / "setup.py").write_text("def setup():\n    pass\n", encoding="utf-8")
-
-    chunks_by_path = chunk_folder(tmp_path, ("pkg",))
-
-    assert list(chunks_by_path) == ["pkg/core.py"]
-    assert chunks_by_path["pkg/core.py"][0].symbol_name == "alpha"
-
-
-def test_codebase_name_is_repository_and_short_commit() -> None:
-    codebase = Codebase("psf/requests", "0192aac24123735b3eaf9b08df46429bb770c283", ("requests",))
-
-    assert codebase.name == "psf/requests@0192aac24123"
-
-
 def make_frozen_copy(tmp_path: Path) -> Codebase:
     """Return a frozen copy of two files: a Python function and an HTML page."""
     folder = tmp_path / "copy"
@@ -144,18 +108,15 @@ def test_a_changed_or_missing_file_of_a_frozen_copy_stops_the_run(tmp_path: Path
         chunk_frozen_copy(codebase, repo_root=tmp_path)
 
 
-def test_a_git_spec_makes_a_codebase_with_package_paths() -> None:
-    codebase = make_codebase("org/repo", "abcdef1234567890", {"package_paths": ["pkg"]})
-
-    assert codebase.package_paths == ("pkg",)
-    assert codebase.local_folder is None
-    assert codebase.name == "org/repo@abcdef123456"
+def test_a_codebase_without_a_frozen_copy_is_refused() -> None:
+    with pytest.raises(ValueError, match="org/repo: the pairs file must give its local_folder"):
+        make_codebase("org/repo", "abc", {"package_paths": ["pkg"]})
 
 
 # --- reading a held-out pairs file ---------------------------------------------------------
 
 
-def test_pairs_with_repository_and_commit_and_package_paths_are_read(tmp_path: Path) -> None:
+def test_pairs_with_repository_and_commit_and_the_frozen_copy_are_read(tmp_path: Path) -> None:
     path = write_pairs(
         tmp_path / "pairs.json",
         [
@@ -170,14 +131,14 @@ def test_pairs_with_repository_and_commit_and_package_paths_are_read(tmp_path: P
                 "he": "alpha",
             }
         ],
-        {"org/repo": {"package_paths": ["pkg"], "licence": "MIT"}},
+        {"org/repo": {"local_folder": "copy", "files": {}}},
     )
 
     item = read_gate_items(path)[0]
 
     assert (item.repository, item.commit) == ("org/repo", "abc")
     assert item.parts == (ChunkReference("pkg/core.py", "alpha", "return 1"),)
-    assert read_repository_specs(path) == {"org/repo": {"package_paths": ["pkg"], "licence": "MIT"}}
+    assert read_repository_specs(path) == {"org/repo": {"local_folder": "copy", "files": {}}}
 
 
 def test_a_window_pair_is_named_by_its_line_and_a_pair_with_neither_is_refused(

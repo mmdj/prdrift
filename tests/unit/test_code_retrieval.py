@@ -720,6 +720,27 @@ def test_chosen_setups_get_a_reranked_row_and_unchanged_top_is_reported(tmp_path
     assert "s per requirement (30 chunks)" in report
 
 
+def test_a_setup_that_was_not_chosen_is_never_reranked(tmp_path: Path) -> None:
+    items, pool = make_keyword_items()
+    embedder = KeywordEmbedder(["alpha", "beta"])
+    source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
+    settings = RunSettings(
+        ["raw", "header"],
+        rerank_scores=[RerankScores(TopSwapReranker(None), directory=tmp_path)],
+        rerank_setups=[RerankSetup("keyword-model", "header", "original")],
+        cache_dir=tmp_path,
+    )
+
+    results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _n: source)
+
+    methods = [(row.text_format, row.method) for row in results.rows if row.language == "en"]
+    assert methods == [
+        ("raw", "dense"),
+        ("header", "dense"),
+        ("header", "dense+swap-reranker"),
+    ]
+
+
 class CloudSwapReranker(TopSwapReranker):
     """The same fake reranker under the name of a cloud one."""
 
