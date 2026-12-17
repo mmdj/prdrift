@@ -3,7 +3,9 @@
 **Date:** 2026-12-06 · **Status:** accepted (owner, 2026-12-06) · **PRD:** F-10, NFR-7, NFR-11, F-44 ·
 **Amended:** 2026-12-15 (decision 4: the sections of a PRD are an exception) ·
 **Related:** ADR-0003 (cost layer), ADR-0007 (AWS account timing), ADR-0013 (port files and
-config checks), ADR-0022 (default embedding model), PRD OQ-11 (code text only in memory)
+config checks), ADR-0022 (default embedding model), PRD OQ-11 (code text only in memory) ·
+**Amended by:** ADR-0025 (2026-12-16: code is searched with Qwen3 through Cloudflare, or with Voyage in
+the paid mode; PRD sections stay on bge-m3)
 
 ## Context
 

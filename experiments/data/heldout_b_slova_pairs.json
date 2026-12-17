@@ -1,0 +1,421 @@
+{
+  "description": "Held-out set (b) of the retrieval gate (experiments/retrieval_gate_method.md, stage 2; DRIFT-87 Part 2): a human PRD for the owner's own slova project (English + Hebrew vocabulary flashcards) and its answer key. FROZEN on 2026-12-11, after the owner read the PRD and five pairs and added B26: not used for tuning; no setup is picked or dropped on these numbers before the finalists are named. Code: the flashcards page (consolidation/slova_cards.html, JavaScript inside one HTML script block), the slova-mcp Cloudflare Worker (slova-mcp/src/*.js: images and speech) and the /slova skill scripts (skills/slova/*.py: the queue of audio and pictures). The project is not in git, so the files were copied on 2026-12-11 into data/heldout_b/slova (git-ignored) and their SHA-256 are listed below; a run stops when a file is missing or changed. The pool is every chunk of these files: 74 chunks, much smaller than the pools of set (a) (231-2,764), so the search here is easier. The chunker cannot read a script inside HTML, so the page is cut into windows of about 60 lines that overlap by 10 (what a client with such code gets today; owner decision 2026-12-11); a window has no symbol and is named by a line only that window holds. A function split between two windows is named by one window and lists a line of the other under also_contains: finding either counts as finding that part (B01, B04, B05, B07, B09, B11, B26). A two-line window that only repeats lines of its neighbour (759-760) cannot be named and is no alternative. The PRD was written in Hebrew first, the way an Israeli product owner writes (English only for names such as Anki and CSV: 4 of 309 Hebrew words), from the product's behaviour (the product sections of consolidation/vocab_cards_spec.md), before any of this code was opened; the English text is its translation. It is general, some lines vague or global (B20: everything works on the phone). B26 was added by the owner before freezing, in Russian, and translated: the vaguest line, whose answer is the keyword method across making the keyword and scene, drawing the scene and showing both on the card. The answer key was built from the code afterwards and no PRD line was changed for it, so the split is what the code gave: 9 single-chunk, 12 multi-chunk or global (2-3 chunks), 5 negatives (B21-B25: export, daily reminder, statistics graph, CSV import, shared deck; checked absent in the code), not the 15/5/5 planned (26 requirements with B26). The edge-speech.js constant TRUSTED_CLIENT_TOKEN is the public Edge read-aloud client value, not a secret; the Worker's own key lives only in its secrets.",
+  "repositories": {
+    "local/slova": {
+      "local_folder": "data/heldout_b/slova",
+      "files": {
+        "consolidation/slova_cards.html": "d8794f7b2228050782fa2abacc0a96a419c90954cab509384b1e97fbbc1cba98",
+        "skills/slova/make_audio.py": "a360628985ab4cf3de7917183bf85bacf6c58596adf0c9eecec069854ff965e7",
+        "skills/slova/make_image.py": "cc2cdbe3b7f93fb0c377f3a50e26e473a777890595c0d883ba875ec7c99a755f",
+        "slova-mcp/src/edge-speech.js": "ecab510b4c42abf88d67498bc5deaf27e7a36000693c62bc474f7be769bbb5e3",
+        "slova-mcp/src/index.js": "973a635d1f089cc9865d9feb0fcb8fb27f911129c65cbb0b333bca10595bcf4d"
+      },
+      "licence": "the owner's own code"
+    }
+  },
+  "items": [
+    {
+      "id": "B01",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function saveDraft() {",
+          "also_contains": [
+            "state.words.push(word);"
+          ]
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "function newCardsToday(words, now, limit) {"
+        }
+      ],
+      "en": "Every word has two cards, word to translation and translation to word, and each is scheduled on its own.",
+      "he": "\u05dc\u05db\u05dc \u05de\u05d9\u05dc\u05d4 \u05d9\u05e9 \u05e9\u05e0\u05d9 \u05db\u05e8\u05d8\u05d9\u05e1\u05d9\u05dd: \u05de\u05d4\u05de\u05d9\u05dc\u05d4 \u05dc\u05ea\u05e8\u05d2\u05d5\u05dd \u05d5\u05de\u05d4\u05ea\u05e8\u05d2\u05d5\u05dd \u05dc\u05de\u05d9\u05dc\u05d4, \u05d5\u05db\u05dc \u05d0\u05d7\u05d3 \u05de\u05d4\u05dd \u05de\u05ea\u05d5\u05d6\u05de\u05df \u05d1\u05e0\u05e4\u05e8\u05d3."
+    },
+    {
+      "id": "B02",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "const LEARN_STEPS_MIN = [1, 10];"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "function answerCard(original, button, now) {"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "const goodDays = Math.max(hardDays + 1,"
+        }
+      ],
+      "en": "Reviews are scheduled by the Anki algorithm, with the same learning steps and intervals as AnkiDroid.",
+      "he": "\u05d4\u05d7\u05d6\u05e8\u05d5\u05ea \u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05d5\u05ea \u05dc\u05e4\u05d9 \u05d4\u05d0\u05dc\u05d2\u05d5\u05e8\u05d9\u05ea\u05dd \u05e9\u05dc Anki, \u05e2\u05dd \u05d0\u05d5\u05ea\u05dd \u05e6\u05e2\u05d3\u05d9 \u05dc\u05d9\u05de\u05d5\u05d3 \u05d5\u05de\u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05db\u05de\u05d5 \u05d1-AnkiDroid."
+    },
+    {
+      "id": "B03",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "consolidation/slova_cards.html",
+      "symbol": null,
+      "contains": "el(\"span\", {}, buttonLabel(card, button, Date.now())),",
+      "en": "After a card is flipped there are four grade buttons, and each button says when the card will come back.",
+      "he": "\u05d0\u05d7\u05e8\u05d9 \u05e9\u05d4\u05d5\u05e4\u05db\u05d9\u05dd \u05db\u05e8\u05d8\u05d9\u05e1 \u05d9\u05e9 \u05d0\u05e8\u05d1\u05e2\u05d4 \u05db\u05e4\u05ea\u05d5\u05e8\u05d9 \u05d3\u05d9\u05e8\u05d5\u05d2, \u05d5\u05e2\u05dc \u05db\u05dc \u05db\u05e4\u05ea\u05d5\u05e8 \u05db\u05ea\u05d5\u05d1 \u05de\u05ea\u05d9 \u05d4\u05db\u05e8\u05d8\u05d9\u05e1 \u05d9\u05d7\u05d6\u05d5\u05e8."
+    },
+    {
+      "id": "B04",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "function newCardsToday(words, now, limit) {"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "settings: { new_per_day: 10, he_voice: \"auto\" }"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "const limitInput = el(\"input\", { type: \"number\", id: \"limit\"",
+          "also_contains": [
+            "el(\"div\", { style: \"display:grid;gap:10px;margin-top:10px\" },"
+          ]
+        }
+      ],
+      "en": "The number of new cards a day can be limited, and the default is 10.",
+      "he": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05d2\u05d1\u05d9\u05dc \u05db\u05de\u05d4 \u05db\u05e8\u05d8\u05d9\u05e1\u05d9\u05dd \u05d7\u05d3\u05e9\u05d9\u05dd \u05de\u05d5\u05e4\u05d9\u05e2\u05d9\u05dd \u05d1\u05d9\u05d5\u05dd, \u05d5\u05d1\u05e8\u05d9\u05e8\u05ea \u05d4\u05de\u05d7\u05d3\u05dc \u05d4\u05d9\u05d0 10."
+    },
+    {
+      "id": "B05",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "function addWordPrompt(word, lang, context) {",
+          "also_contains": [
+            "\"translation\": the main Russian translation, short."
+          ]
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function submitWord(rawWord, rawContext) {"
+        }
+      ],
+      "en": "A word is added quickly: you type the word and optionally a context, and the system fills in the translation, a memory keyword, a scene and a phrase by itself.",
+      "he": "\u05de\u05d5\u05e1\u05d9\u05e4\u05d9\u05dd \u05de\u05d9\u05dc\u05d4 \u05d1\u05de\u05d4\u05d9\u05e8\u05d5\u05ea: \u05db\u05d5\u05ea\u05d1\u05d9\u05dd \u05d0\u05ea \u05d4\u05de\u05d9\u05dc\u05d4 \u05d5\u05d0\u05e4\u05e9\u05e8 \u05d2\u05dd \u05d4\u05e7\u05e9\u05e8, \u05d5\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05de\u05dc\u05d0\u05ea \u05dc\u05d1\u05d3 \u05ea\u05e8\u05d2\u05d5\u05dd, \u05de\u05d9\u05dc\u05ea \u05de\u05e4\u05ea\u05d7 \u05dc\u05d6\u05db\u05d9\u05e8\u05d4, \u05e1\u05e6\u05e0\u05d4 \u05d5\u05de\u05e9\u05e4\u05d8."
+    },
+    {
+      "id": "B06",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "Phrases: only work and job-interview situations"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "Reply with only this JSON: {\"target\": \"...\", \"ru\": \"...\"}"
+        }
+      ],
+      "en": "Example phrases come only from work and job interviews.",
+      "he": "\u05de\u05e9\u05e4\u05d8\u05d9 \u05d4\u05d3\u05d5\u05d2\u05de\u05d4 \u05dc\u05e7\u05d5\u05d7\u05d9\u05dd \u05e8\u05e7 \u05de\u05e2\u05d5\u05dc\u05dd \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4 \u05d5\u05e8\u05d0\u05d9\u05d5\u05e0\u05d5\u05ea \u05e2\u05d1\u05d5\u05d3\u05d4."
+    },
+    {
+      "id": "B07",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "consolidation/slova_cards.html",
+      "symbol": null,
+      "contains": "Hebrew rules: NO niqqud anywhere.",
+      "also_contains": [
+        "\"translation\": the main Russian translation, short."
+      ],
+      "en": "Hebrew has no vowel marks, and every word has a Russian transliteration, a root, and for nouns also gender and plural.",
+      "he": "\u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05d9\u05df \u05e0\u05d9\u05e7\u05d5\u05d3, \u05d5\u05dc\u05db\u05dc \u05de\u05d9\u05dc\u05d4 \u05d9\u05e9 \u05ea\u05e2\u05ea\u05d9\u05e7 \u05d1\u05e8\u05d5\u05e1\u05d9\u05ea, \u05e9\u05d5\u05e8\u05e9, \u05d5\u05dc\u05e9\u05de\u05d5\u05ea \u05e2\u05e6\u05dd \u05d2\u05dd \u05de\u05d9\u05df \u05d5\u05e8\u05d1\u05d9\u05dd."
+    },
+    {
+      "id": "B08",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "consolidation/slova_cards.html",
+      "symbol": null,
+      "contains": "async function speakPhrase(word, phrase, button) {",
+      "en": "The speak button reads the whole example phrase, not only the word.",
+      "he": "\u05db\u05e4\u05ea\u05d5\u05e8 \u05d4\u05d4\u05e9\u05de\u05e2\u05d4 \u05de\u05e7\u05e8\u05d9\u05d0 \u05d0\u05ea \u05db\u05dc \u05de\u05e9\u05e4\u05d8 \u05d4\u05d3\u05d5\u05d2\u05de\u05d4 \u05d5\u05dc\u05d0 \u05e8\u05e7 \u05d0\u05ea \u05d4\u05de\u05d9\u05dc\u05d4."
+    },
+    {
+      "id": "B09",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function drawImage(word) {",
+          "also_contains": [
+            "if (oldAsset && oldAsset !== stored.id) assets.delete(oldAsset).catch(() => {});"
+          ]
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function saveDraft() {",
+          "also_contains": [
+            "state.words.push(word);"
+          ]
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "const waitsForPicture = word.image && word.image.status === \"pending\";"
+        }
+      ],
+      "en": "Every word gets a picture automatically after it is saved, and until it is ready the scene description is shown.",
+      "he": "\u05dc\u05db\u05dc \u05de\u05d9\u05dc\u05d4 \u05e0\u05d5\u05e6\u05e8\u05ea \u05ea\u05de\u05d5\u05e0\u05d4 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d0\u05d7\u05e8\u05d9 \u05d4\u05e9\u05de\u05d9\u05e8\u05d4, \u05d5\u05e2\u05d3 \u05e9\u05d4\u05d9\u05d0 \u05de\u05d5\u05db\u05e0\u05d4 \u05de\u05d5\u05e6\u05d2 \u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e1\u05e6\u05e0\u05d4."
+    },
+    {
+      "id": "B10",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "slova-mcp/src/index.js",
+      "symbol": "generateImage",
+      "en": "If the main image generator is too slow, the server switches to a faster model so the picture still arrives.",
+      "he": "\u05d0\u05dd \u05de\u05d7\u05d5\u05dc\u05dc \u05d4\u05ea\u05de\u05d5\u05e0\u05d5\u05ea \u05d4\u05e8\u05d0\u05e9\u05d9 \u05d0\u05d9\u05d8\u05d9 \u05de\u05d3\u05d9, \u05d4\u05e9\u05e8\u05ea \u05e2\u05d5\u05d1\u05e8 \u05dc\u05de\u05d5\u05d3\u05dc \u05de\u05d4\u05d9\u05e8 \u05d9\u05d5\u05ea\u05e8 \u05db\u05d3\u05d9 \u05e9\u05d4\u05ea\u05de\u05d5\u05e0\u05d4 \u05d1\u05db\u05dc \u05d6\u05d0\u05ea \u05ea\u05d2\u05d9\u05e2."
+    },
+    {
+      "id": "B11",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function voicePhrases(word) {",
+          "also_contains": [
+            "current.audio_asset = stored.id;"
+          ]
+        },
+        {
+          "path": "skills/slova/make_audio.py",
+          "symbol": "voice_for"
+        }
+      ],
+      "en": "Hebrew phrases are read in natural voices, and the voices alternate from phrase to phrase.",
+      "he": "\u05de\u05e9\u05e4\u05d8\u05d9\u05dd \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05de\u05d5\u05e7\u05e8\u05d0\u05d9\u05dd \u05d1\u05e7\u05d5\u05dc\u05d5\u05ea \u05d8\u05d1\u05e2\u05d9\u05d9\u05dd, \u05d5\u05d4\u05e7\u05d5\u05dc\u05d5\u05ea \u05de\u05ea\u05d7\u05dc\u05e4\u05d9\u05dd \u05d1\u05d9\u05df \u05de\u05e9\u05e4\u05d8 \u05dc\u05de\u05e9\u05e4\u05d8."
+    },
+    {
+      "id": "B12",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "consolidation/slova_cards.html",
+      "symbol": null,
+      "contains": "async function refillHebrewPool(word) {",
+      "en": "Every Hebrew word has a pool of a few recorded phrases in rotation, and the pool is renewed at most once a day.",
+      "he": "\u05dc\u05db\u05dc \u05de\u05d9\u05dc\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d9\u05e9 \u05de\u05d0\u05d2\u05e8 \u05e9\u05dc \u05db\u05de\u05d4 \u05de\u05e9\u05e4\u05d8\u05d9\u05dd \u05de\u05d5\u05e7\u05dc\u05d8\u05d9\u05dd \u05e9\u05de\u05ea\u05d7\u05dc\u05e4\u05d9\u05dd, \u05d5\u05d4\u05de\u05d0\u05d2\u05e8 \u05de\u05ea\u05d7\u05d3\u05e9 \u05dc\u05db\u05dc \u05d4\u05d9\u05d5\u05ea\u05e8 \u05e4\u05e2\u05dd \u05d1\u05d9\u05d5\u05dd."
+    },
+    {
+      "id": "B13",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "slova-mcp/src/index.js",
+      "symbol": "fetch",
+      "en": "The server answers only requests with the right key, and everything else gets 404.",
+      "he": "\u05d4\u05e9\u05e8\u05ea \u05e2\u05d5\u05e0\u05d4 \u05e8\u05e7 \u05dc\u05d1\u05e7\u05e9\u05d5\u05ea \u05e2\u05dd \u05d4\u05de\u05e4\u05ea\u05d7 \u05d4\u05e0\u05db\u05d5\u05df, \u05d5\u05db\u05dc \u05d4\u05e9\u05d0\u05e8 \u05de\u05e7\u05d1\u05dc\u05d9\u05dd 404."
+    },
+    {
+      "id": "B14",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "slova-mcp/src/index.js",
+          "symbol": "fetch"
+        },
+        {
+          "path": "slova-mcp/src/index.js",
+          "symbol": "speak"
+        }
+      ],
+      "en": "The server checks its input: the request size is limited, and only voices and languages from a list are allowed.",
+      "he": "\u05d4\u05e9\u05e8\u05ea \u05d1\u05d5\u05d3\u05e7 \u05d0\u05ea \u05d4\u05e7\u05dc\u05d8: \u05d2\u05d5\u05d3\u05dc \u05d4\u05d1\u05e7\u05e9\u05d4 \u05de\u05d5\u05d2\u05d1\u05dc, \u05d5\u05de\u05d5\u05ea\u05e8\u05d9\u05dd \u05e8\u05e7 \u05e7\u05d5\u05dc\u05d5\u05ea \u05d5\u05e9\u05e4\u05d5\u05ea \u05de\u05e8\u05e9\u05d9\u05de\u05d4."
+    },
+    {
+      "id": "B15",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "slova-mcp/src/index.js",
+      "symbol": "speak",
+      "en": "If reading aloud fails because the connection closed before any audio arrived, the server tries again a few times.",
+      "he": "\u05d0\u05dd \u05d4\u05d4\u05e7\u05e8\u05d0\u05d4 \u05e0\u05db\u05e9\u05dc\u05ea \u05db\u05d9 \u05d4\u05d7\u05d9\u05d1\u05d5\u05e8 \u05e0\u05e1\u05d2\u05e8 \u05dc\u05e4\u05e0\u05d9 \u05e9\u05d4\u05d2\u05d9\u05e2 \u05d0\u05d5\u05d3\u05d9\u05d5, \u05d4\u05e9\u05e8\u05ea \u05de\u05e0\u05e1\u05d4 \u05e9\u05d5\u05d1 \u05db\u05de\u05d4 \u05e4\u05e2\u05de\u05d9\u05dd."
+    },
+    {
+      "id": "B16",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": ".back { transform: rotateY(180deg); }"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "@media (prefers-reduced-motion: reduce)"
+        }
+      ],
+      "en": "The card flips with an animation, and someone who asked for less motion on the device gets it without the animation.",
+      "he": "\u05d4\u05db\u05e8\u05d8\u05d9\u05e1 \u05de\u05ea\u05d4\u05e4\u05da \u05d1\u05d0\u05e0\u05d9\u05de\u05e6\u05d9\u05d4, \u05d5\u05de\u05d9 \u05e9\u05d1\u05d9\u05e7\u05e9 \u05e4\u05d7\u05d5\u05ea \u05ea\u05e0\u05d5\u05e2\u05d4 \u05d1\u05de\u05db\u05e9\u05d9\u05e8 \u05de\u05e7\u05d1\u05dc \u05d0\u05d5\u05ea\u05d5 \u05d1\u05dc\u05d9 \u05d0\u05e0\u05d9\u05de\u05e6\u05d9\u05d4."
+    },
+    {
+      "id": "B17",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "consolidation/slova_cards.html",
+      "symbol": null,
+      "contains": "cardNode.addEventListener(\"click\", () => { if (session.flipped) unflip(); else flip(); });",
+      "en": "A tap on the back of the card, outside its buttons, returns to the phrase side.",
+      "he": "\u05dc\u05d7\u05d9\u05e6\u05d4 \u05e2\u05dc \u05d4\u05e6\u05d3 \u05d4\u05d0\u05d7\u05d5\u05e8\u05d9 \u05e9\u05dc \u05d4\u05db\u05e8\u05d8\u05d9\u05e1, \u05de\u05d7\u05d5\u05e5 \u05dc\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd, \u05de\u05d7\u05d6\u05d9\u05e8\u05d4 \u05dc\u05e6\u05d3 \u05e9\u05dc \u05d4\u05de\u05e9\u05e4\u05d8."
+    },
+    {
+      "id": "B18",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "path": "consolidation/slova_cards.html",
+      "symbol": null,
+      "contains": "function toolsRow(word) {",
+      "en": "For every word the picture or the phrase can be replaced if it is not good.",
+      "he": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05d7\u05dc\u05d9\u05e3 \u05dc\u05db\u05dc \u05de\u05d9\u05dc\u05d4 \u05d0\u05ea \u05d4\u05ea\u05de\u05d5\u05e0\u05d4 \u05d0\u05d5 \u05d0\u05ea \u05d4\u05de\u05e9\u05e4\u05d8 \u05d0\u05dd \u05d4\u05dd \u05dc\u05d0 \u05de\u05d5\u05e6\u05dc\u05d7\u05d9\u05dd."
+    },
+    {
+      "id": "B19",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "skills/slova/make_audio.py",
+          "symbol": "make"
+        },
+        {
+          "path": "skills/slova/make_audio.py",
+          "symbol": "patch"
+        },
+        {
+          "path": "skills/slova/make_image.py",
+          "symbol": "main"
+        }
+      ],
+      "en": "Words still missing audio or a picture wait in a queue, and a separate job makes them and uploads them.",
+      "he": "\u05de\u05d9\u05dc\u05d9\u05dd \u05e9\u05e2\u05d3\u05d9\u05d9\u05df \u05d7\u05e1\u05e8\u05d9\u05dd \u05dc\u05d4\u05df \u05d0\u05d5\u05d3\u05d9\u05d5 \u05d0\u05d5 \u05ea\u05de\u05d5\u05e0\u05d4 \u05de\u05d7\u05db\u05d5\u05ea \u05d1\u05ea\u05d5\u05e8, \u05d5\u05de\u05e9\u05d9\u05de\u05d4 \u05e0\u05e4\u05e8\u05d3\u05ea \u05de\u05d9\u05d9\u05e6\u05e8\u05ea \u05d0\u05d5\u05ea\u05dd \u05d5\u05de\u05e2\u05dc\u05d4 \u05d0\u05d5\u05ea\u05dd."
+    },
+    {
+      "id": "B20",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function speakPhrase(word, phrase, button) {"
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "function isPhoneLayout() {"
+        }
+      ],
+      "en": "Everything must work on the phone too, playback included, even when the device has no built-in voice.",
+      "he": "\u05d4\u05db\u05dc \u05e6\u05e8\u05d9\u05da \u05dc\u05e2\u05d1\u05d5\u05d3 \u05d2\u05dd \u05d1\u05d8\u05dc\u05e4\u05d5\u05df, \u05db\u05d5\u05dc\u05dc \u05d4\u05e9\u05de\u05e2\u05d4, \u05d2\u05dd \u05db\u05e9\u05d0\u05d9\u05df \u05d1\u05de\u05db\u05e9\u05d9\u05e8 \u05e7\u05d5\u05dc \u05de\u05d5\u05d1\u05e0\u05d4."
+    },
+    {
+      "id": "B21",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "negative": true,
+      "path": "consolidation/slova_cards.html",
+      "en": "The whole deck can be exported to a file that Anki can open.",
+      "he": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d9\u05d9\u05e6\u05d0 \u05d0\u05ea \u05db\u05dc \u05d4\u05d7\u05e4\u05d9\u05e1\u05d4 \u05dc\u05e7\u05d5\u05d1\u05e5 \u05e9\u05d0\u05e4\u05e9\u05e8 \u05dc\u05e4\u05ea\u05d5\u05d7 \u05d1-Anki."
+    },
+    {
+      "id": "B22",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "negative": true,
+      "path": "consolidation/slova_cards.html",
+      "en": "Once a day a reminder arrives with the number of cards waiting for review.",
+      "he": "\u05e4\u05e2\u05dd \u05d1\u05d9\u05d5\u05dd \u05de\u05d2\u05d9\u05e2\u05d4 \u05ea\u05d6\u05db\u05d5\u05e8\u05ea \u05e2\u05dd \u05de\u05e1\u05e4\u05e8 \u05d4\u05db\u05e8\u05d8\u05d9\u05e1\u05d9\u05dd \u05e9\u05de\u05d7\u05db\u05d9\u05dd \u05dc\u05d7\u05d6\u05e8\u05d4."
+    },
+    {
+      "id": "B23",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "negative": true,
+      "path": "consolidation/slova_cards.html",
+      "en": "There is a statistics screen with a graph of progress over time.",
+      "he": "\u05d9\u05e9 \u05de\u05e1\u05da \u05e1\u05d8\u05d8\u05d9\u05e1\u05d8\u05d9\u05e7\u05d4 \u05e2\u05dd \u05d2\u05e8\u05e3 \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05dc\u05d0\u05d5\u05e8\u05da \u05d6\u05de\u05df."
+    },
+    {
+      "id": "B24",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "negative": true,
+      "path": "consolidation/slova_cards.html",
+      "en": "A list of words can be imported from a CSV file at once.",
+      "he": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d9\u05d9\u05d1\u05d0 \u05e8\u05e9\u05d9\u05de\u05ea \u05de\u05d9\u05dc\u05d9\u05dd \u05de\u05e7\u05d5\u05d1\u05e5 CSV \u05d1\u05d1\u05ea \u05d0\u05d7\u05ea."
+    },
+    {
+      "id": "B25",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "negative": true,
+      "path": "consolidation/slova_cards.html",
+      "en": "A deck can be shared with another user and practised together.",
+      "he": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05e9\u05ea\u05e3 \u05d7\u05e4\u05d9\u05e1\u05d4 \u05e2\u05dd \u05de\u05e9\u05ea\u05de\u05e9 \u05d0\u05d7\u05e8 \u05d5\u05dc\u05ea\u05e8\u05d2\u05dc \u05d0\u05d5\u05ea\u05d4 \u05d1\u05d9\u05d7\u05d3."
+    },
+    {
+      "id": "B26",
+      "repository": "local/slova",
+      "commit": "frozen-2026-12-11",
+      "parts": [
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "const SCENE_RULE = "
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "async function drawImage(word) {",
+          "also_contains": [
+            "if (oldAsset && oldAsset !== stored.id) assets.delete(oldAsset).catch(() => {});"
+          ]
+        },
+        {
+          "path": "consolidation/slova_cards.html",
+          "symbol": null,
+          "contains": "const plate = el(\"div\", { class: \"plate\" }"
+        }
+      ],
+      "en": "The mnemonic approach should help remember the words.",
+      "he": "\u05d4\u05d2\u05d9\u05e9\u05d4 \u05d4\u05de\u05e0\u05de\u05d5\u05e0\u05d9\u05ea \u05e6\u05e8\u05d9\u05db\u05d4 \u05dc\u05e2\u05d6\u05d5\u05e8 \u05dc\u05d6\u05db\u05d5\u05e8 \u05d0\u05ea \u05d4\u05de\u05d9\u05dc\u05d9\u05dd."
+    }
+  ]
+}

@@ -54,6 +54,8 @@ dev = [
 # The real_cloud test sends one request to Cloudflare Workers AI, also by hand:
 # "uv run --env-file .env pytest -m real_cloud", after a change of the Cloudflare embedder.
 addopts = ["-m", "not real_model and not real_cloud"]
+# Only our tests: data/ can hold copies of other projects with their own tests.
+testpaths = ["tests"]
 markers = [
     "real_model: loads a real embedding model; skipped without the optional embeddings group",
     "real_cloud: sends a real request to Cloudflare Workers AI; skipped without its two variables",

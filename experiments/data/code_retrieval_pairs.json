@@ -1,0 +1,382 @@
+{
+  "description": "Requirement-to-code pairs for the retrieval gate (PRD F-10). A single-chunk positive names the chunk that implements it by file path and symbol name (the chunker of PRD F-10 cuts the file; the pair survives line moves). A multi-chunk positive (M..) lists its parts, two or three chunks that only together implement it; \"contains\" picks one piece when several chunks share a symbol. Its wording names the whole behaviour, so a single part is half of it. A negative is a requirement that is really not implemented, with its home file: the file that would hold it. Every requirement is written in English and in Hebrew. The repository is this one (src/prdrift); one negative comes from cases/case2.diff, whose code lives in pricing.py. Used by experiments/miss_cost.py and experiments/embedding_models.py. A global positive (G..) takes a requirement of a third-party PRD (cases/AI-Powered PRD Reviewer.docx), its wording cut to what PRDrift really does, and lists the four or five chunks, across modules and classes, that implement it. Rule for every positive (checked 2026-12-08): the text names only what its chunks show, every part is needed for it (no part alone proves the whole text), and together the parts are enough.",
+  "items": [
+    {
+      "id": "C01",
+      "path": "src/prdrift/application/task_documents.py",
+      "symbol": "check_jira_issue_key",
+      "en": "A Jira card key that does not look like PROJECT-123 is refused.",
+      "he": "מפתח של כרטיס Jira שלא נראה כמו PROJECT-123 נדחה."
+    },
+    {
+      "id": "C02",
+      "path": "src/prdrift/application/prompt_loader.py",
+      "symbol": "neutralise_closing_tag",
+      "en": "A closing tag inside untrusted text cannot end its data block in the prompt early.",
+      "he": "תגית סוגרת בתוך טקסט לא מהימן לא יכולה לסיים מוקדם את בלוק הנתונים שלו בפרומפט."
+    },
+    {
+      "id": "C03",
+      "path": "src/prdrift/domain/status_rules.py",
+      "symbol": "replace_model_not_in_this_pr",
+      "en": "When the model answers NOT_IN_THIS_PR, the status becomes MISSING, because only a person may set NOT_IN_THIS_PR.",
+      "he": "כשהמודל עונה NOT_IN_THIS_PR, הסטטוס הופך ל-MISSING, כי רק אדם רשאי לקבוע NOT_IN_THIS_PR."
+    },
+    {
+      "id": "C04",
+      "path": "src/prdrift/adapters/llm/json_text.py",
+      "symbol": "strip_code_fence",
+      "en": "A Markdown code fence around a JSON answer is removed.",
+      "he": "התוכנה מסירה גדר קוד של Markdown שעוטפת תשובת JSON."
+    },
+    {
+      "id": "C05",
+      "path": "src/prdrift/domain/cost.py",
+      "symbol": "compute_cost_usd",
+      "en": "The cost of a model call is computed from its input and output tokens and the model's price per million tokens.",
+      "he": "העלות של קריאה למודל מחושבת לפי טוקני הקלט והפלט שלה והמחיר של המודל למיליון טוקנים."
+    },
+    {
+      "id": "C06",
+      "path": "src/prdrift/application/link_pull_request.py",
+      "symbol": "find_task_key",
+      "en": "The Jira card key is read from the start of the pull request's branch name.",
+      "he": "המפתח של כרטיס ה-Jira נקרא מתחילת שם הענף של בקשת המיזוג."
+    },
+    {
+      "id": "C07",
+      "path": "src/prdrift/domain/pull_request_comment.py",
+      "symbol": "cut_to_comment_limit",
+      "en": "A pull request comment longer than GitHub's size limit is shortened so that it can still be posted.",
+      "he": "תגובה על בקשת מיזוג שארוכה ממגבלת הגודל של GitHub מקוצרת כדי שעדיין יהיה אפשר לפרסם אותה."
+    },
+    {
+      "id": "C08",
+      "path": "src/prdrift/entrypoints/api/webhooks.py",
+      "symbol": "read_body_within_limit",
+      "en": "Reading a webhook body stops as soon as it grows over the size limit.",
+      "he": "קריאת גוף ה-webhook נעצרת ברגע שהוא גדל מעבר למגבלת הגודל."
+    },
+    {
+      "id": "C09",
+      "path": "src/prdrift/config.py",
+      "symbol": "refuse_duplicate_keys",
+      "en": "A repository config file in which the same key is written twice is refused.",
+      "he": "קובץ הגדרות של מאגר שבו אותו מפתח כתוב פעמיים נדחה."
+    },
+    {
+      "id": "C10",
+      "path": "src/prdrift/domain/cost.py",
+      "symbol": "is_free_call",
+      "en": "A call to a free provider or to a local Ollama model costs nothing.",
+      "he": "קריאה לספק חינמי או למודל Ollama מקומי לא עולה כלום."
+    },
+    {
+      "id": "C11",
+      "path": "src/prdrift/domain/code_chunks.py",
+      "symbol": "split_into_line_windows",
+      "en": "Text is cut into windows of lines, each window sharing some lines with the one before; a window with no code is skipped.",
+      "he": "טקסט נחתך לחלונות של שורות, וכל חלון חולק כמה שורות עם החלון שלפניו; חלון בלי קוד מדולג."
+    },
+    {
+      "id": "C12",
+      "path": "src/prdrift/adapters/vcs/github.py",
+      "symbol": "check_repository",
+      "en": "A repository name that does not look like owner/repo is refused.",
+      "he": "שם מאגר שלא נראה כמו owner/repo נדחה."
+    },
+    {
+      "id": "C13",
+      "path": "src/prdrift/application/triggers.py",
+      "symbol": "decide_pull_request_trigger",
+      "en": "A draft pull request is not checked.",
+      "he": "בקשת מיזוג במצב טיוטה לא נבדקת."
+    },
+    {
+      "id": "C14",
+      "path": "src/prdrift/adapters/storage/postgres_records.py",
+      "symbol": "PostgresDeliveryLog.delete_old_deliveries",
+      "en": "Records of webhook deliveries older than the retention period are deleted.",
+      "he": "רשומות של משלוחי webhook שישנות מתקופת השמירה נמחקות."
+    },
+    {
+      "id": "C15",
+      "path": "src/prdrift/application/task_documents.py",
+      "symbol": "cut_done_when_text",
+      "en": "Only the Done when section of a Jira card is used as the card's requirements.",
+      "he": "רק החלק Done when של כרטיס Jira משמש כדרישות של הכרטיס."
+    },
+    {
+      "id": "C16",
+      "path": "src/prdrift/entrypoints/api/checks.py",
+      "symbol": "CheckRequest.check_req_ids_are_unique",
+      "en": "A check request in which two requirements share the same ID is refused.",
+      "he": "בקשת בדיקה שבה לשתי דרישות יש אותו מזהה נדחית."
+    },
+    {
+      "id": "C17",
+      "path": "src/prdrift/domain/requirements.py",
+      "symbol": "carry_over_requirement_ids",
+      "en": "In a new version of the PRD, a requirement keeps its ID when its quote has not changed.",
+      "he": "בגרסה חדשה של מסמך הדרישות, דרישה שומרת על המזהה שלה כשהציטוט שלה לא השתנה."
+    },
+    {
+      "id": "C18",
+      "path": "src/prdrift/adapters/vcs/github.py",
+      "symbol": "read_retry_time",
+      "en": "When GitHub limits the request rate, the time to try again is read from the headers of its answer.",
+      "he": "כש-GitHub מגביל את קצב הבקשות, הזמן לנסות שוב נקרא מהכותרות של התשובה שלו."
+    },
+    {
+      "id": "C19",
+      "path": "src/prdrift/domain/diff.py",
+      "symbol": "find_changed_line_ranges",
+      "en": "The lines a pull request changed are found from the hunks of its diff.",
+      "he": "השורות שבקשת מיזוג שינתה נמצאות מתוך המקטעים של ה-diff שלה."
+    },
+    {
+      "id": "C20",
+      "path": "src/prdrift/adapters/retrieval/cloudflare_embedder.py",
+      "symbol": "split_into_batches",
+      "en": "Texts for the embedding service are split into batches that stay within its limits per request.",
+      "he": "טקסטים לשירות ההטמעה מחולקים למנות שלא חורגות מהמגבלות שלו לבקשה אחת."
+    },
+    {
+      "id": "M01",
+      "parts": [
+        {
+          "path": "src/prdrift/application/ingest_webhook.py",
+          "symbol": "verify_github_signature"
+        },
+        {
+          "path": "src/prdrift/entrypoints/api/webhooks.py",
+          "symbol": "receive_github_webhook",
+          "contains": "verify_github_signature(secret"
+        }
+      ],
+      "en": "A webhook delivery whose X-Hub-Signature-256 header is not the HMAC-SHA256 of the body with the shared secret is refused with HTTP 401, before its body is parsed.",
+      "he": "משלוח webhook שהכותרת X-Hub-Signature-256 שלו איננה HMAC-SHA256 של הגוף עם הסוד המשותף נדחה עם HTTP 401, לפני שהגוף שלו מפוענח."
+    },
+    {
+      "id": "M02",
+      "parts": [
+        {
+          "path": "src/prdrift/application/triggers.py",
+          "symbol": null,
+          "contains": "COMMAND_AUTHOR_ASSOCIATIONS ="
+        },
+        {
+          "path": "src/prdrift/application/triggers.py",
+          "symbol": "decide_comment_trigger"
+        }
+      ],
+      "en": "Only the owner, members and collaborators of a repository can start a check with a comment command.",
+      "he": "רק הבעלים, החברים והשותפים של מאגר יכולים להפעיל בדיקה באמצעות פקודה בתגובה."
+    },
+    {
+      "id": "M03",
+      "parts": [
+        {
+          "path": "src/prdrift/domain/grounding.py",
+          "symbol": "find_quote_problem"
+        },
+        {
+          "path": "src/prdrift/domain/grounding.py",
+          "symbol": "find_status_problems"
+        },
+        {
+          "path": "src/prdrift/application/check_pr.py",
+          "symbol": "apply_status_gate"
+        }
+      ],
+      "en": "A DONE status whose quote is not found in the code after the change becomes NEEDS_DECISION.",
+      "he": "סטטוס DONE שהציטוט שלו לא נמצא בקוד אחרי השינוי הופך ל-NEEDS_DECISION."
+    },
+    {
+      "id": "M04",
+      "parts": [
+        {
+          "path": "src/prdrift/entrypoints/api/webhooks.py",
+          "symbol": "read_body_within_limit"
+        },
+        {
+          "path": "src/prdrift/entrypoints/api/webhooks.py",
+          "symbol": "receive_github_webhook",
+          "contains": "read_body_within_limit(request"
+        }
+      ],
+      "en": "A webhook body is read piece by piece and refused with HTTP 413 as soon as it grows over the size limit, so a huge body is never loaded into memory whole.",
+      "he": "גוף webhook נקרא חלק אחרי חלק ונדחה עם HTTP 413 ברגע שהוא גדל מעבר למגבלת הגודל, כך שגוף ענק אף פעם לא נטען לזיכרון בשלמותו."
+    },
+    {
+      "id": "M05",
+      "parts": [
+        {
+          "path": "src/prdrift/domain/requirements.py",
+          "symbol": "assign_requirement_ids"
+        },
+        {
+          "path": "src/prdrift/domain/requirements.py",
+          "symbol": "format_requirement_id"
+        }
+      ],
+      "en": "Requirements are numbered in document order, at least three digits wide: number 7 becomes REQ-007, and number 1000 becomes REQ-1000.",
+      "he": "הדרישות ממוספרות לפי סדר המסמך, ברוחב של שלוש ספרות לפחות: מספר 7 הופך ל-REQ-007, ומספר 1000 הופך ל-REQ-1000."
+    },
+    {
+      "id": "G01",
+      "source": "cases/AI-Powered PRD Reviewer.docx 3.1 Document Upload & Parsing, scope cut to what PRDrift reads, with its acceptance details",
+      "parts": [
+        {
+          "path": "src/prdrift/adapters/documents/snapshot_readers.py",
+          "symbol": null,
+          "contains": "SNAPSHOT_READERS"
+        },
+        {
+          "path": "src/prdrift/adapters/documents/docx_reader.py",
+          "symbol": "read_docx_snapshot",
+          "contains": "def read_docx_snapshot"
+        },
+        {
+          "path": "src/prdrift/adapters/documents/markdown_reader.py",
+          "symbol": "read_markdown_snapshot"
+        },
+        {
+          "path": "src/prdrift/application/ingest_document.py",
+          "symbol": "ingest_document"
+        },
+        {
+          "path": "src/prdrift/domain/models.py",
+          "symbol": "Snapshot"
+        }
+      ],
+      "en": "A PRD can be read from a Word (.docx) or a Markdown (.md) file and from nothing else: a .docx keeps its headings, list items, table rows and reviewer comments; a .md keeps its text as is, with Windows line ends made plain; both give the same frozen snapshot that stores a hash of the original bytes; any other file type is refused before any work.",
+      "he": "אפשר לקרוא מסמך דרישות מקובץ Word (.docx) או Markdown (.md) ומשום דבר אחר: קובץ .docx שומר על הכותרות, פריטי הרשימות, שורות הטבלאות והערות הסוקרים שלו; קובץ .md שומר על הטקסט שלו כמו שהוא, וסופי שורה של Windows הופכים לרגילים; שניהם יוצרים אותה תמונת מצב קפואה ששומרת גיבוב של הבתים המקוריים; כל סוג קובץ אחר נדחה לפני כל עבודה."
+    },
+    {
+      "id": "G02",
+      "source": "cases/AI-Powered PRD Reviewer.docx 5 Versioning & comparison feature",
+      "parts": [
+        {
+          "path": "src/prdrift/domain/requirements.py",
+          "symbol": "choose_previous_requirements"
+        },
+        {
+          "path": "src/prdrift/domain/requirements.py",
+          "symbol": "carry_over_requirement_ids"
+        },
+        {
+          "path": "src/prdrift/adapters/storage/postgres.py",
+          "symbol": "PostgresSnapshotStore.add_requirement_set",
+          "contains": "choose_previous_requirements("
+        },
+        {
+          "path": "src/prdrift/domain/requirement_review.py",
+          "symbol": "find_lost_requirements"
+        },
+        {
+          "path": "src/prdrift/domain/requirement_review.py",
+          "symbol": "review_requirements"
+        }
+      ],
+      "en": "When a new version of a PRD is stored, each requirement whose quote did not change keeps its ID, the IDs people accepted win over IDs nobody decided yet, and a number once given never goes to another requirement; an accepted requirement that the new extraction dropped while its quote is still in the PRD is listed as lost in the review of the new version.",
+      "he": "כששומרים גרסה חדשה של מסמך דרישות, כל דרישה שהציטוט שלה לא השתנה שומרת על המזהה שלה, המזהים שאנשים אישרו גוברים על מזהים שאיש עוד לא החליט עליהם, ומספר שכבר ניתן לעולם לא עובר לדרישה אחרת; דרישה מאושרת שהחילוץ החדש השמיט בזמן שהציטוט שלה עדיין במסמך מופיעה כאבודה בסקירה של הגרסה החדשה."
+    },
+    {
+      "id": "G03",
+      "source": "cases/AI-Powered PRD Reviewer.docx 4.1 Cloud-based backend with AI engine",
+      "parts": [
+        {
+          "path": "src/prdrift/config.py",
+          "symbol": null,
+          "contains": "LLM_PROVIDER = os.environ"
+        },
+        {
+          "path": "src/prdrift/adapters/llm/factory.py",
+          "symbol": "make_llm_client"
+        },
+        {
+          "path": "src/prdrift/application/llm_client.py",
+          "symbol": "LLMClient"
+        },
+        {
+          "path": "src/prdrift/application/check_pr.py",
+          "symbol": "check_pr"
+        }
+      ],
+      "en": "The AI engine can be switched between Anthropic, Ollama and OpenAI-compatible providers with the PRDRIFT_LLM_PROVIDER setting, Cloudflare by default; every provider is called through one interface that returns the model's JSON text, so the code that asks for a check does not change.",
+      "he": "אפשר להחליף את מנוע ה-AI בין Anthropic, Ollama וספקים תואמי OpenAI דרך ההגדרה PRDRIFT_LLM_PROVIDER, כש-Cloudflare הוא ברירת המחדל; כל ספק נקרא דרך ממשק אחד שמחזיר את טקסט ה-JSON של המודל, כך שהקוד שמבקש בדיקה לא משתנה."
+    },
+    {
+      "id": "N01",
+      "negative": true,
+      "path": "pricing.py",
+      "from_diff": "cases/case2.diff",
+      "en": "The discount is never more than 50 shekels.",
+      "he": "ההנחה אף פעם לא עולה על 50 שקלים."
+    },
+    {
+      "id": "N02",
+      "negative": true,
+      "path": "src/prdrift/adapters/vcs/github.py",
+      "en": "When GitHub answers with a server error (5xx), the request is sent again up to three times with a growing wait.",
+      "he": "כש-GitHub עונה בשגיאת שרת (5xx), הבקשה נשלחת שוב עד שלוש פעמים עם המתנה שהולכת וגדלה."
+    },
+    {
+      "id": "N03",
+      "negative": true,
+      "path": "src/prdrift/entrypoints/api/webhooks.py",
+      "en": "Webhook requests that come from an IP address outside GitHub's published ranges are refused.",
+      "he": "בקשות webhook שמגיעות מכתובת IP מחוץ לטווחים שמפרסם GitHub נדחות."
+    },
+    {
+      "id": "N04",
+      "negative": true,
+      "path": "src/prdrift/application/accounting.py",
+      "en": "The cost ledger starts a new file every month and keeps only the last twelve files.",
+      "he": "יומן העלויות פותח קובץ חדש בכל חודש ושומר רק את שנים עשר הקבצים האחרונים."
+    },
+    {
+      "id": "N05",
+      "negative": true,
+      "path": "src/prdrift/adapters/documents/snapshot_readers.py",
+      "en": "A PDF document can be registered as a PRD; its text is read page by page.",
+      "he": "אפשר לרשום מסמך PDF כמסמך דרישות; הטקסט שלו נקרא עמוד אחרי עמוד."
+    },
+    {
+      "id": "N06",
+      "negative": true,
+      "path": "src/prdrift/adapters/trackers/jira.py",
+      "en": "After every check, the Jira card gets a comment with the check result.",
+      "he": "אחרי כל בדיקה, כרטיס ה-Jira מקבל תגובה עם תוצאת הבדיקה."
+    },
+    {
+      "id": "N07",
+      "negative": true,
+      "path": "src/prdrift/application/triggers.py",
+      "en": "A pull request with the label skip-prdrift is not checked.",
+      "he": "בקשת מיזוג עם התווית skip-prdrift לא נבדקת."
+    },
+    {
+      "id": "N08",
+      "negative": true,
+      "path": "src/prdrift/application/extract_requirements.py",
+      "en": "A PRD longer than 50,000 characters is split into parts, and requirements are extracted from each part separately.",
+      "he": "מסמך דרישות ארוך מ-50,000 תווים מחולק לחלקים, והדרישות מחולצות מכל חלק בנפרד."
+    },
+    {
+      "id": "N09",
+      "negative": true,
+      "path": "src/prdrift/domain/pull_request_comment.py",
+      "en": "The pull request comment is written in the language of the PRD: a Hebrew PRD gets a Hebrew comment.",
+      "he": "התגובה על בקשת המיזוג נכתבת בשפה של מסמך הדרישות: מסמך בעברית מקבל תגובה בעברית."
+    },
+    {
+      "id": "N10",
+      "negative": true,
+      "path": "src/prdrift/entrypoints/api/checks.py",
+      "en": "A request to the check API without a valid API key is refused with HTTP 401.",
+      "he": "בקשה ל-API הבדיקה בלי מפתח API תקף נדחית עם HTTP 401."
+    }
+  ]
+}
