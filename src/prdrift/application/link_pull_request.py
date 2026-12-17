@@ -4,22 +4,14 @@ A branch named "DRIFT-41-{slug}" links the PR to card DRIFT-41, but only when .p
 base branch names the project DRIFT: the branch name is written by the PR author (R-17), so a key
 of any other project is ignored.
 
-Paths from GitHub always use "/", on every operating system, so they are matched as PurePosixPath:
-it works on the text only and never looks at the disk. full_match reads "*" as "inside one folder"
-and "**" as "any number of folders"; fnmatch would let "*" cross "/" and catch nested files.
+Paths are matched by domain/diff.py's matches_any_pattern(), the same rule as the noise filter.
 """
 
 import re
 from collections.abc import Sequence
-from pathlib import PurePosixPath
 
 from prdrift.config import DocumentMapping, RepositoryConfig
-
-
-def matches_any_pattern(file_path: str, patterns: list[str]) -> bool:
-    """Say whether a repository path matches at least one glob pattern."""
-    path = PurePosixPath(file_path)
-    return any(path.full_match(pattern) for pattern in patterns)
+from prdrift.domain.diff import matches_any_pattern
 
 
 def find_linked_documents(

@@ -6,6 +6,7 @@ only when the first text is embedded, so importing this module costs nothing wit
 
 import logging
 import os
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, cast, get_args
@@ -59,8 +60,13 @@ class LoadedModel(NamedTuple):
 
 def find_current_revision(model_name: str) -> str | None:
     """Return the commit hash the model's name stands for now, or None when there is none."""
-    from huggingface_hub import resolve_revision
-    from huggingface_hub.errors import RevisionResolutionError
+    try:
+        from huggingface_hub import resolve_revision
+        from huggingface_hub.errors import RevisionResolutionError
+    except ImportError as error:
+        raise EmbeddingsNotInstalledError(
+            f"huggingface_hub is not installed; {INSTALL_HINT}"
+        ) from error
 
     if Path(model_name).is_dir():
         # SentenceTransformer prefers a local folder to a model of the same name on the Hub.
@@ -117,6 +123,7 @@ class SentenceTransformersEmbedder(Embedder):
         model_name: str | None = None,
         text_role: TextRole = "query",
         load_model: Callable[[str], LoadedModel] = load_sentence_transformer,
+        find_revision: Callable[[str], str | None] = find_current_revision,
     ) -> None:
         if text_role not in get_args(TextRole):
             raise ValueError(f"text_role must be 'query' or 'passage', got {text_role!r}")
@@ -126,18 +133,30 @@ class SentenceTransformersEmbedder(Embedder):
             self.model_name = model_name
         self.text_role = text_role
         self.load_model = load_model
+        self.find_revision = find_revision
         self.model: LoadedModel | None = None
+        # The server's worker threads share one embedder: without the lock, each of them would load
+        # its own copy of the model (2-3 GB) when several pull requests come at once.
+        self.load_lock = threading.Lock()
 
     def get_model(self) -> LoadedModel:
-        """Return the model, loading it on the first call."""
-        if self.model is None:
-            self.model = self.load_model(self.model_name)
-        return self.model
+        """Return the model, loading it on the first call; other threads wait for that load."""
+        with self.load_lock:
+            if self.model is None:
+                self.model = self.load_model(self.model_name)
+            return self.model
 
     @property
     def model_revision(self) -> str:
-        """Return the commit hash of the loaded weights; loads the model if it is not loaded yet."""
-        revision = self.get_model().revision
+        """Return the commit hash of the weights, without loading them for it.
+
+        Loading takes seconds and gigabytes, and a document whose sections are embedded already
+        needs only the hash. Once the model is loaded, the answer is the hash it was loaded with.
+        """
+        if self.model is None:
+            revision = self.find_revision(self.model_name)
+        else:
+            revision = self.model.revision
         if revision is None:
             raise ValueError(
                 f"embedding model {self.model_name} has no known revision: "

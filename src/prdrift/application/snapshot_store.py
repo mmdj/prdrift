@@ -149,6 +149,14 @@ class SnapshotStore(Protocol):
         ...
 
     @abstractmethod
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        """Return the number of the document's latest version, or None.
+
+        None when the document is unknown, or when the store keeps no documents (files).
+        """
+        ...
+
+    @abstractmethod
     def save_requirement_decisions(
         self,
         tenant_id: str,

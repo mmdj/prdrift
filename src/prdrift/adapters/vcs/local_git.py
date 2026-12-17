@@ -107,7 +107,6 @@ def get_code_change(repo_path: Path, base_ref: str, head_ref: str) -> CodeChange
     return CodeChange(
         base_ref=base_ref,
         head_ref=head_ref,
-        merge_base_sha=merge_base_sha,
         head_sha=head_sha,
         changed_files=tuple(changed_files_text.splitlines()),
         diff=diff,
@@ -115,7 +114,7 @@ def get_code_change(repo_path: Path, base_ref: str, head_ref: str) -> CodeChange
 
 
 def main() -> None:
-    """Print the SHAs, the changed files and the diff of a branch."""
+    """Print the head commit, the changed files and the diff of a branch."""
     configure_logging()
     if len(sys.argv) != 4:
         sys.exit("Usage: python -m prdrift.adapters.vcs.local_git <repo> <base> <head>")
@@ -133,8 +132,7 @@ def main() -> None:
     except (GitCommandError, InvalidRefError) as error:
         # A typo in a branch name is user input, not a program bug: one line, no traceback.
         sys.exit(str(error))
-    print(f"merge base: {code_change.merge_base_sha}")
-    print(f"head:       {code_change.head_sha}")
+    print(f"head: {code_change.head_sha}")
     print("changed files:")
     for file_name in code_change.changed_files:
         print(f"  {file_name}")

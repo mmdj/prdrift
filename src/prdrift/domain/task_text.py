@@ -14,7 +14,11 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from prdrift.domain.snapshot import get_markdown_heading_level
+from prdrift.domain.snapshot import (
+    find_heading_levels,
+    get_fence_marker,
+    get_markdown_heading_level,
+)
 
 # The heading whose section becomes the document text, compared without case, "*" and a final ":".
 DONE_WHEN_HEADING = "done when"
@@ -82,7 +86,7 @@ def starts_like_markdown_structure(line: str) -> bool:
     stripped_line = line.strip()
     if get_markdown_heading_level(stripped_line) is not None:
         return True
-    return stripped_line.startswith(CODE_FENCE)
+    return bool(get_fence_marker(stripped_line))
 
 
 def escape_line_starts(text: str) -> str:
@@ -228,14 +232,6 @@ def convert_adf_to_markdown(document: Mapping[str, Any] | None) -> str:
     return markdown + "\n"
 
 
-def get_fence_length(stripped_line: str) -> int:
-    """Return the number of backticks a code fence line starts with, or 0 for any other line."""
-    fence_length = len(stripped_line) - len(stripped_line.lstrip("`"))
-    if fence_length >= len(CODE_FENCE):
-        return fence_length
-    return 0
-
-
 def is_done_when_heading(heading_line: str) -> bool:
     """True for a Markdown heading that reads "Done when", in any case, bold or with a ":"."""
     heading_text = heading_line.lstrip("#").replace("*", "").strip().rstrip(":").strip()
@@ -251,21 +247,9 @@ def find_done_when_sections(markdown: str) -> list[str]:
     sections: list[str] = []
     section_lines: list[str] | None = None
     section_level = 0
-    # The length of the fence that opened the code block we are in; 0 outside a code block.
-    open_fence_length = 0
-    for line in markdown.splitlines():
+    lines = markdown.splitlines()
+    for line, heading_level in zip(lines, find_heading_levels(lines), strict=True):
         stripped_line = line.strip()
-        fence_length = get_fence_length(stripped_line)
-        heading_level = None
-        if open_fence_length == 0:
-            if fence_length > 0:
-                open_fence_length = fence_length
-            else:
-                heading_level = get_markdown_heading_level(stripped_line)
-        elif fence_length >= open_fence_length and not stripped_line.strip("`"):
-            # Only a line of backticks as long as the opening fence or longer closes the block.
-            open_fence_length = 0
-
         if heading_level is not None:
             is_done_when = is_done_when_heading(stripped_line)
             # A second "Done when" closes the first one even when it is a level deeper.

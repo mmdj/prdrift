@@ -418,6 +418,11 @@ class LocalFileStore:
         )
         return requirement_set.requirements
 
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        """Return None: files keep no documents, so there are no versions to number."""
+        self.refuse_other_tenant(tenant_id)
+        return None
+
     def load_document_review(
         self, tenant_id: str, document: DocumentKey
     ) -> DocumentReviewState | None:

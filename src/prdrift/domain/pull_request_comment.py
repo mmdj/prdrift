@@ -33,6 +33,7 @@ from prdrift.domain.models import (
     RequirementStatus,
 )
 from prdrift.domain.snapshot import compute_sha256
+from prdrift.domain.unread_files import split_not_verified_reason
 
 # Hidden in the rendered comment; the publisher finds our comment by it on the next run.
 PULL_REQUEST_COMMENT_MARKER = "<!-- prdrift -->"
@@ -41,6 +42,13 @@ PULL_REQUEST_COMMENT_MARKER = "<!-- prdrift -->"
 MISSING_SECTION_NOTE = (
     "The changed code does not implement these requirements yet. They may be forgotten or planned "
     "for a later PR. This is not an error and does not block the merge."
+)
+# Above the NOT_VERIFIED items (ADR-0015): the check read only part of the PR, so it says so.
+NOT_VERIFIED_SECTION_NOTE = (
+    "PRDrift did not find these requirements in the files it read, and they may be implemented "
+    "in files it left out, for example paths in ignored\\_paths, scenes and prefabs, files GitHub "
+    "sent without a patch, files beyond GitHub's list of 3000. A person should look; this is not "
+    "reported as drift."
 )
 # Our own text, so "_" is escaped by hand: GitHub shows "PRDRIFT_STORAGE".
 NOT_APPROVED_NOTE = (
@@ -366,7 +374,7 @@ def render_section_heading(document_check: DocumentCheckResult) -> list[str]:
 
 
 def render_document_section(document_check: DocumentCheckResult) -> str:
-    """Return one PRD's part of the comment: status table, undocumented behaviour, MISSING items."""
+    """Return one PRD's part of the comment: table, undocumented behaviour, MISSING, NOT_VERIFIED."""
     lines = render_section_heading(document_check)
     requirement_source = describe_requirement_source(document_check)
     if requirement_source is not None:
@@ -377,11 +385,15 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
         lines.extend(render_review_lines(document_check))
         return "\n".join(lines).rstrip()
 
-    table_statuses = [item for item in check_result.statuses if item.status != "MISSING"]
+    listed_statuses = ("MISSING", "NOT_VERIFIED")
+    table_statuses = [item for item in check_result.statuses if item.status not in listed_statuses]
     missing_statuses = [item for item in check_result.statuses if item.status == "MISSING"]
+    not_verified_statuses = [
+        item for item in check_result.statuses if item.status == "NOT_VERIFIED"
+    ]
     if table_statuses:
         lines.extend(render_status_table(table_statuses))
-    elif not missing_statuses:
+    elif not missing_statuses and not not_verified_statuses:
         lines.append("No requirements were checked.")
 
     lines.extend(["", "##### Undocumented behaviour", ""])
@@ -397,8 +409,41 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
             lines.append(
                 f"- {requirement_status.req_id}: {make_list_item(requirement_status.reason)}"
             )
+    if not_verified_statuses:
+        lines.extend(render_not_verified_items(not_verified_statuses))
     lines.extend(render_review_lines(document_check))
     return "\n".join(lines)
+
+
+def render_not_verified_items(not_verified_statuses: list[RequirementStatus]) -> list[str]:
+    """Return the NOT_VERIFIED section: each requirement with its reason and its unread files.
+
+    When every requirement names the same files, they are shown once above the list: 10 paths
+    repeated for 20 requirements would bury the reasons. The files depend on the requirement's
+    category, so they may differ; then each requirement is followed by its own files.
+    """
+    reason_parts: list[tuple[str, str, str | None]] = []
+    unread_texts: list[str] = []
+    for requirement_status in not_verified_statuses:
+        model_reason, unread_text = split_not_verified_reason(requirement_status.reason)
+        reason_parts.append((requirement_status.req_id, model_reason, unread_text))
+        if unread_text is not None and unread_text not in unread_texts:
+            unread_texts.append(unread_text)
+    lines = [
+        "",
+        "##### Not verified: files PRDrift did not read",
+        "",
+        NOT_VERIFIED_SECTION_NOTE,
+        "",
+    ]
+    # File paths come from the PR author: made safe like every other untrusted text.
+    if len(unread_texts) == 1:
+        lines.extend([f"Why not verified: {make_list_item(unread_texts[0])}", ""])
+    for req_id, model_reason, unread_text in reason_parts:
+        lines.append(f"- {req_id}: {make_list_item(model_reason)}")
+        if len(unread_texts) > 1 and unread_text is not None:
+            lines.append(f"  - Why not verified: {make_list_item(unread_text)}")
+    return lines
 
 
 def render_pull_request_comment(

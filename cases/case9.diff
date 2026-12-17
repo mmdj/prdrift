@@ -1,0 +1,23 @@
+diff --git a/pricing.py b/pricing.py
+index 2d7bade..a718436 100644
+--- a/pricing.py
++++ b/pricing.py
+@@ -1,2 +1,7 @@
++from legacy.checkout import cap_discount
++
+ def order_total(prices):
+-    return sum(prices)
++    total = sum(prices)
++    if total >= 100:
++        return total - cap_discount(total * 0.10)
++    return total
+diff --git a/legacy/checkout.py b/legacy/checkout.py
+index 51c3e0a..9f0b2c4 100644
+--- a/legacy/checkout.py
++++ b/legacy/checkout.py
+@@ -1,2 +1,5 @@
+ def checkout(cart):
+     return cart.pay()
++
++def cap_discount(discount):
++    return min(discount, 50)

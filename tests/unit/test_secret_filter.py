@@ -542,7 +542,12 @@ def test_a_masked_secret_keeps_the_changed_line_ranges_of_its_file():
 
     result = filter_diff(section)
 
-    assert parse_unified_diff(result.text) == parse_unified_diff(section)
+    [masked_file] = parse_unified_diff(result.text)
+    [original_file] = parse_unified_diff(section)
+    # Only the patch text differs: it carries the mask, not the key.
+    assert masked_file.model_dump(exclude={"patch"}) == original_file.model_dump(exclude={"patch"})
+    assert masked_file.patch is not None
+    assert KEY_BODY_LINE not in masked_file.patch
     assert KEY_BODY_LINE not in result.text
     assert result.masked_counts == {"private_key": 1}
 

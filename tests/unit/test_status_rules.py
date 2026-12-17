@@ -1,7 +1,9 @@
 from prdrift.domain.models import CheckResult, RequirementStatus
 from prdrift.domain.status_rules import (
     MODEL_NOT_IN_THIS_PR_REASON_PREFIX,
+    MODEL_NOT_VERIFIED_REASON_PREFIX,
     replace_model_not_in_this_pr,
+    replace_model_not_verified,
 )
 
 
@@ -46,3 +48,23 @@ def test_a_result_without_not_in_this_pr_is_returned_unchanged():
     result = make_result(RequirementStatus(req_id="REQ-001", status="MISSING", reason="no cap"))
 
     assert replace_model_not_in_this_pr(result) == result
+
+
+def test_a_model_not_verified_becomes_missing():
+    # Only the code knows which files it did not read (ADR-0015).
+    result = make_result(
+        RequirementStatus(req_id="REQ-001", status="NOT_VERIFIED", reason="maybe elsewhere"),
+        RequirementStatus(req_id="REQ-002", status="MISSING", reason="no cap"),
+    )
+
+    replaced = replace_model_not_verified(result)
+
+    assert replaced.statuses == [
+        RequirementStatus(
+            req_id="REQ-001",
+            status="MISSING",
+            reason=MODEL_NOT_VERIFIED_REASON_PREFIX + "maybe elsewhere",
+        ),
+        RequirementStatus(req_id="REQ-002", status="MISSING", reason="no cap"),
+    ]
+    assert replace_model_not_verified(replaced) == replaced

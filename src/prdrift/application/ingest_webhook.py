@@ -3,8 +3,10 @@
 It lives in application/, not in the FastAPI route, because the planned Lambda ingress and queue
 worker will run the same code (ARCHITECTURE §4). The payload is untrusted input (CLAUDE.md rule 4):
 its signature is checked before anything reads it, and the settings and the PRD are read from the
-base commit, because the PR author writes the PR branch. A PRD registered by name (ADR-0017) is not
-read at all: its stored requirements are loaded by name inside the tenant.
+base branch, because the PR author writes the PR branch. Each run asks once for the last commit of
+the base branch and reads every file at that commit: the base commit named in the PR may be older
+than the branch. A PRD registered by name (ADR-0017) is not read at all: its stored requirements
+are loaded by name inside the tenant.
 
 A PR is checked only against requirements a person accepted (PRD F-04, ADR-0018): the others of
 the newest version wait for "/drift approve" or "/drift reject" and are listed in the comment. File
@@ -48,7 +50,8 @@ from prdrift.application.accounting import (
 )
 from prdrift.application.check_cache import CheckCache, make_check_cache_key
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
-from prdrift.application.diff_source import DiffSource, DiffTooLargeError, UnusableFileError
+from prdrift.application.diff_source import DiffSource, UnusableFileError
+from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
 from prdrift.application.ingest_document import (
     IngestResult,
@@ -60,6 +63,11 @@ from prdrift.application.link_pull_request import find_linked_documents, find_ta
 from prdrift.application.living_checklist import build_run_checklist
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.publisher import Publisher, PullRequestCommentStore
+from prdrift.application.pull_request_diff import (
+    NothingToCheckError,
+    describe_nothing_to_check,
+    read_pull_request_diff,
+)
 from prdrift.application.pull_request_lock import PullRequestLock, PullRequestLockKey
 from prdrift.application.requirement_decisions import (
     DecisionError,
@@ -119,6 +127,7 @@ from prdrift.domain.pull_request_comment import (
 )
 from prdrift.domain.secret_filter import FilteredDiff, filter_diff
 from prdrift.domain.status_rules import replace_model_not_in_this_pr
+from prdrift.domain.unread_files import UnreadFiles, find_unread_files, mark_not_verified
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +161,8 @@ class WebhookStorage:
     pull_request_lock: PullRequestLock
     # Finished runs and merged PRs; None with file storage, which keeps no history.
     run_history: RunHistory | None
+    # The embedded sections of PRDs and cards; None with file storage, which keeps no versions.
+    section_storage: SectionStorage | None
 
 
 @dataclass(frozen=True)
@@ -225,22 +236,10 @@ def read_pull_request_number(event: PullRequestEvent | IssueCommentEvent) -> int
     return event.issue.number
 
 
-def choose_checked_head_sha(
-    event: PullRequestEvent | IssueCommentEvent, code_change: CodeChange | None
-) -> str | None:
-    """Return the head commit a run's comment speaks about, or None when it read no commit."""
-    if code_change is not None:
-        return code_change.head_sha
-    # A problem found before the diff was read (a broken config): the event names the head.
-    if isinstance(event, PullRequestEvent):
-        return event.pull_request.head.sha
-    return None
-
-
 def read_repository_config(
     repository: str, base_sha: str, read_file_text: FileTextReader
 ) -> RepositoryConfig:
-    """Return the settings from the base commit; a missing file gives the defaults."""
+    """Return the settings at the base branch's commit; a missing file gives the defaults."""
     config_text = read_file_text(repository, REPOSITORY_CONFIG_FILE_NAME, base_sha)
     if config_text is None:
         return RepositoryConfig()
@@ -254,7 +253,7 @@ def store_linked_document(
     read_file_text: FileTextReader,
     save_source_document: SourceDocumentSaver,
 ) -> Path:
-    """Read a linked PRD at the base commit, store a copy and return the copy's path."""
+    """Read a linked PRD from the base branch, store a copy and return the copy's path."""
     if PurePosixPath(repository_path).suffix.lower() != REPOSITORY_DOCUMENT_SUFFIX:
         raise LinkedDocumentError(
             f"{repository_path}: only Markdown PRDs ({REPOSITORY_DOCUMENT_SUFFIX}) can be read "
@@ -263,7 +262,7 @@ def store_linked_document(
     document_text = read_file_text(repository, repository_path, base_sha)
     if document_text is None:
         raise LinkedDocumentError(
-            f"{repository_path}: not found in the base commit "
+            f"{repository_path}: not found in the base branch at commit "
             f"{base_sha[:SHORT_COMMIT_SHA_CHARACTERS]}; a PRD is read from the base branch, so it "
             "must be merged there first"
         )
@@ -280,7 +279,7 @@ def store_linked_documents(
     read_file_text: FileTextReader,
     save_source_document: SourceDocumentSaver,
 ) -> dict[str, Path]:
-    """Read every prd: file at the base commit, store a copy and return the copy paths by file.
+    """Read every prd: file from the base branch, store a copy and return the copy paths by file.
 
     Raises LinkedDocumentError or UnusableFileError for the first file that cannot be used. It
     runs before any LLM call, like load_registered_documents(): a bad second file must not come
@@ -418,6 +417,7 @@ def ingest_repository_document(
         # extract it once. The PR lock stays held meanwhile; a run holds at most one document at a
         # time, so two runs never wait for each other in a circle.
         ingest_lock=storage.pull_request_lock,
+        section_storage=storage.section_storage,
     )
     return choose_ingested_requirements(
         repository_path, document, ingest_result, storage.snapshot_store, tenant_id
@@ -453,6 +453,7 @@ def ingest_task_document(
         tenant_id=tenant_id,
         run_entries=progress.ledger_entries,
         ingest_lock=storage.pull_request_lock,
+        section_storage=storage.section_storage,
     )
     document_requirements = choose_ingested_requirements(
         document_name, document, ingest_result, storage.snapshot_store, tenant_id
@@ -492,11 +493,14 @@ def check_document(
     check_prompt_version: str,
     run_id: str,
     progress: RunProgress,
+    unread_files: UnreadFiles,
 ) -> DocumentCheckResult:
     """Check the diff against one PRD's requirements, or take the same check from the exact cache.
 
     Every LLM call made here adds its ledger entry to progress.ledger_entries; a cached step adds
     none. A check against a stored set adds a record to progress.document_checks for the history.
+    A MISSING becomes NOT_VERIFIED when unread_files may hold the requirement (ADR-0015); this is
+    done after the cache, so a cached result stays what the model and the gate said.
     """
     document_name = document_requirements.document_name
     requirements = document_requirements.requirements
@@ -543,6 +547,7 @@ def check_document(
         # (which offered NOT_IN_THIS_PR) are no longer found, but no cached NOT_IN_THIS_PR from
         # a model may reach the comment. The rule changes nothing in a newer entry.
         check_result = replace_model_not_in_this_pr(check_result)
+    check_result = mark_not_verified(check_result, unread_files, requirements)
 
     # File storage has no set ids, and it keeps no history either.
     if document_requirements.requirement_set_id is not None:
@@ -600,6 +605,7 @@ def build_checks_comment(
     progress: RunProgress,
     pull_request_number: int,
     filtered_diff: FilteredDiff,
+    unread_files: UnreadFiles,
     decision_message: str | None = None,
     task_key: str | None = None,
     read_tracker_task: TaskReader | None = None,
@@ -608,9 +614,10 @@ def build_checks_comment(
     """Check the diff against the PR's card and every linked PRD; one comment, a section each.
 
     filtered_diff is the PR's diff after the secret filter: the only diff text that is checked,
-    cached by key and counted in the comment. skipped_document_names are the documents linked by
-    paths that the card replaced; the comment names them, so a reviewer sees what this PR was not
-    checked against.
+    cached by key and counted in the comment. unread_files are the changed files the noise filter
+    left out that may hold a requirement: a requirement not found gets NOT_VERIFIED, not MISSING.
+    skipped_document_names are the documents linked by paths that the card replaced; the comment
+    names them, so a reviewer sees what this PR was not checked against.
     """
     # The card, all registered names and all prd: files first: a bad one must stop the run before
     # any paid call.
@@ -671,6 +678,7 @@ def build_checks_comment(
             check_prompt_version=check_prompt_version,
             run_id=run_id,
             progress=progress,
+            unread_files=unread_files,
         )
         for document_requirements in documents_to_check
     ]
@@ -815,19 +823,27 @@ def build_comment_for_event(
     tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
     # Set before the try: a problem found after a stored decision must still say that it counts,
-    # and a problem comment must still name the head it was found on.
+    # and a problem comment must still name the head it was found on (None: no commit read yet).
     decision_message = None
-    code_change = None
+    checked_head_sha: str | None = None
+    head_ref: str | None = None
     try:
         if isinstance(event, PullRequestEvent):
-            base_sha = event.pull_request.base.sha
-            progress.base_sha = base_sha
-            progress.head_sha = event.pull_request.head.sha
+            base_branch = event.pull_request.base.ref
+            checked_head_sha = event.pull_request.head.sha
         else:
-            # An issue_comment payload names no commits: only the PR itself can tell them.
-            code_change = diff_source.get_pull_request_change(repository, number)
-            progress.note_code_change(code_change)
-            base_sha = code_change.merge_base_sha
+            # An issue_comment payload names no commits: only the PR itself can tell them. Only
+            # the refs, not the diff: how the diff is read depends on the config (ADR-0015).
+            refs = diff_source.get_pull_request_refs(repository, number)
+            base_branch = refs.base_ref
+            checked_head_sha = refs.head_sha
+            head_ref = refs.head_ref
+        progress.head_sha = checked_head_sha
+        # Asked once: the config and every PRD of this run come from one commit, also when the
+        # base branch moves during the run. An error here fails the run: checking against an
+        # older commit instead would show a result for old requirements without saying so.
+        base_sha = diff_source.get_branch_head_sha(repository, base_branch)
+        progress.base_sha = base_sha
 
         repository_config = read_repository_config(repository, base_sha, read_file_text)
         # Asked again with the real settings: the repository may have switched this trigger off.
@@ -838,8 +854,8 @@ def build_comment_for_event(
         # always None, and Jira is never called. A comment event has read the PR already, so its
         # branch tells now whether "jira:{key}" may be decided; a PR event reads the PR below.
         task_key = None
-        if code_change is not None:
-            task_key = find_task_key(repository_config, code_change.head_ref)
+        if head_ref is not None:
+            task_key = find_task_key(repository_config, head_ref)
         # Before the check, so the check that follows already uses the new decisions.
         if trigger is Trigger.DECISION_COMMAND and isinstance(event, IssueCommentEvent):
             task_document_name = None
@@ -868,10 +884,14 @@ def build_comment_for_event(
                 )
             return None
 
-        if code_change is None:
-            code_change = diff_source.get_pull_request_change(repository, number)
-            progress.note_code_change(code_change)
-            task_key = find_task_key(repository_config, code_change.head_ref)
+        # Already filtered: ignored_paths and the noise filter dropped their files (ADR-0015).
+        pull_request_diff = read_pull_request_diff(
+            diff_source, repository, number, repository_config.ignored_paths
+        )
+        code_change = pull_request_diff.code_change
+        progress.note_code_change(code_change)
+        checked_head_sha = code_change.head_sha
+        task_key = find_task_key(repository_config, code_change.head_ref)
         linked_documents = find_linked_documents(repository_config, code_change.changed_files)
         skipped_document_names: list[str] = []
         if task_key is not None:
@@ -897,9 +917,12 @@ def build_comment_for_event(
                 )
             return None
 
-        # After the linking, so a large PR that no PRD covers stays silent. Before any LLM call:
-        # the PR author decides the size of this paid prompt (rule 4). Before the secret filter
-        # too, so that its regular expressions never read more than the limit.
+        # Both checks below come after the linking, so a PR that no PRD covers stays silent.
+        if not pull_request_diff.filtered_files.kept_files:
+            raise NothingToCheckError(describe_nothing_to_check(pull_request_diff.filtered_files))
+        # Measured on the noise-filtered diff, so a large PR whose code part fits is checked.
+        # Before any LLM call: the PR author decides the size of this paid prompt (rule 4). Before
+        # the secret filter too, so that its regular expressions never read more than the limit.
         diff_characters = len(code_change.diff)
         if diff_characters > MAX_DIFF_CHARACTERS:
             raise DiffOverLimitError(
@@ -931,6 +954,7 @@ def build_comment_for_event(
             progress=progress,
             pull_request_number=number,
             filtered_diff=filtered_diff,
+            unread_files=find_unread_files(pull_request_diff.filtered_files),
             decision_message=decision_message,
             task_key=task_key,
             read_tracker_task=read_tracker_task,
@@ -944,8 +968,8 @@ def build_comment_for_event(
         RepositoryConfigError,
         LinkedDocumentError,
         UnusableFileError,
-        DiffTooLargeError,
         DiffOverLimitError,
+        NothingToCheckError,
         OnlySecretStoresError,
         # The card of the branch is not found or has no "Done when" section: the PR's author can
         # fix the key or the card. Any other TrackerError (a rejected login, a timeout, Jira down)
@@ -957,7 +981,7 @@ def build_comment_for_event(
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
         return PlannedComment(
             body=render_problem_comment(str(error), run_id, decision_message),
-            head_sha=choose_checked_head_sha(event, code_change),
+            head_sha=checked_head_sha,
             is_problem=True,
         )
     except TrackerError:
@@ -975,7 +999,7 @@ def build_comment_for_event(
         )
         return PlannedComment(
             body=render_problem_comment(JIRA_UNAVAILABLE_PROBLEM, run_id, decision_message),
-            head_sha=choose_checked_head_sha(event, code_change),
+            head_sha=checked_head_sha,
             is_problem=True,
         )
 

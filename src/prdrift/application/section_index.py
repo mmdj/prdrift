@@ -15,6 +15,8 @@ from pydantic import BaseModel
 
 from prdrift.application.embedder import BadVectorError, Embedder, check_vectors
 from prdrift.application.snapshot_store import DocumentKey
+from prdrift.domain.models import SnapshotSection
+from prdrift.domain.snapshot import SECTION_CUTTER_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +41,14 @@ class DocumentVersion(BaseModel, frozen=True):
 
     document: DocumentKey
     version_number: int
+    # Sections of the same text cut in two ways are never mixed either: after a change of the
+    # cutter the old sections are no longer found, and the version is embedded again.
+    cutter_version: int = SECTION_CUTTER_VERSION
 
 
-class EmbeddedSection(BaseModel, frozen=True):
+class EmbeddedSection(SnapshotSection):
     """One PRD section with its vector, ready to store."""
 
-    # The anchor of the section's first line in the snapshot.
-    anchor_id: str
-    text: str
     vector: list[float]
 
 
@@ -73,6 +75,16 @@ class SectionIndex(Protocol):
         """Store the sections, all or none; a section already stored for this model stays as it is.
 
         A blank section has a zero vector and is refused: leave it out.
+        """
+        ...
+
+    @abstractmethod
+    def has_sections(
+        self, tenant_id: str, version: DocumentVersion, model: EmbeddingModelKey
+    ) -> bool:
+        """Say whether this version is already embedded with this model and revision.
+
+        save_sections() stores all or none, so one stored section means the whole version is there.
         """
         ...
 

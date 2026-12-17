@@ -2,9 +2,15 @@
 
 import pytest
 
+from prdrift import config
 from prdrift.adapters.retrieval.cloudflare_embedder import CloudflareEmbedder
-from prdrift.adapters.retrieval.factory import check_embedder_settings, make_embedder
+from prdrift.adapters.retrieval.factory import (
+    check_embedder_settings,
+    make_embedder,
+    make_section_storage,
+)
 from prdrift.adapters.retrieval.sentence_transformers_embedder import SentenceTransformersEmbedder
+from prdrift.adapters.storage.postgres_section_index import PostgresSectionIndex
 
 API_TOKEN = "test-token-not-real-0123456789"
 ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
@@ -85,3 +91,23 @@ def test_every_embedder_can_be_closed_through_the_port(no_embedder_settings):
     cloud_embedder.close()
 
     assert cloud_embedder.http_client.is_closed
+
+
+# --- Where the embedded sections go -------------------------------------------------------------
+
+
+def test_file_storage_embeds_no_sections(no_embedder_settings):
+    assert make_section_storage("files") is None
+
+
+def test_postgres_storage_gets_the_index_and_the_chosen_embedder(no_embedder_settings):
+    no_embedder_settings.setattr(
+        config, "DATABASE_URL", "postgresql+psycopg://prdrift:secret@127.0.0.1:1/prdrift"
+    )
+
+    section_storage = make_section_storage("postgres")
+
+    assert section_storage is not None
+    assert isinstance(section_storage.section_index, PostgresSectionIndex)
+    assert isinstance(section_storage.embedder, SentenceTransformersEmbedder)
+    assert section_storage.embedder.text_role == "passage"

@@ -13,15 +13,19 @@ from prdrift.domain.models import (
 from prdrift.domain.pull_request_comment import (
     MAX_COMMENT_CHARACTERS,
     MISSING_SECTION_NOTE,
+    NOT_VERIFIED_SECTION_NOTE,
     PULL_REQUEST_COMMENT_MARKER,
     ZERO_WIDTH_SPACE,
+    make_list_item,
     make_result_fingerprint,
     make_table_cell,
     remove_comment_marker,
     render_decision_comment,
+    render_not_verified_items,
     render_problem_comment,
     render_pull_request_comment,
 )
+from prdrift.domain.unread_files import NOT_VERIFIED_REASON_SEPARATOR
 from tests.fakes import make_requirement
 
 HEAD_SHA = "abcdef1234567890abcdef1234567890abcdef12"
@@ -731,3 +735,98 @@ def test_a_cut_comment_with_the_longest_run_details_stays_under_the_limit():
 
     assert len(body) <= MAX_COMMENT_CHARACTERS
     assert body.splitlines()[-1].endswith("cost n/a (free provider)</sub>")
+
+
+def test_a_not_verified_item_gets_its_own_section_after_the_missing_one():
+    body = render(
+        [
+            make_status(),
+            make_status(req_id="REQ-002", status="MISSING", reason="No cap here."),
+            make_status(
+                req_id="REQ-003", status="NOT_VERIFIED", reason="It may sit in legacy/cap.py."
+            ),
+        ]
+    )
+
+    assert "| REQ-001 | DONE |" in body
+    assert "| REQ-003 |" not in body
+    assert "- REQ-003: It may sit in legacy/cap.py." in body
+    assert "ignored\\_paths" in NOT_VERIFIED_SECTION_NOTE
+    # An image or a program is no general place for a requirement.
+    assert "binary" not in NOT_VERIFIED_SECTION_NOTE
+    assert body.index(MISSING_SECTION_NOTE) < body.index(NOT_VERIFIED_SECTION_NOTE)
+
+
+def test_only_not_verified_items_give_no_table_and_no_empty_message():
+    body = render([make_status(status="NOT_VERIFIED", reason="Unread files.")])
+
+    assert "| REQ-ID |" not in body
+    assert "No requirements were checked." not in body
+    assert MISSING_SECTION_NOTE not in body
+    assert NOT_VERIFIED_SECTION_NOTE in body
+
+
+def test_no_not_verified_items_means_no_not_verified_section():
+    assert NOT_VERIFIED_SECTION_NOTE not in render([make_status(status="MISSING")])
+
+
+def test_the_unread_files_are_shown_once_for_every_not_verified_item():
+    unread_text = "it may sit in files PRDrift did not read: legacy/cap.py (ignored path)"
+    statuses = [
+        make_status(
+            req_id=req_id,
+            status="NOT_VERIFIED",
+            reason=f"no {req_id} here" + NOT_VERIFIED_REASON_SEPARATOR + unread_text,
+        )
+        for req_id in ("REQ-002", "REQ-003")
+    ]
+
+    lines = render_not_verified_items(statuses)
+
+    assert lines.count(f"Why not verified: {unread_text}") == 1
+    assert "- REQ-002: no REQ-002 here" in lines
+    assert "- REQ-003: no REQ-003 here" in lines
+
+
+def test_different_unread_files_are_shown_under_their_own_requirement():
+    unread_text_by_id = {
+        "REQ-001": "it may sit in static/logo.png, legacy/cap.py",
+        "REQ-002": "it may sit in [x](http://evil)",
+        "REQ-003": "it may sit in static/logo.png, legacy/cap.py",
+    }
+    statuses = [
+        make_status(
+            req_id=req_id,
+            status="NOT_VERIFIED",
+            reason=f"no {req_id} here" + NOT_VERIFIED_REASON_SEPARATOR + unread_text,
+        )
+        for req_id, unread_text in unread_text_by_id.items()
+    ]
+
+    lines = render_not_verified_items(statuses)
+
+    expected_lines = []
+    for req_id, unread_text in unread_text_by_id.items():
+        expected_lines.append(f"- {req_id}: no {req_id} here")
+        expected_lines.append(f"  - Why not verified: {make_list_item(unread_text)}")
+    assert lines[-6:] == expected_lines
+    assert "\n".join(lines).count("Why not verified:") == 3
+    assert "[x](http://evil)" not in "\n".join(lines)
+
+
+def test_a_not_verified_reason_without_the_separator_is_shown_whole():
+    lines = render_not_verified_items(
+        [make_status(status="NOT_VERIFIED", reason="Stored before the files were named.")]
+    )
+
+    assert "- REQ-001: Stored before the files were named." in lines
+    assert not any(line.startswith("Why not verified") for line in lines)
+
+
+def test_a_file_path_in_the_unread_list_cannot_start_markdown():
+    # A path is chosen by the PR author: a link or a heading in it must stay text.
+    reason = "no cap" + NOT_VERIFIED_REASON_SEPARATOR + "it may sit in [x](http://evil) and **y**"
+
+    lines = render_not_verified_items([make_status(status="NOT_VERIFIED", reason=reason)])
+
+    assert "Why not verified: it may sit in \\[x\\](http://evil) and \\*\\*y\\*\\*" in lines

@@ -11,7 +11,8 @@ from abc import abstractmethod
 from datetime import datetime
 from typing import Protocol
 
-from prdrift.domain.models import CodeChange
+from prdrift.domain.diff import PullRequestFiles
+from prdrift.domain.models import CodeChange, PullRequestRefs
 
 
 class CodeHostError(Exception):
@@ -40,7 +41,10 @@ class UnusableFileError(CodeHostError):
 
 
 class DiffTooLargeError(CodeHostError):
-    """The code host does not return a diff this large; the PR is skipped (ADR-0015)."""
+    """The code host does not return a diff this large in one request (ADR-0015).
+
+    Not a dead end: application/pull_request_diff.py then builds the diff from the file list.
+    """
 
 
 class DiffSource(Protocol):
@@ -52,6 +56,33 @@ class DiffSource(Protocol):
         ...
 
     @abstractmethod
+    def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
+        """Return the PR's branches and head commit without its diff; raise a CodeHostError.
+
+        Cheap and never too large, so a run can read the PR's config before it decides how to
+        read the diff.
+        """
+        ...
+
+    @abstractmethod
+    def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
+        """Return the PR's changed files with their own patches; raise a CodeHostError.
+
+        Works also for a PR too large for one diff (ADR-0015); a list cut by the code host says
+        so through total_file_count.
+        """
+        ...
+
+    @abstractmethod
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
         """Return the SHA of the PR's last commit as it is now; raise a CodeHostError."""
+        ...
+
+    @abstractmethod
+    def get_branch_head_sha(self, repository: str, branch: str) -> str:
+        """Return the SHA of the branch's last commit as it is now; raise a CodeHostError.
+
+        A run reads the config and the PRDs at the head of the PR's base branch. The base commit
+        named in the PR itself is not enough: GitHub may keep an older one.
+        """
         ...

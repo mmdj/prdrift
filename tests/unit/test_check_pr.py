@@ -6,7 +6,10 @@ from prdrift.application.check_pr import (
     check_pr,
     format_requirements_for_prompt,
 )
-from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
+from prdrift.domain.status_rules import (
+    MODEL_NOT_IN_THIS_PR_REASON_PREFIX,
+    MODEL_NOT_VERIFIED_REASON_PREFIX,
+)
 from tests.fakes import FakeLLMClient, make_requirement
 
 
@@ -243,7 +246,7 @@ def test_the_gate_log_counts_model_not_in_this_pr(tmp_path, caplog):
     with caplog.at_level("INFO", logger="prdrift.application.check_pr"):
         run_check_with_answer(answer_text, requirements, tmp_path)
 
-    assert "1 NOT_IN_THIS_PR from the model set to MISSING" in caplog.text
+    assert "1 NOT_IN_THIS_PR and 0 NOT_VERIFIED from the model set to MISSING" in caplog.text
 
 
 # --- the secret filter on the way to the model ---
@@ -310,3 +313,21 @@ def test_a_secret_in_a_requirement_quote_stays_because_the_prd_is_not_code(tmp_p
     )
 
     assert f"Use the key {AWS_KEY_ID}." in fake_client.prompts[0]
+
+
+def test_check_pr_turns_a_model_not_verified_into_missing(tmp_path):
+    answer_text = (
+        '{"statuses": ['
+        '{"req_id": "REQ-001", "status": "NOT_VERIFIED", "reason": "maybe in another file"}'
+        '], "undocumented_behaviour": []}'
+    )
+    requirements = [
+        make_requirement(req_id="REQ-001", text="10% off.", quote="x", category="functional")
+    ]
+
+    check_result = run_check_with_answer(answer_text, requirements, tmp_path)
+
+    statuses = [(status.req_id, status.status, status.reason) for status in check_result.statuses]
+    assert statuses == [
+        ("REQ-001", "MISSING", MODEL_NOT_VERIFIED_REASON_PREFIX + "maybe in another file")
+    ]

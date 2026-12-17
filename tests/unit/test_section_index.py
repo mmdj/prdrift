@@ -196,3 +196,19 @@ def test_after_a_switch_of_the_embedder_the_old_vectors_are_not_used_and_the_run
     assert found_by_cloud == []
     assert "pricing v1 has no sections embedded with cloudflare:@cf/baai/bge-m3" in caplog.text
     assert [section.anchor_id for section in found_locally] == ["p-0000"]
+
+
+# --- Sections that are stored already -----------------------------------------------------------
+
+
+def test_has_sections_is_true_only_for_the_stored_version_model_and_cutter():
+    index = InMemorySectionIndex(vector_size=2)
+    index.save_sections(LOCAL_TENANT_ID, VERSION, MODEL, [make_section("p-0000", [1.0, 0.0])])
+
+    assert index.has_sections(LOCAL_TENANT_ID, VERSION, MODEL)
+    assert not index.has_sections("other", VERSION, MODEL)
+    for changed_version in ({"version_number": 2}, {"cutter_version": 99}):
+        other_version = VERSION.model_copy(update=changed_version)
+        assert not index.has_sections(LOCAL_TENANT_ID, other_version, MODEL)
+    other_revision = EmbeddingModelKey(name=MODEL.name, revision="revision-2")
+    assert not index.has_sections(LOCAL_TENANT_ID, VERSION, other_revision)

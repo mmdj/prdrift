@@ -195,7 +195,7 @@ def decide_from_comment(
     """Store the decisions of "/drift approve" or "/drift reject"; return what happened.
 
     Raises DecisionError when the command cannot be done here. Only names in .prdrift.yml of the
-    base commit count, and task_document_name ("jira:DRIFT-41"), the card this PR's branch links
+    base branch count, and task_document_name ("jira:DRIFT-41"), the card this PR's branch links
     to: a comment can never decide on a document this repository or this PR does not use.
     """
     command = read_decision_command(event.comment.body)

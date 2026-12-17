@@ -60,11 +60,17 @@ def github_client() -> FakeGitHubClient:
         code_change=CodeChange(
             base_ref="main",
             head_ref="feature",
-            merge_base_sha=BASE_SHA,
             head_sha="a" * 40,
             changed_files=("src/app.py",),
-            diff="+print(1)\n",
+            diff=(
+                "diff --git a/src/app.py b/src/app.py\n"
+                "--- a/src/app.py\n"
+                "+++ b/src/app.py\n"
+                "@@ -0,0 +1 @@\n"
+                "+print(1)\n"
+            ),
         ),
+        base_branch_head_sha=BASE_SHA,
         files={
             (".prdrift.yml", BASE_SHA): "documents:\n  - prd: docs/p.md\n    paths: ['src/**']\n",
             ("docs/p.md", BASE_SHA): "Rule.\n",
@@ -164,7 +170,7 @@ def test_pull_request_event_reads_the_fields_we_use():
     assert event.repository.full_name == "octo-org/shop"
     assert event.pull_request.number == 7
     assert event.pull_request.head.sha == "a" * 40
-    assert (event.pull_request.base.ref, event.pull_request.base.sha) == ("main", "b" * 40)
+    assert event.pull_request.base.ref == "main"
     # A typo in the field name would leave the default False and check every draft (PRD F-12).
     assert event.pull_request.draft is True
 

@@ -1,7 +1,7 @@
 """Builds the stores that PRDRIFT_STORAGE names, for the entry points.
 
-"files" (the default) keeps everything under data/; "postgres" keeps snapshots, requirements,
-decisions, the ledger, the check cache, the webhook deliveries, our PR comments, the finished runs
+"files" (the default) keeps everything under data/; "postgres" keeps snapshots, their embedded
+sections, requirements, decisions, the ledger, the check cache, the webhook deliveries, our PR comments, the finished runs
 and the PR merges in the database at PRDRIFT_DATABASE_URL. Files keep no run history. The copies
 of repository PRDs stay files in both (draft decision D-10).
 """
@@ -30,6 +30,7 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresPullRequestCommentStore,
     PostgresRunHistory,
 )
+from prdrift.adapters.storage.postgres_section_index import PostgresSectionIndex
 from prdrift.adapters.storage.pull_request_locks import (
     InProcessPullRequestLock,
     PostgresPullRequestLock,
@@ -39,6 +40,7 @@ from prdrift.application.check_cache import CheckCache
 from prdrift.application.publisher import PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLock
 from prdrift.application.run_history import RunHistory
+from prdrift.application.section_index import SectionIndex
 from prdrift.application.snapshot_store import SnapshotStore
 
 # Without a timeout psycopg on Windows waits forever for a stopped database container.
@@ -161,6 +163,14 @@ def make_run_history(storage: str) -> RunHistory | None:
     """Return the run and merge history in its tables, or None: files keep no history."""
     if is_postgres_storage(storage):
         return PostgresRunHistory(connect_to_database())
+    else:
+        return None
+
+
+def make_section_index(storage: str) -> SectionIndex | None:
+    """Return the index of embedded PRD sections, or None: files keep no document versions."""
+    if is_postgres_storage(storage):
+        return PostgresSectionIndex(connect_to_database())
     else:
         return None
 

@@ -6,9 +6,13 @@ access token (PRDRIFT_GITHUB_TOKEN; the GitHub App replaces it at M7).
 
 What the API gives compared to local_git.get_code_change():
 - the diff is the same three-dot diff from the merge base that GitHub shows in "Files changed";
-- the PR JSON has no merge-base SHA, so merge_base_sha holds the tip of the base branch (`base.sha`);
+- the PR JSON's `base.sha` is never used. It is not always the tip of the base branch: GitHub can
+  keep an old commit there after the branch moved, even after a new push to the PR, and its docs do
+  not say when it changes. get_branch_head_sha() gives the tip;
 - a diff of more than about 300 files or 20 000 lines is refused with 406: DiffTooLargeError, and
-  the caller skips the PR (ADR-0015).
+  the caller builds the diff from the file list instead (ADR-0015);
+- the file list (list_pull_request_files()) still works for such a PR: up to 3000 files, each
+  with its own patch, except binary files and very large ones, where GitHub leaves it out.
 
 The token lives only in the client's default headers: it is never stored on the object, logged or
 put in an error message.
@@ -33,7 +37,14 @@ from prdrift.application.diff_source import (
 )
 from prdrift.application.publisher import Publisher, PullRequestComment
 from prdrift.config import check_repository_path
-from prdrift.domain.models import CodeChange
+from prdrift.domain.diff import (
+    ChangedFile,
+    ChangeKind,
+    LineRange,
+    PullRequestFiles,
+    find_changed_line_ranges,
+)
+from prdrift.domain.models import CodeChange, PullRequestRefs
 from prdrift.domain.pull_request_comment import (
     PULL_REQUEST_COMMENT_MARKER,
     make_result_fingerprint,
@@ -52,6 +63,23 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 ITEMS_PER_PAGE = 100
 # GitHub lists at most 3000 files of a PR, whatever page is asked for.
 MAX_PULL_REQUEST_FILES = 3000
+# GitHub's file statuses and what they are in a git diff. "copied" is a new file made from another
+# one; "changed" is a change of the file mode only.
+CHANGE_KINDS: dict[str, ChangeKind] = {
+    "added": "added",
+    "removed": "deleted",
+    "modified": "modified",
+    "renamed": "renamed",
+    "copied": "added",
+    "changed": "modified",
+    "unchanged": "modified",
+}
+# Statuses where "changes": 0 means the content stayed as it was, so a missing patch hides nothing.
+# With any other status, a missing patch and zero changed lines is how GitHub shows a binary file.
+SAME_CONTENT_STATUSES = frozenset({"renamed", "copied", "changed", "unchanged"})
+# The git object id of an empty file: the same in every repository, because git computes it from
+# the content only. GitHub sends no patch for an empty file either, and this tells it from a binary.
+EMPTY_FILE_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 # The fallback search reads at most this many comments of a PR; the limit stops an endless loop.
 # Normally no search runs: the stored comment id is enough (ADR-0020).
 MAX_COMMENTS_READ = 3000
@@ -274,11 +302,11 @@ class GitHubClient(DiffSource, Publisher):
                 f"cannot reach GitHub for {what}: {type(error).__name__}; try again later"
             ) from error
         if response.status_code == 406 and accept == DIFF_MEDIA_TYPE:
-            # Expected for very large PRs, not a failure: the caller skips the PR with a clear
-            # comment (ADR-0015). A 406 on any other request is a real error, handled below.
+            # Expected for very large PRs, not a failure: the caller builds the diff from the
+            # file list instead (ADR-0015). A 406 on any other request is a real error, below.
             raise DiffTooLargeError(
                 f"{what}: GitHub does not return a diff this large (406, more than about "
-                "300 files or 20 000 lines); the PR is skipped"
+                "300 files or 20 000 lines)"
             )
         if response.status_code == 404 and allow_not_found:
             return response
@@ -329,19 +357,51 @@ class GitHubClient(DiffSource, Publisher):
         what = f"{repository}#{number}"
         path = f"/repos/{repository}/pulls/{number}"
 
-        pull_request = self.read_json(path, what)
+        refs = convert_pull_request_refs(self.read_json(path, what))
         # The same address with another Accept header returns the diff as plain text.
         diff_response = self.send("GET", path, what, accept=DIFF_MEDIA_TYPE)
         files = self.read_all_pages(f"{path}/files", what, MAX_PULL_REQUEST_FILES)
 
         return CodeChange(
-            base_ref=pull_request["base"]["ref"],
-            head_ref=pull_request["head"]["ref"],
-            # Not the merge base: the PR JSON has none (see the module docstring).
-            merge_base_sha=pull_request["base"]["sha"],
-            head_sha=pull_request["head"]["sha"],
+            **refs.model_dump(),
             changed_files=tuple(changed_file["filename"] for changed_file in files),
             diff=diff_response.text,
+        )
+
+    def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
+        """Return the PR's branches and head commit from the PR JSON alone (DiffSource)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        what = f"{repository}#{number}"
+        return convert_pull_request_refs(
+            self.read_json(f"/repos/{repository}/pulls/{number}", what)
+        )
+
+    def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
+        """Return the PR's changed files with their patches, up to 3000 (DiffSource)."""
+        check_repository(repository)
+        check_pull_request_number(number)
+        what = f"{repository}#{number}"
+        path = f"/repos/{repository}/pulls/{number}"
+
+        # The PR JSON says how many files the PR changed, so a list cut at 3000 is noticed.
+        pull_request = self.read_json(path, what)
+        file_infos = self.read_all_pages(f"{path}/files", what, MAX_PULL_REQUEST_FILES)
+        changed_files = tuple(convert_listed_file(file_info, what) for file_info in file_infos)
+        total_file_count = pull_request.get("changed_files")
+        # bool is a kind of int; a strange answer falls back to the files actually listed.
+        if isinstance(total_file_count, bool) or not isinstance(total_file_count, int):
+            total_file_count = len(changed_files)
+        if total_file_count > len(changed_files):
+            logger.warning(
+                "%s: GitHub listed %d of %d changed files; the rest are not read",
+                what,
+                len(changed_files),
+                total_file_count,
+            )
+        return PullRequestFiles(
+            changed_files=changed_files,
+            total_file_count=max(total_file_count, len(changed_files)),
         )
 
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
@@ -355,6 +415,23 @@ class GitHubClient(DiffSource, Publisher):
         # The caller compares it with the SHA of the checked commit, so it must be text.
         if not isinstance(head_sha, str):
             raise CodeHostError(f"GitHub sent no head commit for {what}")
+        return head_sha
+
+    def get_branch_head_sha(self, repository: str, branch: str) -> str:
+        """Return the SHA of the branch's last commit as it is now (DiffSource)."""
+        check_repository(repository)
+        if not branch.strip():
+            raise ValueError("branch must not be empty")
+        what = f"branch {branch} in {repository}"
+        # "heads/" asks for a branch only: a tag with the same name cannot answer instead.
+        # quote() keeps "/" but encodes "#" and other characters that would change the URL.
+        branch_info = self.read_json(f"/repos/{repository}/git/ref/heads/{quote(branch)}", what)
+        try:
+            head_sha = branch_info["object"]["sha"]
+        except (KeyError, TypeError) as error:
+            raise CodeHostError(f"GitHub sent no commit for {what}") from error
+        if not isinstance(head_sha, str):
+            raise CodeHostError(f"GitHub sent no commit for {what}")
         return head_sha
 
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
@@ -537,6 +614,67 @@ class GitHubClient(DiffSource, Publisher):
             if published_comment is not None:
                 return published_comment
         return self.create_comment(repository, number, body, result_fingerprint)
+
+
+def convert_pull_request_refs(pull_request: dict[str, Any]) -> PullRequestRefs:
+    """Return the branches and the head commit of a PR from its JSON."""
+    return PullRequestRefs(
+        base_ref=pull_request["base"]["ref"],
+        head_ref=pull_request["head"]["ref"],
+        head_sha=pull_request["head"]["sha"],
+    )
+
+
+def convert_listed_file(file_info: dict[str, Any], what: str) -> ChangedFile:
+    """Turn one item of GitHub's PR file list into a ChangedFile; raise CodeHostError if broken.
+
+    GitHub leaves "patch" out of a binary file, an empty file and a file too large to show.
+    "changes" tells the large file apart (it counts changed lines), and the empty file has the
+    well-known git id of empty content.
+    """
+    path = file_info.get("filename")
+    status = file_info.get("status")
+    if not isinstance(path, str) or not path or not isinstance(status, str):
+        raise CodeHostError(f"GitHub sent a file without a name or a status for {what}")
+    change_kind = CHANGE_KINDS.get(status, "modified")
+    # previous_path means "the path before a rename". A copied file also names its source, but
+    # that source still exists, so it is not a previous path.
+    previous_path = file_info.get("previous_filename")
+    if not isinstance(previous_path, str) or previous_path == path or status == "copied":
+        previous_path = None
+    patch = file_info.get("patch")
+    if isinstance(patch, str):
+        patch = remove_windows_line_ends(patch)
+    else:
+        patch = None
+    is_binary = False
+    if patch is None and file_info.get("changes") == 0:
+        if status in SAME_CONTENT_STATUSES or file_info.get("sha") == EMPTY_FILE_SHA:
+            # A pure rename, a mode change or an empty file: read in full, there is just no hunk.
+            patch = ""
+        else:
+            is_binary = True
+    changed_line_ranges: tuple[LineRange, ...] = ()
+    if patch:
+        changed_line_ranges = find_changed_line_ranges(patch)
+    return ChangedFile(
+        path=path,
+        previous_path=previous_path,
+        change_kind=change_kind,
+        is_binary=is_binary,
+        changed_line_ranges=changed_line_ranges,
+        patch=patch,
+    )
+
+
+def remove_windows_line_ends(patch: str) -> str:
+    """Return a patch whose "\\r\\n" line ends are plain "\\n", as parse_unified_diff() gives them.
+
+    A file with Windows line ends keeps "\\r" in GitHub's per-file patch, also at the end of its
+    last line, which has no "\\n". The whole diff loses it when it is parsed, so without this the
+    two ways of reading a PR (ADR-0015) would give different text for the same file.
+    """
+    return patch.replace("\r\n", "\n").removesuffix("\r")
 
 
 def is_own_comment(comment: dict[str, Any], own_login: str) -> bool:

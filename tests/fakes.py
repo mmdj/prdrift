@@ -25,7 +25,15 @@ from prdrift.application.snapshot_store import (
     SnapshotStore,
 )
 from prdrift.domain.checklist import JudgedStatus
-from prdrift.domain.models import Category, CodeChange, Requirement, RequirementDecision, Snapshot
+from prdrift.domain.diff import PullRequestFiles, parse_unified_diff
+from prdrift.domain.models import (
+    Category,
+    CodeChange,
+    PullRequestRefs,
+    Requirement,
+    RequirementDecision,
+    Snapshot,
+)
 from prdrift.domain.requirements import make_quote_key
 
 
@@ -97,6 +105,8 @@ class FakeGitHubClient(DiffSource, Publisher):
     Pass change_error to make get_pull_request_change() raise, and publish_error for the comment.
     current_head_sha is what the PR's head is when the run is about to publish (a push during
     the check); by default it is the head of code_change.
+    base_branch_head_sha is the last commit of the PR's base branch; branch_error is raised
+    instead of it.
     Like GitHubClient, it creates a comment when no stored comment is given or the result
     fingerprint changed (the old one counts as minimized), and updates the stored one otherwise:
     created_comment_count tells whether two runs made two comments, stored_comments what each
@@ -111,14 +121,23 @@ class FakeGitHubClient(DiffSource, Publisher):
         change_error: Exception | None = None,
         publish_error: Exception | None = None,
         current_head_sha: str | None = None,
+        pull_request_files: PullRequestFiles | None = None,
+        base_branch_head_sha: str | None = None,
+        branch_error: Exception | None = None,
     ) -> None:
         self.code_change = code_change
+        self.pull_request_files = pull_request_files
         self.files = files or {}
         self.file_errors = file_errors or {}
         self.change_error = change_error
         self.publish_error = publish_error
         self.current_head_sha = current_head_sha
+        self.base_branch_head_sha = base_branch_head_sha
+        self.branch_error = branch_error
+        self.branch_requests: list[tuple[str, str]] = []
+        self.refs_requests: list[tuple[str, int]] = []
         self.change_requests: list[tuple[str, int]] = []
+        self.file_list_requests: list[tuple[str, int]] = []
         self.file_requests: list[tuple[str, str, str]] = []
         self.published: list[tuple[str, int, str]] = []
         self.stored_comments: list[PullRequestComment | None] = []
@@ -139,12 +158,42 @@ class FakeGitHubClient(DiffSource, Publisher):
         assert self.code_change is not None, "this test did not expect a change to be read"
         return self.code_change
 
+    def get_pull_request_refs(self, repository: str, number: int) -> PullRequestRefs:
+        """Record the request and return the branches and the head commit of code_change."""
+        self.refs_requests.append((repository, number))
+        assert self.code_change is not None, "this test did not expect the refs to be read"
+        return PullRequestRefs(
+            base_ref=self.code_change.base_ref,
+            head_ref=self.code_change.head_ref,
+            head_sha=self.code_change.head_sha,
+        )
+
+    def list_pull_request_files(self, repository: str, number: int) -> PullRequestFiles:
+        """Record the request and return the fixed file list, or the files of code_change's diff.
+
+        GitHub lists the same files, with the same patches, that its whole diff holds.
+        """
+        self.file_list_requests.append((repository, number))
+        if self.pull_request_files is not None:
+            return self.pull_request_files
+        assert self.code_change is not None, "this test did not expect a file list"
+        changed_files = tuple(parse_unified_diff(self.code_change.diff))
+        return PullRequestFiles(changed_files=changed_files, total_file_count=len(changed_files))
+
     def get_pull_request_head_sha(self, repository: str, number: int) -> str:
         """Return the head the PR has now: current_head_sha, or the head of code_change."""
         if self.current_head_sha is not None:
             return self.current_head_sha
         assert self.code_change is not None, "this test did not expect the head to be read"
         return self.code_change.head_sha
+
+    def get_branch_head_sha(self, repository: str, branch: str) -> str:
+        """Record the request and return the base branch's last commit, or raise the given error."""
+        self.branch_requests.append((repository, branch))
+        if self.branch_error is not None:
+            raise self.branch_error
+        assert self.base_branch_head_sha is not None, "this test did not expect a branch to be read"
+        return self.base_branch_head_sha
 
     def get_file_text(self, repository: str, path: str, ref: str) -> str | None:
         """Record the request and return the file's text at that commit, None, or the given error."""
@@ -216,6 +265,9 @@ class UnusedSnapshotStore(SnapshotStore):
         self, tenant_id: str, document: DocumentKey, version_number: int
     ) -> DocumentReviewState | None:
         raise make_unexpected_call_error("load_document_version")
+
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        raise make_unexpected_call_error("find_latest_version_number")
 
     def save_requirement_decisions(
         self,

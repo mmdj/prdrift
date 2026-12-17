@@ -12,9 +12,11 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from prdrift.application.accounting import Ledger, LedgerEntry, new_run_id
+from prdrift.application.embed_sections import SectionStorage, embed_new_sections
 from prdrift.application.extract_requirements import PROMPT_VERSION, extract_requirements
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.pull_request_lock import DocumentLockKey, PullRequestLock, SourceLockKey
+from prdrift.application.section_index import DocumentVersion
 from prdrift.application.snapshot_store import (
     DocumentKey,
     ExtractionKey,
@@ -63,6 +65,7 @@ def ingest_document(
     tenant_id: str,
     run_entries: list[LedgerEntry],
     ingest_lock: PullRequestLock,
+    section_storage: SectionStorage | None = None,
 ) -> IngestResult:
     """Read the file as the next version of the document and extract its requirements.
 
@@ -77,6 +80,8 @@ def ingest_document(
     ingest_lock is the lock of PR runs, here keyed by the document and then by the source bytes:
     one ingest of a document, and of the same bytes, at a time, so two runs never both pay for one
     extraction.
+    section_storage gets the embedded sections of a new version; None (file storage, which keeps no
+    document versions) embeds nothing.
     """
     # Fail fast, before any work and before the wait, on a format we cannot read.
     read_snapshot = snapshot_readers.get(path.suffix.lower())
@@ -106,6 +111,7 @@ def ingest_document(
                 snapshot_store=snapshot_store,
                 tenant_id=tenant_id,
                 run_entries=run_entries,
+                section_storage=section_storage,
             )
 
 
@@ -121,6 +127,7 @@ def ingest_snapshot(
     tenant_id: str,
     run_entries: list[LedgerEntry],
     ingest_lock: PullRequestLock,
+    section_storage: SectionStorage | None = None,
 ) -> IngestResult:
     """Ingest a snapshot made without a file (a Jira card) as the next version of the document.
 
@@ -142,6 +149,7 @@ def ingest_snapshot(
             snapshot_store=snapshot_store,
             tenant_id=tenant_id,
             run_entries=run_entries,
+            section_storage=section_storage,
         )
 
 
@@ -158,6 +166,7 @@ def build_ingest_result(
     snapshot_store: SnapshotStore,
     tenant_id: str,
     run_entries: list[LedgerEntry],
+    section_storage: SectionStorage | None,
 ) -> IngestResult:
     """Make or reuse the snapshot and the requirements, store them; the caller holds the locks.
 
@@ -229,6 +238,21 @@ def build_ingest_result(
 
     # After the save, so the ungrounded ids are the stored ones.
     ungrounded_ids = find_ungrounded_ids(requirements, snapshot.markdown)
+
+    # Step 4: the sections of this version with their vectors. The latest version is this one: it
+    # was saved above, under the document's lock.
+    if section_storage is not None:
+        version_number = snapshot_store.find_latest_version_number(tenant_id, document)
+        if version_number is not None:
+            embed_new_sections(
+                snapshot,
+                DocumentVersion(document=document, version_number=version_number),
+                section_storage,
+                run_id=run_id or new_run_id(),
+                run_entries=run_entries,
+                ledger=ledger,
+                tenant_id=tenant_id,
+            )
 
     return IngestResult(
         snapshot=snapshot,

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
+from prdrift.adapters.retrieval.in_memory_section_index import InMemorySectionIndex
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FilePullRequestCommentStore,
@@ -24,6 +25,7 @@ from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
     JsonLinesLedger,
+    choose_entries_of_kind,
     read_ledger,
 )
 from prdrift.application.check_cache import make_check_cache_key
@@ -34,6 +36,8 @@ from prdrift.application.diff_source import (
     DiffTooLargeError,
     UnusableFileError,
 )
+from prdrift.application.embed_sections import SectionStorage
+from prdrift.application.embedder import EmbeddingServiceError
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
@@ -61,7 +65,13 @@ from prdrift.domain.models import (
     Snapshot,
 )
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
-from tests.fakes import FakeGitHubClient, FakeLLMClient, UnusedRunHistory, make_requirement
+from tests.fakes import (
+    FakeEmbedder,
+    FakeGitHubClient,
+    FakeLLMClient,
+    UnusedRunHistory,
+    make_requirement,
+)
 
 REPOSITORY = "octo-org/shop"
 REPOSITORY_ID = 1296269
@@ -149,7 +159,6 @@ def make_code_change(diff=DIFF, changed_files=("src/pricing.py",)):
     return CodeChange(
         base_ref="main",
         head_ref="feature",
-        merge_base_sha=BASE_SHA,
         head_sha=HEAD_SHA,
         changed_files=changed_files,
         diff=diff,
@@ -161,6 +170,8 @@ def make_github(config_text=CONFIG_TEXT, **fields):
     if config_text is not None:
         files[(CONFIG_PATH, BASE_SHA)] = config_text
     fields.setdefault("code_change", make_code_change())
+    # The base branch did not move, unless a test gives another commit.
+    fields.setdefault("base_branch_head_sha", BASE_SHA)
     return FakeGitHubClient(files=files, **fields)
 
 
@@ -176,6 +187,7 @@ def make_file_storage(data_dir):
         pull_request_lock=InProcessPullRequestLock(),
         # File storage keeps no run history.
         run_history=None,
+        section_storage=None,
     )
 
 
@@ -238,6 +250,51 @@ def test_settings_and_prd_are_read_at_the_base_commit(tmp_path, llm_client):
         (REPOSITORY, CONFIG_PATH, BASE_SHA),
         (REPOSITORY, PRD_PATH, BASE_SHA),
     ]
+
+
+@pytest.mark.parametrize("event", [make_pull_request_event(), make_comment_event()])
+def test_a_base_branch_that_moved_after_the_pr_was_opened_is_read_at_its_head(
+    tmp_path, llm_client, event
+):
+    # The PR still names BASE_SHA, where the config links one PRD. Since then the base branch got
+    # a config with two PRDs: both must come from its head, found with one request.
+    moved_base_sha = "d" * 40
+    github = make_github(base_branch_head_sha=moved_base_sha)
+    github.files[(CONFIG_PATH, moved_base_sha)] = (
+        f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
+        f"  - prd: {SECOND_PRD_PATH}\n    paths: ['src/**']\n"
+    )
+    github.files[(PRD_PATH, moved_base_sha)] = PRD_TEXT
+    github.files[(SECOND_PRD_PATH, moved_base_sha)] = PRD_TEXT
+
+    run_history = run_with_history(github, llm_client, tmp_path, event=event)
+
+    assert github.branch_requests == [(REPOSITORY, "main")]
+    assert github.file_requests == [
+        (REPOSITORY, CONFIG_PATH, moved_base_sha),
+        (REPOSITORY, PRD_PATH, moved_base_sha),
+        (REPOSITORY, SECOND_PRD_PATH, moved_base_sha),
+    ]
+    assert len(github.published) == 1
+    [(_, run)] = run_history.runs
+    assert (run.outcome, run.base_sha) == ("published", moved_base_sha)
+
+
+@pytest.mark.parametrize("event", [make_pull_request_event(), make_comment_event()])
+def test_a_failed_lookup_of_the_base_branch_fails_the_run_and_reads_nothing(
+    tmp_path, llm_client, event
+):
+    # Never a check against the older base commit that the PR names.
+    github = make_github(branch_error=CodeHostTemporaryError("GitHub failed; try again later"))
+
+    run_history = run_with_history(github, llm_client, tmp_path, event=event)
+
+    assert github.file_requests == []
+    assert github.published == []
+    assert llm_client.call_count == 0
+    [(_, run)] = run_history.runs
+    assert (run.outcome, run.error_type) == ("failed", "CodeHostTemporaryError")
+    assert (run.base_sha, run.head_sha) == (None, HEAD_SHA)
 
 
 def test_linked_prd_is_stored_under_sources(tmp_path, llm_client):
@@ -506,14 +563,22 @@ def test_repository_without_a_config_publishes_nothing_and_reads_no_diff(tmp_pat
     assert llm_client.call_count == 0
 
 
+def assert_nothing_was_read(github):
+    """Check that the run stopped before any request to GitHub."""
+    assert github.refs_requests == []
+    assert github.branch_requests == []
+    assert github.file_requests == []
+    assert github.change_requests == []
+    assert github.file_list_requests == []
+
+
 def test_draft_does_nothing_at_all(tmp_path, llm_client):
     github = make_github()
 
     run_event(github, llm_client, tmp_path, event=make_pull_request_event(draft=True))
 
     assert github.published == []
-    assert github.file_requests == []
-    assert github.change_requests == []
+    assert_nothing_was_read(github)
     assert llm_client.call_count == 0
 
 
@@ -534,7 +599,7 @@ def test_trigger_switched_off_in_the_config_publishes_nothing(tmp_path, llm_clie
     assert llm_client.call_count == 0
 
 
-def test_comment_command_reads_the_base_commit_from_the_pull_request(tmp_path, llm_client):
+def test_comment_command_reads_the_settings_at_the_head_of_the_base_branch(tmp_path, llm_client):
     github = make_github()
 
     run_event(github, llm_client, tmp_path, event=make_comment_event())
@@ -551,7 +616,7 @@ def test_comment_command_from_a_stranger_does_nothing(tmp_path, llm_client):
     run_event(github, llm_client, tmp_path, event=make_comment_event("NONE"))
 
     assert github.published == []
-    assert github.change_requests == []
+    assert_nothing_was_read(github)
     assert llm_client.call_count == 0
 
 
@@ -761,7 +826,7 @@ def test_linked_prd_missing_at_the_base_commit_gives_a_comment(tmp_path, llm_cli
 
     body = github.published[0][2]
     assert "docs/new.md" in body
-    assert "not found in the base commit" in body
+    assert "not found in the base branch at commit" in body
     assert llm_client.call_count == 0
 
 
@@ -826,13 +891,171 @@ def test_code_host_error_while_reading_the_prd_publishes_nothing(
     assert llm_client.call_count == 0
 
 
-def test_diff_too_large_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
-    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: the PR is skipped"))
+LOCK_FILE_SECTION = (
+    "diff --git a/src/yarn.lock b/src/yarn.lock\n"
+    "--- a/src/yarn.lock\n"
+    "+++ b/src/yarn.lock\n"
+    "@@ -1 +1 @@\n"
+    "-left-pad@1.0.0\n"
+    "+left-pad@1.3.0\n"
+)
+
+
+def test_diff_too_large_is_assembled_from_the_file_list_and_checked(tmp_path, llm_client):
+    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: too large"))
 
     run_event(github, llm_client, tmp_path)
 
-    assert "the PR is skipped" in github.published[0][2]
+    assert github.file_list_requests == [(REPOSITORY, NUMBER)]
+    assert "| REQ-001 | DONE |" in github.published[0][2]
+    assert "return total * 0.9" in llm_client.prompts[-1]
+
+
+def test_ignored_paths_read_the_file_list_not_the_whole_diff(tmp_path, llm_client):
+    github = make_github(
+        config_text=CONFIG_TEXT + "ignored_paths: ['src/generated/**']\n",
+        code_change=make_code_change(
+            diff=DIFF + LOCK_FILE_SECTION.replace("src/yarn.lock", "src/generated/model.py"),
+            changed_files=("src/pricing.py", "src/generated/model.py"),
+        ),
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    assert github.change_requests == []
+    assert github.file_list_requests == [(REPOSITORY, NUMBER)]
+    check_prompt = llm_client.prompts[-1]
+    assert "src/pricing.py" in check_prompt
+    assert "src/generated/model.py" not in check_prompt
+
+
+def test_a_noise_file_never_reaches_the_prompt(tmp_path, llm_client):
+    github = make_github(
+        code_change=make_code_change(
+            diff=DIFF + LOCK_FILE_SECTION, changed_files=("src/pricing.py", "src/yarn.lock")
+        )
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    # Small and without ignored_paths: the whole diff in one request, filtered the same way.
+    assert github.file_list_requests == []
+    check_prompt = llm_client.prompts[-1]
+    assert "return total * 0.9" in check_prompt
+    assert "yarn.lock" not in check_prompt
+
+
+def test_a_pull_request_of_only_noise_files_gets_a_comment_and_no_llm_call(tmp_path, llm_client):
+    github = make_github(
+        code_change=make_code_change(diff=LOCK_FILE_SECTION, changed_files=("src/yarn.lock",))
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "check not run" in body
+    assert "nothing is checked" in body
+    assert "src/yarn.lock (lock file)" in body
     assert llm_client.call_count == 0
+
+
+IGNORED_CAP_SECTION = (
+    "diff --git a/src/legacy/cap.py b/src/legacy/cap.py\n"
+    "--- a/src/legacy/cap.py\n"
+    "+++ b/src/legacy/cap.py\n"
+    "@@ -1 +1 @@\n"
+    "-MAX_DISCOUNT = 40\n"
+    "+MAX_DISCOUNT = 50\n"
+)
+
+
+def make_github_with_an_ignored_file():
+    return make_github(
+        config_text=CONFIG_TEXT + "ignored_paths: ['src/legacy/**']\n",
+        code_change=make_code_change(
+            diff=DIFF + IGNORED_CAP_SECTION,
+            changed_files=("src/pricing.py", "src/legacy/cap.py"),
+        ),
+    )
+
+
+def test_a_requirement_not_found_with_an_ignored_file_is_not_verified(tmp_path, llm_client):
+    # ADR-0015: the cap may sit in the ignored file, so MISSING would be a guess.
+    github = make_github_with_an_ignored_file()
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    # REQ-001 rests on code the check read: it stays DONE.
+    assert "| REQ-001 | DONE |" in body
+    assert "Not verified: files PRDrift did not read" in body
+    assert (
+        "Why not verified: it may sit in files PRDrift did not read: src/legacy/cap.py "
+        "(ignored path)"
+    ) in body
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not implemented in this diff" not in body
+
+
+def test_a_cached_check_is_marked_not_verified_again(tmp_path, llm_client):
+    github = make_github_with_an_ignored_file()
+    run_event(github, llm_client, tmp_path)
+
+    run_event(github, llm_client, tmp_path, run_id="run-2")
+
+    assert llm_client.call_count == 2  # the extraction and the first check only
+    body = github.published[-1][2]
+    assert "Why not verified: it may sit in files PRDrift did not read" in body
+    assert "- REQ-002: No cap in the changed code." in body
+
+
+def test_a_dropped_lock_file_keeps_missing(tmp_path, llm_client):
+    github = make_github(
+        code_change=make_code_change(
+            diff=DIFF + LOCK_FILE_SECTION, changed_files=("src/pricing.py", "src/yarn.lock")
+        )
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not verified" not in body
+
+
+LOGO_SECTION = (
+    "diff --git a/static/logo.png b/static/logo.png\n"
+    "new file mode 100644\n"
+    "index 0000000..3333333\n"
+    "Binary files /dev/null and b/static/logo.png differ\n"
+)
+
+
+def test_an_added_image_keeps_a_forgotten_limit_missing(tmp_path, llm_client):
+    # REQ-002 is a cap (category limit): an image cannot implement it, so it is not hidden.
+    github = make_github(
+        code_change=make_code_change(
+            diff=DIFF + LOGO_SECTION, changed_files=("src/pricing.py", "static/logo.png")
+        )
+    )
+
+    run_event(github, llm_client, tmp_path)
+
+    body = github.published[0][2]
+    assert "Not implemented in this diff" in body
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not verified" not in body
+
+
+def test_comment_command_on_a_pull_request_too_large_for_one_diff_is_checked(tmp_path, llm_client):
+    github = make_github(change_error=DiffTooLargeError("octo-org/shop#7: too large"))
+
+    run_event(github, llm_client, tmp_path, event=make_comment_event())
+
+    # The refs come first (for the config), then the file list: no "skipped" comment.
+    assert (REPOSITORY, CONFIG_PATH, BASE_SHA) in github.file_requests
+    assert github.file_list_requests == [(REPOSITORY, NUMBER)]
+    assert "| REQ-001 | DONE |" in github.published[0][2]
 
 
 def test_diff_over_the_limit_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
@@ -849,7 +1072,8 @@ def test_diff_over_the_limit_gives_a_comment_and_no_llm_call(tmp_path, llm_clien
 
 
 def test_diff_of_exactly_the_limit_is_checked(tmp_path, llm_client):
-    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF))
+    # The last line ends with a line break, as every diff section the check reads does.
+    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF) - 1) + "\n"
     github = make_github(code_change=make_code_change(diff=long_diff))
 
     run_event(github, llm_client, tmp_path)
@@ -1327,7 +1551,32 @@ def test_a_decision_command_from_a_stranger_does_nothing(tmp_path, llm_client):
 
     assert store.saved_decisions == []
     assert github.published == []
+    assert_nothing_was_read(github)
     assert llm_client.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ("/drift approve pricing REQ-002", "accepted"),
+        ("/drift reject pricing REQ-002", "not_a_requirement"),
+    ],
+)
+def test_a_decision_command_reads_the_config_at_the_head_of_a_moved_base_branch(
+    tmp_path, llm_client, command, decision
+):
+    # The config names "pricing" only since the base branch moved: at BASE_SHA the command
+    # would decide nothing.
+    moved_base_sha = "d" * 40
+    github = make_github(base_branch_head_sha=moved_base_sha)
+    github.files[(CONFIG_PATH, moved_base_sha)] = REGISTERED_CONFIG_TEXT
+    store, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+
+    run_event(github, llm_client, tmp_path, event=make_comment_event(body=command), storage=storage)
+
+    assert [saved[1:3] for saved in store.saved_decisions] == [("REQ-002", decision)]
+    assert github.branch_requests == [(REPOSITORY, "main")]
+    assert github.file_requests == [(REPOSITORY, CONFIG_PATH, moved_base_sha)]
 
 
 def test_a_decision_for_a_name_not_in_the_config_is_said_above_the_check(tmp_path, llm_client):
@@ -1798,3 +2047,47 @@ def test_a_run_with_no_secret_records_empty_counts(tmp_path, llm_client):
 
     [(_, run)] = run_history.runs
     assert run.masked_secret_counts == {}
+
+
+# --- The sections of a linked document are embedded ---------------------------------------------
+
+
+class NumberedDecisionStore(DecisionStore):
+    """A DecisionStore that numbers its documents: every one has only version 1."""
+
+    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
+        return 1
+
+
+def make_embedding_storage(data_dir, embedder):
+    section_storage = SectionStorage(InMemorySectionIndex(vector_size=8), embedder)
+    return replace(
+        make_file_storage(data_dir),
+        snapshot_store=NumberedDecisionStore(data_dir),
+        section_storage=section_storage,
+    )
+
+
+def test_a_prd_file_is_embedded_once_for_two_runs(tmp_path):
+    embedder = FakeEmbedder()
+    storage = make_embedding_storage(tmp_path, embedder)
+
+    for _ in range(2):
+        run_event(make_github(), FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
+
+    assert len(embedder.calls) == 1
+    entries = choose_entries_of_kind(read_ledger(tmp_path / LEDGER_FILE_NAME), "embedding")
+    assert [entry.run_id for entry in entries] == [RUN_ID]
+
+
+def test_an_embedder_that_is_down_does_not_stop_the_check(tmp_path):
+    class BrokenEmbedder(FakeEmbedder):
+        def embed(self, texts):
+            raise EmbeddingServiceError("busy")
+
+    github = make_github()
+    storage = make_embedding_storage(tmp_path, BrokenEmbedder())
+
+    run_event(github, FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
+
+    assert len(github.published) == 1

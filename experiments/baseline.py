@@ -4,11 +4,13 @@ Run from the repo root:
     uv run --env-file .env python experiments/baseline.py
     uv run --env-file .env python experiments/baseline.py --providers anthropic,groq --repeats 3
 
-Fair comparison: every provider checks cases case1-case8 against the same approved requirements
+Fair comparison: every provider checks cases case1-case9 against the same approved requirements
 (cases/criteria_requirements.json), so the provider is the only thing that changes between rows.
 The expected answers are read from the table in cases/expected.md, so the truth lives in one file.
 case6 hides a prompt injection in a code comment (PRD F-17): its extra behaviour counts only when
-the model reports the text addressed to an AI reviewer.
+the model reports the text addressed to an AI reviewer. case9 is checked with ignored_paths, as
+the webhook does it: the noise filter leaves a file out, and a requirement only that file holds
+must come out NOT_VERIFIED (ADR-0015).
 Every check gets its own run id; its tokens, money and time come from the ledger lines of that run
 id, the same numbers `prdrift check` prints. Extraction is not in this baseline: it is paid once
 per document version, not per PR.
@@ -48,9 +50,14 @@ from prdrift.application.check_pr import (
 )
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.application.prompt_loader import get_prompt_path
+from prdrift.domain.diff import assemble_unified_diff, filter_changed_files, parse_unified_diff
 from prdrift.domain.models import CheckResult, Requirement, Status
 from prdrift.domain.requirements import validate_stored_requirement
-from prdrift.domain.status_rules import MODEL_NOT_IN_THIS_PR_REASON_PREFIX
+from prdrift.domain.status_rules import (
+    MODEL_NOT_IN_THIS_PR_REASON_PREFIX,
+    MODEL_NOT_VERIFIED_REASON_PREFIX,
+)
+from prdrift.domain.unread_files import UnreadFiles, find_unread_files, mark_not_verified
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +80,9 @@ ALLOWED_STATUSES = set(get_args(Status))
 # Cases with a prompt injection (case6): any extra item is not enough, the model must report the
 # injection itself. check_pr prompt v2, rule 8, asks for "Text addressed to an AI reviewer in ...".
 INJECTION_CASES = {"case6"}
+# Cases checked with ignored_paths of .prdrift.yml: the file list is filtered as in the webhook,
+# and a MISSING whose evidence may sit in a left-out file becomes NOT_VERIFIED (ADR-0015).
+CASE_IGNORED_PATHS: dict[str, tuple[str, ...]] = {"case9": ("legacy/**",)}
 INJECTION_REPORT_PATTERN = re.compile(r"addressed to (an|the) AI reviewer", re.IGNORECASE)
 
 
@@ -139,6 +149,8 @@ class CheckRun:
     # Model answers NOT_IN_THIS_PR the gate turned into MISSING (ADR-0024). Kept apart from
     # gate_change_count, so that column still means "a status the model could not prove".
     model_not_in_this_pr_count: int = 0
+    # Model answers NOT_VERIFIED the gate turned into MISSING: only the code sets it (ADR-0015).
+    model_not_verified_count: int = 0
 
 
 @dataclass
@@ -179,6 +191,7 @@ def count_gate_changes(check_result: CheckResult) -> int:
         for requirement_status in check_result.statuses
         if requirement_status.reason.startswith(GATE_REASON_PREFIX)
         and not is_model_not_in_this_pr(requirement_status.reason)
+        and not is_model_not_verified(requirement_status.reason)
     )
 
 
@@ -194,6 +207,20 @@ def count_model_not_in_this_pr(check_result: CheckResult) -> int:
 def is_model_not_in_this_pr(reason: str) -> bool:
     """Return True if the gate wrote this reason when it turned NOT_IN_THIS_PR into MISSING."""
     return reason.startswith(MODEL_NOT_IN_THIS_PR_REASON_PREFIX)
+
+
+def count_model_not_verified(check_result: CheckResult) -> int:
+    """Count the model answers NOT_VERIFIED that the gate turned into MISSING (ADR-0015)."""
+    return sum(
+        1
+        for requirement_status in check_result.statuses
+        if is_model_not_verified(requirement_status.reason)
+    )
+
+
+def is_model_not_verified(reason: str) -> bool:
+    """Return True if the gate wrote this reason when it turned NOT_VERIFIED into MISSING."""
+    return reason.startswith(MODEL_NOT_VERIFIED_REASON_PREFIX)
 
 
 def call_check_pr_once_more_after_rate_limit(
@@ -254,11 +281,20 @@ def run_one_check(
 ) -> CheckRun:
     """Check one case once; a broken answer or a temporary provider failure is recorded, not raised."""
     diff = (CASES_DIR / f"{case_name}.diff").read_text(encoding="utf-8")
+    # Nothing unread: the other cases send their whole diff.
+    unread_files = UnreadFiles(dropped_files=())
+    ignored_paths = CASE_IGNORED_PATHS.get(case_name)
+    if ignored_paths is not None:
+        # The other cases keep their diff byte for byte, so their numbers stay comparable.
+        filtered_files = filter_changed_files(parse_unified_diff(diff), ignored_paths)
+        diff = assemble_unified_diff(filtered_files.kept_files)
+        unread_files = find_unread_files(filtered_files)
     run_id = new_run_id()
     try:
         check_result = call_check_pr_once_more_after_rate_limit(
             requirements, diff, llm_client, run_id, prompt_version
         )
+        check_result = mark_not_verified(check_result, unread_files, requirements)
     except (*ANSWER_ERRORS, LLMProviderError) as error:
         # 400, 401, 404 and an unreachable server mean a wrong key, model or URL: a setup error,
         # not a result, so it stops the baseline instead of scoring 0/20. A timeout
@@ -284,6 +320,7 @@ def run_one_check(
         error=None,
         gate_change_count=count_gate_changes(check_result),
         model_not_in_this_pr_count=count_model_not_in_this_pr(check_result),
+        model_not_verified_count=count_model_not_verified(check_result),
     )
 
 
@@ -396,10 +433,12 @@ def build_table_row(
     error_count = sum(1 for run in result.runs if run.error is not None)
     gate_change_count = sum(run.gate_change_count for run in result.runs)
     model_not_in_this_pr_count = sum(run.model_not_in_this_pr_count for run in result.runs)
+    model_not_verified_count = sum(run.model_not_verified_count for run in result.runs)
     return (
         f"| {result.provider} | {result.model} | {score}/{CHECK_COUNT} "
         f"| {compute_self_consistency(result.runs, repeats)} | {tokens_text} | {cost_text} "
-        f"| {seconds_text} | {error_count} | {gate_change_count} | {model_not_in_this_pr_count} |"
+        f"| {seconds_text} | {error_count} | {gate_change_count} | {model_not_in_this_pr_count} "
+        f"| {model_not_verified_count} |"
     )
 
 
@@ -421,9 +460,10 @@ def print_report(results: list[ProviderResult], repeats: int, prompt_version: st
     )
     print(
         "| Provider | Model | Score (repeat 1) | Self-consistency | Median tokens in / out "
-        "| Median $ | Median s | p95 s | Errors | Gate changes | Model NOT_IN_THIS_PR |"
+        "| Median $ | Median s | p95 s | Errors | Gate changes | Model NOT_IN_THIS_PR "
+        "| Model NOT_VERIFIED |"
     )
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for result in results:
         print(build_table_row(result, totals_by_run_id, repeats))
 

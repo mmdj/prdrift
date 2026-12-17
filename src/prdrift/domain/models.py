@@ -14,9 +14,12 @@ Category = Literal["functional", "limit", "ui", "data", "security", "other"]
 # Allowed results of checking one requirement against one PR (PRD F-08).
 # DONE: implemented. CONTRADICTED: the code does the opposite. MISSING: the check did not find it
 # implemented in this PR. NOT_IN_THIS_PR: a person decided it is not this PR's job; only a person
-# sets it, a model answer NOT_IN_THIS_PR becomes MISSING (ADR-0024). NEEDS_DECISION: unclear, a
-# human must decide.
-Status = Literal["DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NEEDS_DECISION"]
+# sets it, a model answer NOT_IN_THIS_PR becomes MISSING (ADR-0024). NOT_VERIFIED: not found in
+# the files the check read, and it may sit in a file it left out; only the code sets it
+# (domain/unread_files.py, ADR-0015). NEEDS_DECISION: unclear, a human must decide.
+Status = Literal[
+    "DONE", "CONTRADICTED", "MISSING", "NOT_IN_THIS_PR", "NOT_VERIFIED", "NEEDS_DECISION"
+]
 
 # "REQ-" plus three or more digits: the counter never reuses a number, so a long-lived document
 # goes past REQ-999 (ADR-0014). [0-9], not \d: \d also accepts digits of other scripts (Arabic-
@@ -168,6 +171,16 @@ class DocumentCheckResult(BaseModel):
     task_key: str | None = None
 
 
+class PullRequestRefs(BaseModel):
+    """The branches and the head commit of a PR, without its diff."""
+
+    model_config = ConfigDict(frozen=True)
+
+    base_ref: str
+    head_ref: str
+    head_sha: str
+
+
 class CodeChange(BaseModel):
     """What a branch changed since it left the base branch: the "Files changed" view of a PR."""
 
@@ -176,8 +189,6 @@ class CodeChange(BaseModel):
     # Branch names as the user gave them, e.g. "main" and "feature/discount".
     base_ref: str
     head_ref: str
-    # The commit where the head branch started from the base branch.
-    merge_base_sha: str
     head_sha: str
     # A tuple, not a list, for the same reason as in Snapshot: frozen=True does not freeze a list.
     changed_files: tuple[str, ...]
@@ -200,6 +211,18 @@ class Anchor(BaseModel):
     heading_path: tuple[str, ...]
     # Line number of the block in the snapshot Markdown, counted from 1.
     snapshot_line: int
+
+
+class SnapshotSection(BaseModel):
+    """One piece of a snapshot that is searched by meaning: its headings and the text under them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # The anchor of the section's first line in the snapshot.
+    anchor_id: str
+    # 1, or 2, 3 ... for the next pieces of one very long line, which all share its anchor.
+    part_number: int = 1
+    text: str
 
 
 class DocComment(BaseModel):

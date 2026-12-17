@@ -2,7 +2,6 @@ import io
 import shutil
 import subprocess
 from pathlib import Path
-from typing import NamedTuple
 
 import pytest
 
@@ -24,13 +23,6 @@ TEST_GIT_SETTINGS = [
     "-c",
     "core.autocrlf=false",
 ]
-
-
-class SampleRepo(NamedTuple):
-    """A test repository and the sha of its first commit."""
-
-    path: Path
-    first_sha: str
 
 
 def git(repo_path: Path, *args: str) -> str:
@@ -56,7 +48,7 @@ def commit_file(repo_path: Path, file_name: str, text: str, message: str) -> Non
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> SampleRepo:
+def repo(tmp_path: Path) -> Path:
     """A repo where main moved on after the feature branch started.
 
     main:    first ── later main commit (touches notes.md)
@@ -64,7 +56,6 @@ def repo(tmp_path: Path) -> SampleRepo:
     """
     git(tmp_path, "init", "-b", "main")
     commit_file(tmp_path, "pricing.py", "def total(prices):\n    return sum(prices)\n", "first")
-    first_sha = git(tmp_path, "rev-parse", "HEAD")
 
     git(tmp_path, "switch", "-c", "feature")
     commit_file(
@@ -76,11 +67,11 @@ def repo(tmp_path: Path) -> SampleRepo:
 
     git(tmp_path, "switch", "main")
     commit_file(tmp_path, "notes.md", "Later work on main.\n", "later main commit")
-    return SampleRepo(path=tmp_path, first_sha=first_sha)
+    return tmp_path
 
 
 def test_diff_has_only_the_feature_change(repo):
-    code_change = get_code_change(repo.path, "main", "feature")
+    code_change = get_code_change(repo, "main", "feature")
 
     assert "+    return sum(prices) * 0.9" in code_change.diff
     # The later main commit is not part of the branch, so it must not be in its diff.
@@ -88,16 +79,15 @@ def test_diff_has_only_the_feature_change(repo):
     assert code_change.changed_files == ("pricing.py",)
 
 
-def test_merge_base_is_the_commit_where_the_branch_started(repo):
-    code_change = get_code_change(repo.path, "main", "feature")
+def test_head_sha_is_the_last_commit_of_the_branch(repo):
+    code_change = get_code_change(repo, "main", "feature")
 
-    assert code_change.merge_base_sha == repo.first_sha
-    assert code_change.head_sha == git(repo.path, "rev-parse", "feature")
+    assert code_change.head_sha == git(repo, "rev-parse", "feature")
 
 
 def test_unknown_branch_raises_git_command_error(repo):
     with pytest.raises(GitCommandError, match="no-such-branch"):
-        get_code_change(repo.path, "main", "no-such-branch")
+        get_code_change(repo, "main", "no-such-branch")
 
 
 def test_folder_that_is_not_a_repo_raises_git_command_error(tmp_path):
@@ -111,7 +101,7 @@ def test_ref_that_looks_like_an_option_runs_no_git(repo, monkeypatch):
 
     monkeypatch.setattr(local_git.subprocess, "run", fail_if_called)
     with pytest.raises(ValueError, match="must not start with '-'"):
-        get_code_change(repo.path, "main", "--output=x")
+        get_code_change(repo, "main", "--output=x")
 
 
 def test_missing_git_raises_git_command_error(repo, monkeypatch):
@@ -120,51 +110,51 @@ def test_missing_git_raises_git_command_error(repo, monkeypatch):
 
     monkeypatch.setattr(local_git.subprocess, "run", no_git)
     with pytest.raises(GitCommandError, match="not installed"):
-        get_code_change(repo.path, "main", "feature")
+        get_code_change(repo, "main", "feature")
 
 
 def test_file_in_another_encoding_does_not_break_the_diff(repo):
-    git(repo.path, "switch", "feature")
+    git(repo, "switch", "feature")
     # "caf" + byte E9: "e acute" in Latin-1, not valid UTF-8.
-    (repo.path / "legacy.txt").write_bytes(b"caf\xe9\n")
-    git(repo.path, "add", "legacy.txt")
-    git(repo.path, "commit", "-m", "add a Latin-1 file")
+    (repo / "legacy.txt").write_bytes(b"caf\xe9\n")
+    git(repo, "add", "legacy.txt")
+    git(repo, "commit", "-m", "add a Latin-1 file")
 
-    code_change = get_code_change(repo.path, "main", "feature")
+    code_change = get_code_change(repo, "main", "feature")
 
     assert "+caf\ufffd" in code_change.diff  # the bad byte became the replacement character
     assert "+    return sum(prices) * 0.9" in code_change.diff  # the rest is still readable
 
 
 def test_non_ascii_file_name_is_plain_text(repo):
-    git(repo.path, "switch", "feature")
-    commit_file(repo.path, "café.py", "VALUE = 1\n", "add a file with an accent in its name")
+    git(repo, "switch", "feature")
+    commit_file(repo, "café.py", "VALUE = 1\n", "add a file with an accent in its name")
 
-    code_change = get_code_change(repo.path, "main", "feature")
+    code_change = get_code_change(repo, "main", "feature")
 
     assert "café.py" in code_change.changed_files
 
 
 def test_user_diff_settings_do_not_change_the_format(repo):
     # A developer may like diffs without the a/ b/ prefixes; PRDrift must not depend on it.
-    git(repo.path, "config", "diff.noprefix", "true")
+    git(repo, "config", "diff.noprefix", "true")
 
-    code_change = get_code_change(repo.path, "main", "feature")
+    code_change = get_code_change(repo, "main", "feature")
 
     assert "diff --git a/pricing.py b/pricing.py" in code_change.diff
 
 
 def test_git_dir_from_the_environment_is_ignored(repo, monkeypatch):
-    # A git hook exports GIT_DIR; without cleaning it, git would look there instead of repo.path.
-    monkeypatch.setenv("GIT_DIR", str(repo.path / "no-such-dir"))
+    # A git hook exports GIT_DIR; without cleaning it, git would look there instead of repo.
+    monkeypatch.setenv("GIT_DIR", str(repo / "no-such-dir"))
 
-    code_change = get_code_change(repo.path, "main", "feature")
+    code_change = get_code_change(repo, "main", "feature")
 
     assert code_change.changed_files == ("pricing.py",)
 
 
 def test_main_prints_one_line_for_an_unknown_branch(repo, monkeypatch):
-    monkeypatch.setattr("sys.argv", ["local_git", str(repo.path), "main", "no-such-branch"])
+    monkeypatch.setattr("sys.argv", ["local_git", str(repo), "main", "no-such-branch"])
 
     with pytest.raises(SystemExit) as exit_info:
         local_git.main()
@@ -173,7 +163,7 @@ def test_main_prints_one_line_for_an_unknown_branch(repo, monkeypatch):
 
 
 def test_main_prints_one_line_for_a_ref_like_an_option(repo, monkeypatch):
-    monkeypatch.setattr("sys.argv", ["local_git", str(repo.path), "main", "--output=x"])
+    monkeypatch.setattr("sys.argv", ["local_git", str(repo), "main", "--output=x"])
 
     with pytest.raises(SystemExit) as exit_info:
         local_git.main()
@@ -182,12 +172,12 @@ def test_main_prints_one_line_for_a_ref_like_an_option(repo, monkeypatch):
 
 
 def test_main_works_when_stdout_is_not_a_real_file(
-    repo: SampleRepo, monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An IDE or a parent program may give a plain StringIO, which has no reconfigure().
     output = io.StringIO()
     monkeypatch.setattr("sys.stdout", output)
-    monkeypatch.setattr("sys.argv", ["local_git", str(repo.path), "main", "feature"])
+    monkeypatch.setattr("sys.argv", ["local_git", str(repo), "main", "feature"])
 
     local_git.main()
 

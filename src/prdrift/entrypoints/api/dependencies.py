@@ -15,6 +15,7 @@ from fastapi import Depends
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import make_llm_client
+from prdrift.adapters.retrieval.factory import make_section_storage
 from prdrift.adapters.storage.factory import (
     DeliveryLog,
     make_check_cache,
@@ -29,6 +30,7 @@ from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.trackers.jira import read_jira_task
 from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.application.accounting import Ledger
+from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.pull_request_lock import PullRequestLock
@@ -128,6 +130,14 @@ def get_pull_request_lock(storage: str) -> PullRequestLock:
     return make_pull_request_lock(storage)
 
 
+# One embedder for the whole server run: the local model takes seconds and gigabytes to load, and the
+# Cloudflare one keeps its connections open. Nothing is loaded before the first text.
+@lru_cache
+def get_section_storage(storage: str) -> SectionStorage | None:
+    """Return where PRD sections are embedded and kept, built once; None with file storage."""
+    return make_section_storage(storage)
+
+
 def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)]) -> WebhookStorage:
     """Return where webhook runs keep their data, and the lock that runs one check per PR."""
     # The PRD copies stay files in both storages (draft decision D-10); the rest follows
@@ -143,4 +153,5 @@ def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)])
         pull_request_comments=make_pull_request_comment_store(settings.storage, settings.data_dir),
         pull_request_lock=get_pull_request_lock(settings.storage),
         run_history=make_run_history(settings.storage),
+        section_storage=get_section_storage(settings.storage),
     )

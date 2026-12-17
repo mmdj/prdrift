@@ -148,9 +148,12 @@ channel is public, so use it only with a test repository.
 npx smee-client --url https://smee.io/{channel} --target http://127.0.0.1:8000/v1/webhooks/github
 ```
 
-**Base branch.** `.prdrift.yml` and every linked PRD are read from the base branch (the commit the
+**Base branch.** `.prdrift.yml` and every linked PRD are read from the base branch (the branch the
 PR goes into), never from the PR branch: a pull request cannot change its own settings or
-requirements. A PRD must be Markdown and already merged there.
+requirements. A PRD must be Markdown and already merged there. Each check reads the branch's last
+commit at that moment, so a change merged there after the PR was opened counts too. It starts no
+check by itself: push to the PR or write `/drift check`. If GitHub does not return that commit, the
+run fails and the PR keeps its last comment.
 
 **The comment** (demo PRD and `case2.diff`, shortened):
 
@@ -168,6 +171,16 @@ requirements. A PRD must be Markdown and already merged there.
 >
 > <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · cloudflare/@cf/openai/gpt-oss-120b · cost n/a (free provider)</sub>
 
+**Large PRs and files left out** (ADR-0015). Lock files, generated output, binary files, Unity
+scenes and prefabs and the paths in `ignored_paths` are never sent to the model. A PR that GitHub
+refuses as one diff (`406`, about 300 files or 20 000 lines) is built from its list of changed
+files (up to 3000), filtered the same way, and checked. A requirement that the check did not find
+while such a file may hold it gets `NOT_VERIFIED` instead of `MISSING`, in its own section of the
+comment that names the files PRDrift did not read. The file type decides what a file may hold: an
+image counts for a `ui` requirement and never for a limit, an archive only for `data`, a compiled
+program for none, a config or a file of an unknown type for all. So a PR that adds a logo still reports a
+forgotten limit as `MISSING`.
+
 These problems give a short "check not run" comment instead, with no LLM call (every linked PRD
 is read before the first one is checked, so a bad last PRD costs nothing either):
 
@@ -175,7 +188,8 @@ is read before the first one is checked, so a bad last PRD costs nothing either)
 - a linked PRD file that is missing, empty or not Markdown, over 1 MB, not UTF-8 text, a folder,
   or a symlink that does not point to a file in the repository;
 - a `document:` name that nobody registered;
-- a diff over 200 000 characters, or one GitHub refuses as too large.
+- a diff over 200 000 characters after the files above are left out;
+- a PR whose every changed file is left out, so nothing is left to check.
 
 A decision command that cannot be done (a name that no `documents` entry has, an id the newest
 version does not have, `/drift reject` without ids, a server with file storage, a document with no
@@ -455,14 +469,14 @@ covers. Both fields, or neither, is an error:
 documents:
   - document: discounts      # a PRD registered with "prdrift ingest {file} --name discounts"
     paths: [src/pricing/**]
-  - prd: docs/checkout.md    # a Markdown PRD in this repository, read at the base commit
+  - prd: docs/checkout.md    # a Markdown PRD in this repository, read from the base branch
     paths: [src/checkout/**]
 ```
 
 A `prd:` file is stored as a document of this repository under its path, so `docs/a/pricing.md` and
 `docs/b/pricing.md`, or the same path in two repositories, stay two documents.
 
-The webhook reads the file from the base commit, so a pull request cannot change its own settings.
+The webhook reads the file from the base branch, so a pull request cannot change its own settings.
 Anyone who can open a pull request in the checked repository can change the file, so it is read as
 untrusted input: `yaml.safe_load` only; aliases, duplicate keys, deep nesting and unknown fields
 fail; paths must stay inside the repository. A broken file gives one line per problem and exit
@@ -585,6 +599,10 @@ CI downloads the tree-sitter grammars, then runs the two ruff checks, mypy, the 
 
 ### Embeddings (optional)
 
+With `PRDRIFT_STORAGE=postgres`, every new version of a PRD or Jira card is also cut into sections by
+its headings, and each section is embedded once and stored; no check reads these vectors yet. File
+storage embeds nothing.
+
 Search over code and PRD sections turns texts into vectors with a local Hugging Face model
 (`src/prdrift/adapters/retrieval/`). Its libraries, sentence-transformers and PyTorch for the CPU,
 take about 0.7 GB, so they are an optional group that CI does not install:
@@ -593,8 +611,9 @@ take about 0.7 GB, so they are an optional group that CI does not install:
 uv sync --extra embeddings
 ```
 
-Without it, embedding a text stops with one line that names this command. The model comes from
-`PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`) and is
+Without it, or when the embedder fails for another reason (Cloudflare does not answer, see below), an
+ingest goes on and logs a warning; the next ingest of the document embeds its sections. The model
+comes from `PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`) and is
 downloaded on first use into the Hugging Face cache.
 
 `uv run pytest` leaves out the test that loads this model. Run it by hand after a change of the model
