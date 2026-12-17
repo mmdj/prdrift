@@ -125,9 +125,6 @@ class GateItem:
     texts: dict[str, str]
     # A diff whose new file is the home file (cases/case2.diff); None for a file of SOURCE_ROOT.
     from_diff: str | None = None
-    # The PRD quote of the requirement per language ("quote_en", "quote_he" in the pairs file),
-    # when the pair carries one; the "quote" query variant of code_retrieval.py uses it.
-    quotes: dict[str, str] = field(default_factory=dict)
     # For a pair of another project (a held-out set): the GitHub repository and the commit whose
     # code holds its chunks; None for a pair of this repository.
     repository: str | None = None
@@ -241,11 +238,6 @@ def read_gate_items(path: Path = PAIRS_PATH) -> list[GateItem]:
                 parts=parts,
                 texts={language: stored_item[language] for language in LANGUAGES},
                 from_diff=stored_item.get("from_diff"),
-                quotes={
-                    language: stored_item[f"quote_{language}"]
-                    for language in LANGUAGES
-                    if stored_item.get(f"quote_{language}")
-                },
                 repository=stored_item.get("repository"),
                 commit=stored_item.get("commit"),
             )

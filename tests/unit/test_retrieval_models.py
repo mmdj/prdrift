@@ -9,25 +9,15 @@ import httpx
 import pytest
 
 from experiments.retrieval_models import (
-    BGE_RERANKER_MODEL,
-    CLOUDFLARE_RERANKER_MODEL,
-    QWEN3_RERANKER_MODEL,
     VOYAGE_BATCH_SIZE,
     VOYAGE_FREE_TIER,
-    VOYAGE_RERANKER_MODEL,
     VOYAGE_TIER_1,
-    CloudflareReranker,
-    CrossEncoderReranker,
     InstructedQueryEmbedder,
-    Qwen3Reranker,
     RequestPacer,
     RerankScores,
     VoyageEmbedder,
     VoyageReranker,
-    find_model_revision,
     hash_pair,
-    is_remote_reranker,
-    make_reranker,
     rerank_top,
     split_into_batches,
 )
@@ -363,51 +353,6 @@ def test_a_cut_saved_score_is_scored_again(tmp_path: Path) -> None:
     assert RerankScores(reranker, directory=tmp_path).score("key", ["key key"]) == [2.0]
 
 
-def test_model_revision_is_downloaded_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    downloaded: list[str] = []
-
-    def describe_model(name: str) -> tuple[str, float]:
-        if name not in downloaded:
-            raise FileNotFoundError("not cached")
-        return "abc123", 1.0
-
-    monkeypatch.setattr("huggingface_hub.snapshot_download", downloaded.append)
-
-    assert find_model_revision("org/reranker", describe_model) == "abc123"
-    assert downloaded == ["org/reranker"]
-
-
-def test_known_rerankers_are_made_lazily_and_unknown_ones_refused() -> None:
-    assert isinstance(make_reranker(BGE_RERANKER_MODEL), CrossEncoderReranker)
-    assert isinstance(make_reranker(QWEN3_RERANKER_MODEL), Qwen3Reranker)
-    with pytest.raises(ValueError, match="unknown reranker"):
-        make_reranker("some/reranker")
-
-
-CLOUDFLARE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
-
-
-def test_cloud_rerankers_read_their_keys_and_need_a_reader() -> None:
-    secrets = {
-        "VOYAGE_API_KEY": "voyage-key",
-        "PRDRIFT_CLOUDFLARE_API_TOKEN": "cloudflare-token",
-        "PRDRIFT_CLOUDFLARE_ACCOUNT_ID": CLOUDFLARE_ACCOUNT_ID,
-    }
-
-    voyage = make_reranker(VOYAGE_RERANKER_MODEL, secrets.__getitem__)
-    cloudflare = make_reranker(CLOUDFLARE_RERANKER_MODEL, secrets.__getitem__)
-
-    assert isinstance(voyage, VoyageReranker)
-    assert voyage.api_key == "voyage-key"
-    assert isinstance(cloudflare, CloudflareReranker)
-    assert CLOUDFLARE_ACCOUNT_ID in cloudflare.url
-    assert is_remote_reranker(VOYAGE_RERANKER_MODEL)
-    assert is_remote_reranker(CLOUDFLARE_RERANKER_MODEL)
-    assert not is_remote_reranker(BGE_RERANKER_MODEL)
-    with pytest.raises(ValueError, match="reader of its key"):
-        make_reranker(VOYAGE_RERANKER_MODEL)
-
-
 def make_voyage_rerank_client(
     requests: list[dict[str, Any]], status_code: int = 200, drop_one: bool = False
 ) -> httpx.Client:
@@ -497,84 +442,13 @@ def test_rate_limit_waits_are_left_out_of_the_saved_time(tmp_path: Path) -> None
     assert scores.find_seconds("key", ["a", "b"]) == [0.0, 0.0]
 
 
-def make_cloudflare_reranker(
-    requests: list[dict[str, Any]], status_code: int = 200, answer_ids: list[int] | None = None
-) -> CloudflareReranker:
-    """Return a Cloudflare reranker on a fake API that scores a context by its length."""
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        requests.append(
-            {"url": str(request.url), "body": body, "auth": request.headers["Authorization"]}
-        )
-        if status_code != 200:
-            return httpx.Response(status_code, json={"success": False, "errors": []})
-        ids = answer_ids if answer_ids is not None else list(range(len(body["contexts"])))
-        # Cloudflare sorts the answer by score; the id says which context each row is.
-        rows = sorted(
-            ({"id": index, "score": len(body["contexts"][index]["text"]) / 10} for index in ids),
-            key=lambda row: -row["score"],
-        )
-        return httpx.Response(200, json={"result": {"response": rows}, "success": True})
-
-    return CloudflareReranker(
-        "cloudflare-token", CLOUDFLARE_ACCOUNT_ID, transport=httpx.MockTransport(answer)
-    )
-
-
-def test_cloudflare_reranker_keeps_input_order_in_one_request() -> None:
-    requests: list[dict[str, Any]] = []
-    reranker = make_cloudflare_reranker(requests)
-
-    scores = reranker.score("refuse bad keys", ["a", "abc", "ab"])
-
-    assert scores == [0.1, 0.3, 0.2]
-    assert len(requests) == 1
-    assert requests[0]["url"].endswith(
-        f"/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/baai/bge-reranker-base"
-    )
-    assert requests[0]["body"] == {
-        "query": "refuse bad keys",
-        "contexts": [{"text": "a"}, {"text": "abc"}, {"text": "ab"}],
-        "top_k": 3,
-    }
-    assert requests[0]["auth"] == "Bearer cloudflare-token"
-    assert reranker.settings == "cloudflare-2026-12 max 512 tokens"
-
-
-def test_cloudflare_reranker_sends_nothing_for_no_documents() -> None:
-    requests: list[dict[str, Any]] = []
-
-    assert make_cloudflare_reranker(requests).score("q", []) == []
-    assert requests == []
-
-
-def test_cloudflare_reranker_errors_are_one_line_without_the_token() -> None:
-    from prdrift.application.embedder import EmbeddingServiceError
-
-    with pytest.raises(EmbeddingServiceError, match="refused the token") as raised:
-        make_cloudflare_reranker([], status_code=401).score("q", ["a"])
-    assert "cloudflare-token" not in str(raised.value)
-
-    with pytest.raises(RuntimeError, match="1 scores for 2 documents"):
-        make_cloudflare_reranker([], answer_ids=[1]).score("q", ["a", "b"])
-
-
-def test_cloudflare_reranker_refuses_an_account_id_that_could_change_the_url() -> None:
-    with pytest.raises(ValueError, match="32 hex characters"):
-        CloudflareReranker("token", "../other-account")
-
-
 def test_voyage_clients_of_one_tier_share_one_pacer_and_use_its_batch_limit() -> None:
     first = VoyageEmbedder("key", "voyage:voyage-4", "document", limits=VOYAGE_TIER_1)
     second = VoyageEmbedder("key", "voyage:voyage-code-4", "query", limits=VOYAGE_TIER_1)
-    reranker = make_reranker(
-        VOYAGE_RERANKER_MODEL, {"VOYAGE_API_KEY": "key"}.__getitem__, VOYAGE_TIER_1
-    )
+    reranker = VoyageReranker("key", limits=VOYAGE_TIER_1)
     free = VoyageEmbedder("key", "voyage:voyage-4", "document")
 
     assert first.pacer is second.pacer
-    assert isinstance(reranker, VoyageReranker)
     assert reranker.pacer is first.pacer
     assert free.pacer is not first.pacer
     assert free.pacer.seconds_between_requests == VOYAGE_FREE_TIER.seconds_between_requests

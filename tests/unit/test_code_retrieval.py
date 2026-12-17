@@ -11,7 +11,6 @@ import pytest
 from numpy.typing import NDArray
 
 from experiments.code_retrieval import (
-    BM25_MODEL_NAME,
     CHUNKS_PER_PR,
     CacheKey,
     ChunkPool,
@@ -34,9 +33,10 @@ from experiments.code_retrieval import (
     make_cache_path,
     make_rewrite_client,
     open_local_model,
+    parse_rerank_setup,
     read_vector_cache,
     refuse_remote_models,
-    refuse_remote_rerankers,
+    refuse_rerankers,
     run_setups,
     score_rankings,
     write_vector_cache,
@@ -324,23 +324,24 @@ def make_keyword_items() -> tuple[list[GateItem], ChunkPool]:
     return items, pool
 
 
-def test_every_method_and_format_gets_a_row_and_bm25_has_no_model(tmp_path: Path) -> None:
+def test_every_format_and_language_gets_a_row(tmp_path: Path) -> None:
     items, pool = make_keyword_items()
 
     def open_model(model_name: str) -> ModelSource:
         embedder = KeywordEmbedder(["alpha", "beta"], model_name)
         return ModelSource(model_name, "rev", embedder, embedder, is_remote=False)
 
-    settings = RunSettings(
-        ["raw", "header"], ["dense", "bm25", "hybrid", "two-step"], cache_dir=tmp_path
-    )
+    settings = RunSettings(["raw", "header"], cache_dir=tmp_path)
 
     results = run_setups(["keyword-model"], items, pool, settings, open_model=open_model)
 
-    setups = {(row.model_name, row.text_format, row.method, row.language) for row in results.rows}
-    assert len(results.rows) == 16
-    assert (BM25_MODEL_NAME, "raw", "bm25", "en") in setups
-    assert ("keyword-model", "header", "two-step", "he") in setups
+    setups = {(row.text_format, row.method, row.language) for row in results.rows}
+    assert setups == {
+        ("raw", "dense", "en"),
+        ("raw", "dense", "he"),
+        ("header", "dense", "en"),
+        ("header", "dense", "he"),
+    }
     assert all(row.scores.single_places == {"C01": 1} for row in results.rows)
     assert results.errors == {}
 
@@ -354,7 +355,7 @@ def test_a_failing_model_is_named_and_the_next_one_runs(tmp_path: Path) -> None:
         embedder = KeywordEmbedder(["alpha"], model_name)
         return ModelSource(model_name, "rev", embedder, embedder, is_remote=True)
 
-    settings = RunSettings(["raw"], ["dense"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], cache_dir=tmp_path)
 
     results = run_setups(["broken", "working"], items, pool, settings, open_model=open_model)
 
@@ -367,7 +368,7 @@ def test_report_has_costs_revisions_errors_and_misses(tmp_path: Path) -> None:
     items, pool = make_keyword_items()
     embedder = KeywordEmbedder(["beta"])
     source = ModelSource("keyword-model", "rev9", embedder, embedder, is_remote=True)
-    settings = RunSettings(["raw"], ["dense"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], cache_dir=tmp_path)
     results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _name: source)
     results.errors["bad-model"] = "OSError: no network"
 
@@ -388,7 +389,7 @@ def test_report_header_separator_and_rows_have_the_same_columns(tmp_path: Path) 
     items, pool = make_keyword_items()
     embedder = KeywordEmbedder(["beta"])
     source = ModelSource("keyword-model", "rev9", embedder, embedder, is_remote=True)
-    settings = RunSettings(["raw"], ["dense"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], cache_dir=tmp_path)
     results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _name: source)
 
     report = format_report(results, pool, "cpu", datetime(2026, 12, 10, tzinfo=UTC))
@@ -518,7 +519,7 @@ def test_seconds_per_pr_come_from_the_time_stored_with_the_vectors(tmp_path: Pat
     )
     source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
 
-    settings = RunSettings(["raw"], ["dense"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], cache_dir=tmp_path)
 
     results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _name: source)
 
@@ -631,23 +632,6 @@ def test_keywords_variant_adds_code_names_after_the_english_text() -> None:
     assert hebrew.texts == {"C01": "alpha in English\nalpha"}
 
 
-def test_quote_variant_needs_a_quote_in_the_pair() -> None:
-    with_quote = GateItem(
-        item_id="C01",
-        is_negative=False,
-        path="src/a.py",
-        parts=(ChunkReference("src/a.py", "alpha"),),
-        texts={"en": "alpha please", "he": "hebrew alpha"},
-        quotes={"en": "The PRD says alpha."},
-    )
-    items = [with_quote, make_two_language_items()[1]]
-
-    english = build_query_set(items, "en", "quote", RewriteResults())
-
-    assert english.texts == {"C01": "alpha please\nThe PRD says alpha."}
-    assert english.dropped == {"C02": "the pair carries no quote"}
-
-
 def test_rewrites_are_asked_only_for_what_the_variants_need() -> None:
     items = [*make_two_language_items(), make_item("N01", [], is_negative=True)]
 
@@ -672,7 +656,7 @@ def test_a_requirement_without_a_query_is_left_out_and_named(tmp_path: Path) -> 
     )
     embedder = KeywordEmbedder(["alpha", "beta"])
     source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
-    settings = RunSettings(["raw"], ["dense"], query_variants=["english"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], query_variants=["english"], cache_dir=tmp_path)
 
     results = run_setups(
         ["keyword-model"], items, pool, settings, make_rewrites(), lambda _name: source
@@ -688,12 +672,12 @@ def test_a_variant_no_requirement_has_is_noted_not_scored(tmp_path: Path) -> Non
     items, pool = make_keyword_items()
     embedder = KeywordEmbedder(["alpha"])
     source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
-    settings = RunSettings(["raw"], ["dense", "bm25"], query_variants=["quote"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], query_variants=["keywords"], cache_dir=tmp_path)
 
     results = run_setups(["keyword-model"], items, pool, settings, open_model=lambda _n: source)
 
     assert results.rows == []
-    assert len(results.notes) == 4
+    assert len(results.notes) == 2
 
 
 class TopSwapReranker:
@@ -715,11 +699,10 @@ def test_chosen_setups_get_a_reranked_row_and_unchanged_top_is_reported(tmp_path
     source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
     settings = RunSettings(
         ["raw"],
-        ["dense", "two-step"],
         rerank_scores=[
             RerankScores(TopSwapReranker(None), directory=tmp_path, clock=make_ticking_clock())
         ],
-        rerank_setups=[RerankSetup("keyword-model", "raw", "dense", "original")],
+        rerank_setups=[RerankSetup("keyword-model", "raw", "original")],
         cache_dir=tmp_path,
     )
 
@@ -727,7 +710,7 @@ def test_chosen_setups_get_a_reranked_row_and_unchanged_top_is_reported(tmp_path
     report = format_report(results, pool, "cpu", datetime(2026, 12, 10, tzinfo=UTC))
 
     methods = [row.method for row in results.rows if row.language == "en"]
-    assert methods == ["dense", "dense+swap-reranker", "two-step"]
+    assert methods == ["dense", "dense+swap-reranker"]
     reranked = next(row for row in results.rows if row.method == "dense+swap-reranker")
     assert reranked.changed_top_count == 0
     assert "top 5 unchanged for every query" in report
@@ -751,9 +734,8 @@ def test_a_cloud_reranker_marks_its_row_as_sending_code_away(tmp_path: Path) -> 
     source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
     settings = RunSettings(
         ["raw"],
-        ["dense"],
         rerank_scores=[RerankScores(CloudSwapReranker(), directory=tmp_path)],
-        rerank_setups=[RerankSetup("keyword-model", "raw", "dense", "original")],
+        rerank_setups=[RerankSetup("keyword-model", "raw", "original")],
         cache_dir=tmp_path,
     )
 
@@ -764,12 +746,31 @@ def test_a_cloud_reranker_marks_its_row_as_sending_code_away(tmp_path: Path) -> 
     assert leaves_by_method == {"dense": False, "dense+voyage:rerank-3": True}
 
 
-def test_cloud_rerankers_are_refused_in_a_local_only_run() -> None:
-    refuse_remote_rerankers(["BAAI/bge-reranker-v2-m3", "Qwen/Qwen3-Reranker-0.6B"])
-    with pytest.raises(SystemExit, match="cloudflare:@cf/baai/bge-reranker-base"):
-        refuse_remote_rerankers(
-            ["BAAI/bge-reranker-v2-m3", "cloudflare:@cf/baai/bge-reranker-base"]
-        )
+def test_a_rerank_setup_is_read_from_its_three_parts() -> None:
+    setup = parse_rerank_setup("org/model,header,keywords", ["org/model"])
+
+    assert setup == RerankSetup("org/model", "header", "keywords")
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("org/model,header,dense,keywords", "expected model,format,variant"),
+        ("org/other,header,keywords", "not in --models"),
+        ("org/model,footer,keywords", "unknown format"),
+        ("org/model,header,quote", "unknown query variant"),
+    ],
+)
+def test_a_wrong_rerank_setup_stops_the_run_with_its_reason(value: str, message: str) -> None:
+    with pytest.raises(SystemExit, match=message):
+        parse_rerank_setup(value, ["org/model"])
+
+
+def test_a_local_only_run_refuses_a_reranker_and_takes_none() -> None:
+    refuse_rerankers([])
+
+    with pytest.raises(SystemExit, match="voyage:rerank-3"):
+        refuse_rerankers(["voyage:rerank-3"])
 
 
 def make_ticking_clock() -> Callable[[], float]:
@@ -792,9 +793,8 @@ def test_reranker_time_per_requirement_comes_from_the_saved_seconds(tmp_path: Pa
     def make_settings(scores: RerankScores) -> RunSettings:
         return RunSettings(
             ["raw"],
-            ["dense"],
             rerank_scores=[scores],
-            rerank_setups=[RerankSetup("keyword-model", "raw", "dense", "original")],
+            rerank_setups=[RerankSetup("keyword-model", "raw", "original")],
             cache_dir=tmp_path,
         )
 
@@ -910,7 +910,7 @@ def test_a_voyage_error_stops_only_that_model(tmp_path: Path) -> None:
         embedder = KeywordEmbedder(["alpha"], model_name)
         return ModelSource(model_name, "rev", embedder, embedder, is_remote=False)
 
-    settings = RunSettings(["raw"], ["dense"], cache_dir=tmp_path)
+    settings = RunSettings(["raw"], cache_dir=tmp_path)
     results = run_setups(
         ["voyage:voyage-4", "keyword-model"], items, pool, settings, open_model=open_model
     )

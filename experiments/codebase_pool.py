@@ -4,12 +4,11 @@ A codebase that is not in git (the owner's own small project) is a frozen copy i
 sit in a git-ignored folder, and the pairs file records the SHA-256 of each one, so a file changed
 after the set was frozen stops the run before any chunk is cut.
 
-The held-out pairs of the retrieval gate (experiments/retrieval_gate_method.md, stage 2) come
-from other projects, each pinned to a commit. A repository is cloned once into
+A pairs file can also name a git repository and a commit. The repository is cloned once into
 data/heldout_repos/ (git-ignored) without file contents, and each commit is checked out into a
 detached git worktree beside it; the files are only read, nothing of them is run. The package
 paths of a repository say what is product code there: tests and vendored third-party folders are
-left out, as the SDK folders of the private set.
+left out.
 """
 
 import logging
@@ -179,8 +178,3 @@ def chunk_frozen_copy(
         if chunks:
             chunks_by_path[relative_path] = chunks
     return chunks_by_path
-
-
-def count_chunks(chunks_by_path: dict[str, list[CodeChunk]]) -> int:
-    """Return the number of chunks of a pool."""
-    return sum(len(chunks) for chunks in chunks_by_path.values())

@@ -4,7 +4,7 @@ Run from the repo root (local models need the optional group; the first run down
     uv run --extra embeddings python -m experiments.code_retrieval
     uv run --extra embeddings --env-file .env python -m experiments.code_retrieval \
         --models BAAI/bge-m3 voyage:voyage-code-4 --variants original english keywords \
-        --rerankers BAAI/bge-reranker-v2-m3 --rerank-setups BAAI/bge-m3,header,dense,english
+        --rerankers voyage:rerank-3 --rerank-setups BAAI/bge-m3,header,english
     uv run --extra embeddings python -m experiments.code_retrieval --local-only
 
 This is the recall run of the retrieval gate (PRD F-10; method in
@@ -12,26 +12,26 @@ experiments/retrieval_gate_method.md). It reads the pairs file of experiments/mi
 cuts the same code: every Python file under src/prdrift as it was in commit SOURCE_COMMIT, plus the
 home files that live in a diff (cases/case2.diff). The pool is every chunk of that code, so the
 search is harder than in a real PR, where only the changed files are searched.
-With --pairs, a held-out pairs file of other projects (experiments/data/heldout_a_swe_bench_pairs.json,
-heldout_b_slova_pairs.json) is read instead: each pair names its repository and commit, and is
+With --pairs, a held-out pairs file of another project (experiments/data/heldout_b_slova_pairs.json)
+is read instead: each pair names its repository and commit, and is
 searched only in its own codebase (codebase_pool.py clones a repository once into
 data/heldout_repos/, or reads a frozen copy whose files must match their SHA-256).
 
-A setup is one embedding model, one chunk-text format, one query variant and one search method:
+A setup is one embedding model, one chunk-text format and one query variant:
 - models: local sentence-transformers models (bge-m3, Qwen3-Embedding-0.6B with its query task
   line), bge-m3 on Cloudflare ("cloudflare:@cf/baai/bge-m3") and Voyage ("voyage:voyage-code-4",
   "voyage:voyage-4", key VOYAGE_API_KEY); see retrieval_models.py;
 - formats: "raw" (the code as it is) and "header" (a first line "path :: symbol", then the code);
 - query variants: "original" (as written), "english" (translated by the LLM; English stays as
-  it is), "keywords" (English + likely code names from the LLM, query_rewrite.py) and "quote"
-  (as written + the PRD quote, only for pairs that carry one);
-- methods: dense (vectors), bm25 (shared words, no model), hybrid (both, fused by Reciprocal Rank
-  Fusion) and two-step (files first, then chunks inside the best files); see retrieval_search.py;
-- a reranker can reorder the top 30 of chosen setups (--rerank-setups model,format,method,variant);
-  two run on this CPU, voyage:rerank-3 and cloudflare:@cf/baai/bge-reranker-base in the cloud.
+  it is) and "keywords" (English + likely code names from the LLM, query_rewrite.py).
+The search is dense (by similarity of the vectors). voyage:rerank-3 can reorder the top 30 of chosen
+setups (--rerank-setups model,format,variant). The rejected setups of the gate (BM25, hybrid and
+two-step search, three more rerankers, the PRD quote in the query, held-out set (a) with the
+Colab scripts that embedded it) are in the code at the git tag retrieval-gate-full; their numbers
+are in experiments/retrieval_gate_method.md.
 The requirement is the query ("query" role), every chunk a candidate ("passage" role). Negatives
 are skipped: they have no implementing chunk. A requirement without a query of some variant (a
-failed LLM rewrite, no quote) is left out of that variant's rows, and the report names it.
+failed LLM rewrite) is left out of that variant's rows, and the report names it.
 
 --local-only lets no request leave the machine: remote models and rerankers are refused before
 any work, and
@@ -90,30 +90,25 @@ from experiments.query_rewrite import RewriteResults, rewrite_queries
 from experiments.retrieval_models import (
     CHARACTERS_PER_TOKEN,
     QUERY_INSTRUCTIONS,
+    QWEN3_EMBEDDING_MODEL,
     RERANK_DEPTH,
-    RERANKER_MODELS,
     VOYAGE_API_KEY_VARIABLE,
     VOYAGE_FREE_TIER,
     VOYAGE_MODEL_PREFIX,
+    VOYAGE_RERANKER_MODEL,
     VOYAGE_TIERS,
     InstructedQueryEmbedder,
     RerankScores,
     VoyageEmbedder,
     VoyageLimits,
-    is_remote_reranker,
-    make_reranker,
+    VoyageReranker,
     make_safe_file_part,
     rerank_top,
 )
 from experiments.retrieval_search import (
     RECALL_CUTOFFS,
-    BM25Index,
     PlaceSummary,
     compute_exact_interval,
-    compute_similarities,
-    fuse_rankings,
-    rank_by_scores,
-    rank_two_step,
     summarize_places,
 )
 from prdrift import config
@@ -135,19 +130,14 @@ from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
 
-# The default model of ADR-0022 first, then its fallback.
-GATE_MODELS = (
-    "BAAI/bge-m3",
-    "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
-)
+# The code search models of the free mode (ADR-0025): the chosen one, then its fallback. Both run on
+# this machine, so a run without --models sends no code away.
+GATE_MODELS = (QWEN3_EMBEDDING_MODEL, "BAAI/bge-m3")
 TEXT_FORMATS = ("raw", "header")
-QUERY_VARIANTS = ("original", "english", "keywords", "quote")
-SEARCH_METHODS = ("dense", "bm25", "hybrid", "two-step")
-# BM25 uses no embedding model: its rows carry this name instead.
-BM25_MODEL_NAME = "(no model)"
+QUERY_VARIANTS = ("original", "english", "keywords")
+# The search of every setup: by similarity of the vectors. A reranked row adds the reranker's name.
+SEARCH_METHOD = "dense"
 TOP_K = 5
-# Two-step search keeps the chunks of this many best files in front.
-TWO_STEP_FILE_COUNT = 3
 # Cost columns: a PR of this many chunks, priced per this many PRs.
 CHUNKS_PER_PR = 300
 PRS_PER_PRICE = 1_000
@@ -162,8 +152,6 @@ EMBEDDING_PRICES_USD_PER_MILLION_TOKENS = {
 REWRITE_PROVIDER = "anthropic"
 RESULTS_DIR = Path("experiments/results")
 CACHE_DIR = RESULTS_DIR / "vector_cache"
-# The key of the one BM25 index of a pool without codebases (this repository's pairs).
-WHOLE_POOL = ""
 
 
 @dataclass(frozen=True)
@@ -171,13 +159,13 @@ class ChunkPool:
     """The chunks searched in, and where each positive's parts sit among them.
 
     A chunk is one (file, symbol, text): the same text in two files is two chunks, because the
-    header format and two-step search read the file and the symbol.
+    header format reads the file and the symbol.
     """
 
     texts: list[str]
     # One label per chunk, "file:symbol:first-last".
     labels: list[str]
-    # The file and symbol of each chunk, for the header format and two-step search.
+    # The file and symbol of each chunk, for the header format.
     paths: list[str]
     symbols: list[str | None]
     # Item id -> the chunk indexes of its implementing chunks (one for a single-chunk positive).
@@ -226,9 +214,6 @@ class ModelSource:
     query_kind_suffix: str = ""
     # How a local model is run; part of every cache key of its vectors.
     settings: str = ""
-    # Set when the chunk vectors were made elsewhere (a Colab GPU) and imported: the settings of
-    # their cache key. Queries keep the settings above; they are embedded on this machine.
-    chunk_settings: str | None = None
 
 
 @dataclass(frozen=True)
@@ -247,7 +232,6 @@ class RerankSetup:
 
     model_name: str
     text_format: str
-    method: str
     query_variant: str
 
 
@@ -256,7 +240,6 @@ class RunSettings:
     """What one run measures beyond the model list."""
 
     text_formats: list[str]
-    methods: list[str]
     query_variants: list[str] = field(default_factory=lambda: ["original"])
     rerank_scores: list[RerankScores] = field(default_factory=list)
     rerank_setups: list[RerankSetup] = field(default_factory=list)
@@ -386,7 +369,7 @@ def build_codebase_pool(
 
     A chunk found in two codebases with the same file, symbol and text (an unchanged function in
     two commits) is stored once and belongs to both. The same text in another file or under
-    another name stays a separate chunk: the header format and two-step search read its path.
+    another name stays a separate chunk: the header format reads its path.
     """
     texts: list[str] = []
     labels: list[str] = []
@@ -431,17 +414,6 @@ def build_codebase_pool(
         indexes_by_codebase,
         alternative_indexes,
     )
-
-
-def build_bm25_indexes(pool: ChunkPool, text_format: str) -> dict[str, BM25Index]:
-    """Return a BM25 index per codebase ("" = the whole pool): word weights come from one codebase."""
-    chunk_texts = format_chunk_texts(pool, text_format)
-    if not pool.indexes_by_codebase:
-        return {WHOLE_POOL: BM25Index(chunk_texts)}
-    return {
-        codebase: BM25Index([chunk_texts[index] for index in indexes])
-        for codebase, indexes in pool.indexes_by_codebase.items()
-    }
 
 
 def format_chunk_texts(pool: ChunkPool, text_format: str) -> list[str]:
@@ -644,59 +616,6 @@ def score_rankings(
     )
 
 
-def rank_in_codebase(
-    method: str,
-    item_id: str,
-    query_vector: Sequence[float],
-    query_text: str,
-    chunk_vectors: Sequence[Sequence[float]],
-    bm25_indexes: dict[str, BM25Index],
-    pool: ChunkPool,
-) -> list[int]:
-    """Return the ranking of the item's own codebase (the whole pool for this repository's pairs).
-
-    The places are pool indexes, so the scores and the rerankers need not know about codebases.
-    """
-    codebase = pool.codebase_by_item.get(item_id)
-    if codebase is None:
-        return rank_for_method(
-            method, query_vector, query_text, chunk_vectors, bm25_indexes[WHOLE_POOL], pool.paths
-        )
-    candidates = pool.indexes_by_codebase[codebase]
-    local_ranking = rank_for_method(
-        method,
-        query_vector,
-        query_text,
-        [chunk_vectors[index] for index in candidates] if chunk_vectors else [],
-        bm25_indexes[codebase],
-        [pool.paths[index] for index in candidates],
-    )
-    return [candidates[local_index] for local_index in local_ranking]
-
-
-def rank_for_method(
-    method: str,
-    query_vector: Sequence[float],
-    query_text: str,
-    chunk_vectors: Sequence[Sequence[float]],
-    bm25_index: BM25Index,
-    paths: Sequence[str],
-) -> list[int]:
-    """Return the ranking of the given chunks for one query by one search method."""
-    if method == "dense":
-        return rank_by_similarity(query_vector, chunk_vectors)
-    if method == "bm25":
-        return rank_by_scores(bm25_index.score(query_text))
-    if method == "hybrid":
-        dense_ranking = rank_by_similarity(query_vector, chunk_vectors)
-        bm25_ranking = rank_by_scores(bm25_index.score(query_text))
-        return fuse_rankings([dense_ranking, bm25_ranking])
-    if method == "two-step":
-        similarities = compute_similarities(query_vector, chunk_vectors)
-        return rank_two_step(similarities, list(paths), TWO_STEP_FILE_COUNT)
-    raise ValueError(f"unknown search method {method!r}; known: {', '.join(SEARCH_METHODS)}")
-
-
 def estimate_dollars_per_thousand_prs(model_name: str, chunk_texts: Sequence[str]) -> float:
     """Return the list price of embedding 1,000 PRs of 300 chunks like these; 0.0 for local."""
     price = EMBEDDING_PRICES_USD_PER_MILLION_TOKENS.get(model_name, 0.0)
@@ -732,12 +651,6 @@ def build_query_set(
             else:
                 english = original if language == "en" else rewrite.english_text
                 texts[item.item_id] = f"{english}\n{' '.join(rewrite.keywords)}"
-        elif variant == "quote":
-            quote = item.quotes.get(language)
-            if quote is None:
-                dropped[item.item_id] = "the pair carries no quote"
-            else:
-                texts[item.item_id] = f"{original}\n{quote}"
         else:
             raise ValueError(
                 f"unknown query variant {variant!r}; known: {', '.join(QUERY_VARIANTS)}"
@@ -759,7 +672,7 @@ def list_rewrite_texts(items: Sequence[GateItem], query_variants: Sequence[str])
 
 
 def shorten_model_name(model_name: str) -> str:
-    """Return the last part of a model name, for a method label such as "dense+bge-reranker"."""
+    """Return the last part of a model name, for a method label such as "dense+voyage:rerank-3"."""
     return model_name.rsplit("/", maxsplit=1)[-1]
 
 
@@ -771,7 +684,6 @@ class SetupInput:
     revision: str
     is_remote: bool
     text_format: str
-    method: str
     language: str
     query_variant: str
     query_set: QuerySet
@@ -782,13 +694,31 @@ class SetupInput:
     dollars_per_thousand_prs: float | None
 
 
+def rank_in_codebase(
+    item_id: str,
+    query_vector: Sequence[float],
+    chunk_vectors: Sequence[Sequence[float]],
+    pool: ChunkPool,
+) -> list[int]:
+    """Return the ranking of the item's own codebase (the whole pool for this repository's pairs).
+
+    The places are pool indexes, so the scores and the reranker need not know about codebases.
+    """
+    codebase = pool.codebase_by_item.get(item_id)
+    if codebase is None:
+        return rank_by_similarity(query_vector, chunk_vectors)
+    candidates = pool.indexes_by_codebase[codebase]
+    local_ranking = rank_by_similarity(query_vector, [chunk_vectors[index] for index in candidates])
+    return [candidates[local_index] for local_index in local_ranking]
+
+
 def make_setup_rows(setup: SetupInput, pool: ChunkPool, settings: RunSettings) -> list[SetupResult]:
     """Return the row of one setup, and one more row per reranker chosen for it."""
     base_row = SetupResult(
         model_name=setup.model_name,
         revision=setup.revision,
         text_format=setup.text_format,
-        method=setup.method,
+        method=SEARCH_METHOD,
         language=setup.language,
         scores=score_rankings(setup.positives, pool, setup.rankings),
         seconds_per_pr=setup.seconds_per_pr,
@@ -798,7 +728,7 @@ def make_setup_rows(setup: SetupInput, pool: ChunkPool, settings: RunSettings) -
         dropped=setup.query_set.dropped,
     )
     rows = [base_row]
-    chosen = RerankSetup(setup.model_name, setup.text_format, setup.method, setup.query_variant)
+    chosen = RerankSetup(setup.model_name, setup.text_format, setup.query_variant)
     if chosen not in settings.rerank_setups:
         return rows
     for scores in settings.rerank_scores:
@@ -823,13 +753,13 @@ def make_setup_rows(setup: SetupInput, pool: ChunkPool, settings: RunSettings) -
                 model_name=setup.model_name,
                 revision=setup.revision,
                 text_format=setup.text_format,
-                method=f"{setup.method}+{shorten_model_name(scores.reranker.model_name)}",
+                method=f"{SEARCH_METHOD}+{shorten_model_name(scores.reranker.model_name)}",
                 language=setup.language,
                 scores=score_rankings(setup.positives, pool, reranked),
                 seconds_per_pr=setup.seconds_per_pr,
                 dollars_per_thousand_prs=setup.dollars_per_thousand_prs,
-                # A cloud reranker reads the code too, even when the vectors were made locally.
-                is_remote=setup.is_remote or is_remote_reranker(scores.reranker.model_name),
+                # The reranker runs at Voyage and reads the code, even when the vectors are local.
+                is_remote=True,
                 query_variant=setup.query_variant,
                 dropped=setup.query_set.dropped,
                 changed_top_count=changed_top_count,
@@ -850,12 +780,10 @@ def measure_source(
     pool: ChunkPool,
     settings: RunSettings,
     rewrites: RewriteResults,
-    bm25_indexes: dict[str, dict[str, BM25Index]],
     notes: list[str],
 ) -> list[SetupResult]:
-    """Score one model in every format, language, query variant and vector-based method."""
+    """Score one model in every format, language and query variant."""
     rows = []
-    vector_methods = [method for method in settings.methods if method != "bm25"]
     for text_format in settings.text_formats:
         chunk_texts = format_chunk_texts(pool, text_format)
         chunks = embed_with_cache(
@@ -865,7 +793,7 @@ def measure_source(
                 source.model_name,
                 source.revision,
                 f"chunks-{text_format}",
-                source.chunk_settings or source.settings,
+                source.settings,
             ),
             settings.cache_dir,
         )
@@ -895,88 +823,23 @@ def measure_source(
                     ),
                     settings.cache_dir,
                 )
-                for method in vector_methods:
-                    rankings = [
-                        rank_in_codebase(
-                            method,
-                            item.item_id,
-                            query_vector,
-                            query_text,
-                            chunks.vectors,
-                            bm25_indexes[text_format],
-                            pool,
-                        )
-                        for item, query_vector, query_text in zip(
-                            kept, queries.vectors, query_texts, strict=True
-                        )
-                    ]
-                    setup = SetupInput(
-                        model_name=source.model_name,
-                        revision=source.revision,
-                        is_remote=source.is_remote,
-                        text_format=text_format,
-                        method=method,
-                        language=language,
-                        query_variant=variant,
-                        query_set=query_set,
-                        positives=kept,
-                        rankings=rankings,
-                        chunk_texts=chunk_texts,
-                        seconds_per_pr=seconds_per_pr,
-                        dollars_per_thousand_prs=dollars,
-                    )
-                    rows.extend(make_setup_rows(setup, pool, settings))
-    return rows
-
-
-def measure_bm25(
-    positives: Sequence[GateItem],
-    pool: ChunkPool,
-    settings: RunSettings,
-    rewrites: RewriteResults,
-    bm25_indexes: dict[str, dict[str, BM25Index]],
-    notes: list[str],
-) -> list[SetupResult]:
-    """Score BM25 alone in every format, language and query variant: it needs no model."""
-    rows = []
-    for text_format in settings.text_formats:
-        chunk_texts = format_chunk_texts(pool, text_format)
-        for language in LANGUAGES:
-            for variant in settings.query_variants:
-                query_set = build_query_set(positives, language, variant, rewrites)
-                kept = [item for item in positives if item.item_id in query_set.texts]
-                if not has_single_chunk_positive(kept):
-                    notes.append(
-                        f"{BM25_MODEL_NAME} {text_format} {variant} {language}: "
-                        "no single-chunk requirement has a query of this variant"
-                    )
-                    continue
                 rankings = [
-                    rank_in_codebase(
-                        "bm25",
-                        item.item_id,
-                        [],
-                        query_set.texts[item.item_id],
-                        [],
-                        bm25_indexes[text_format],
-                        pool,
-                    )
-                    for item in kept
+                    rank_in_codebase(item.item_id, query_vector, chunks.vectors, pool)
+                    for item, query_vector in zip(kept, queries.vectors, strict=True)
                 ]
                 setup = SetupInput(
-                    model_name=BM25_MODEL_NAME,
-                    revision="-",
-                    is_remote=False,
+                    model_name=source.model_name,
+                    revision=source.revision,
+                    is_remote=source.is_remote,
                     text_format=text_format,
-                    method="bm25",
                     language=language,
                     query_variant=variant,
                     query_set=query_set,
                     positives=kept,
                     rankings=rankings,
                     chunk_texts=chunk_texts,
-                    seconds_per_pr=0.0,
-                    dollars_per_thousand_prs=0.0,
+                    seconds_per_pr=seconds_per_pr,
+                    dollars_per_thousand_prs=dollars,
                 )
                 rows.extend(make_setup_rows(setup, pool, settings))
     return rows
@@ -987,14 +850,11 @@ def open_local_model(
     download: Callable[[str], None] = download_model,
     load_model: Callable[[str], TextEncoder] = load_cached_model,
     describe_model: Callable[[str], tuple[str, float]] = describe_cached_model,
-    imported_chunk_vectors: str | None = None,
 ) -> ModelSource:
     """Return a local model; it is loaded only when a text is missing from the cache.
 
     A model with a query task line (Qwen3-Embedding) gets it before every query, and the cache
-    kind of its queries names the line, so a changed line never reuses old vectors. With
-    imported_chunk_vectors (a label such as "colab-t4"), chunks are read only from the vectors
-    imported under that label (colab_vectors.py) and never embedded on this CPU.
+    kind of its queries names the line, so a changed line never reuses old vectors.
     """
     download(model_name)
     revision, _size_mb = describe_model(model_name)
@@ -1015,10 +875,6 @@ def open_local_model(
     passage_embedder: Embedder = SentenceTransformersEmbedder(
         model_name, text_role="passage", load_model=load_once
     )
-    chunk_settings = None
-    if imported_chunk_vectors is not None:
-        passage_embedder = ImportedVectorsOnly(model_name, revision, imported_chunk_vectors)
-        chunk_settings = make_imported_settings(imported_chunk_vectors)
     return ModelSource(
         model_name=model_name,
         revision=revision,
@@ -1027,45 +883,7 @@ def open_local_model(
         is_remote=False,
         query_kind_suffix=query_kind_suffix,
         settings=LOCAL_MODEL_SETTINGS,
-        chunk_settings=chunk_settings,
     )
-
-
-def make_imported_settings(label: str) -> str:
-    """Return the cache settings of chunk vectors made elsewhere, such as on a Colab GPU."""
-    return f"{LOCAL_MODEL_SETTINGS} imported from {label}"
-
-
-class ImportedVectorsOnly(Embedder):
-    """Stands in for a local model whose chunk vectors were imported: it refuses to embed.
-
-    A chunk missing from the import would otherwise be embedded on this CPU and filed under the
-    GPU's key, mixing the two machines' vectors and seconds.
-    """
-
-    provider = "local"
-
-    def __init__(self, model_name: str, revision: str, label: str) -> None:
-        self.model_name = model_name
-        self.revision = revision
-        self.label = label
-
-    @property
-    def model_revision(self) -> str:
-        """Return the revision the imported vectors were made with."""
-        return self.revision
-
-    @property
-    def vector_size(self) -> int:
-        """Never needed: every vector comes from the cache."""
-        raise ValueError(f"{self.model_name}: imported vectors only, no model is loaded")
-
-    def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        """Refuse: the texts are missing from the vectors imported under the label."""
-        raise ValueError(
-            f"{self.model_name}: {len(texts)} chunk texts are not in the vectors imported from "
-            f"{self.label}; embed them on Colab and import them first"
-        )
 
 
 def open_cloudflare_model(
@@ -1109,18 +927,16 @@ def refuse_remote_models(model_names: Sequence[str]) -> None:
         )
 
 
-def refuse_remote_rerankers(reranker_names: Sequence[str]) -> None:
-    """Stop a local-only run before any work when a reranker would send code off this machine."""
-    remote_rerankers = [name for name in reranker_names if is_remote_reranker(name)]
-    if remote_rerankers:
+def refuse_rerankers(reranker_names: Sequence[str]) -> None:
+    """Stop a local-only run before any work when it asks for a reranker: it runs at Voyage."""
+    if reranker_names:
         raise SystemExit(
-            f"--local-only: these rerankers run outside this machine: {', '.join(remote_rerankers)}"
+            f"--local-only: these rerankers run outside this machine: {', '.join(reranker_names)}"
         )
 
 
 def open_model_by_name(
     model_name: str,
-    imported_chunk_vectors: str | None = None,
     voyage_limits: VoyageLimits = VOYAGE_FREE_TIER,
 ) -> ModelSource:
     """Return the source of a model name: Cloudflare, Voyage, or a local model."""
@@ -1128,7 +944,7 @@ def open_model_by_name(
         return open_cloudflare_model()
     if model_name.startswith(VOYAGE_MODEL_PREFIX):
         return open_voyage_model(model_name, voyage_limits)
-    return open_local_model(model_name, imported_chunk_vectors=imported_chunk_vectors)
+    return open_local_model(model_name)
 
 
 def run_setups(
@@ -1142,24 +958,13 @@ def run_setups(
     """Score every requested setup; one model that fails does not stop the others."""
     rewrites = rewrites or RewriteResults()
     positives = [item for item in items if not item.is_negative]
-    bm25_indexes = {
-        text_format: build_bm25_indexes(pool, text_format) for text_format in settings.text_formats
-    }
     results = RunResults()
-    if "bm25" in settings.methods:
-        results.rows.extend(
-            measure_bm25(positives, pool, settings, rewrites, bm25_indexes, results.notes)
-        )
-    if all(method == "bm25" for method in settings.methods):
-        return results
     for model_name in model_names:
         source = None
         try:
             source = open_model(model_name)
             results.rows.extend(
-                measure_source(
-                    source, positives, pool, settings, rewrites, bm25_indexes, results.notes
-                )
+                measure_source(source, positives, pool, settings, rewrites, results.notes)
             )
         # Broad on purpose: a download, load, network or memory error of one model must not stop
         # the comparison of the others; the reason goes into the report.
@@ -1262,8 +1067,8 @@ def format_report(
         f"- pairs file: {describe_pairs_path(pairs_path)}",
         f"- {describe_code_source(pool)}",
         (
-            f"- two-step keeps the best {TWO_STEP_FILE_COUNT} files; a reranker reorders the top "
-            f"{RERANK_DEPTH}; its own time is not in the cost columns but in the Rerankers section"
+            f"- a reranker reorders the top {RERANK_DEPTH}; its own time is not in the cost columns "
+            "but in the Rerankers section"
         ),
         (
             f"- cost: seconds per PR of {CHUNKS_PER_PR} chunks on this machine (measured when the "
@@ -1328,17 +1133,16 @@ def check_choices(values: Sequence[str], known: Sequence[str], name: str) -> lis
 
 
 def parse_rerank_setup(value: str, model_names: Sequence[str]) -> RerankSetup:
-    """Return a setup given as "model,format,method,variant"; a wrong one stops the run."""
+    """Return a setup given as "model,format,variant"; a wrong one stops the run."""
     parts = value.split(",")
-    if len(parts) != 4:
-        raise SystemExit(f"--rerank-setups {value!r}: expected model,format,method,variant")
-    model_name, text_format, method, variant = parts
-    if model_name not in [*model_names, BM25_MODEL_NAME]:
+    if len(parts) != 3:
+        raise SystemExit(f"--rerank-setups {value!r}: expected model,format,variant")
+    model_name, text_format, variant = parts
+    if model_name not in model_names:
         raise SystemExit(f"--rerank-setups {value!r}: model {model_name!r} is not in --models")
     check_choices([text_format], TEXT_FORMATS, "format")
-    check_choices([method], SEARCH_METHODS, "method")
     check_choices([variant], QUERY_VARIANTS, "query variant")
-    return RerankSetup(model_name, text_format, method, variant)
+    return RerankSetup(model_name, text_format, variant)
 
 
 def make_rewrite_client(
@@ -1362,7 +1166,6 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--models", nargs="+", default=list(GATE_MODELS))
     parser.add_argument("--formats", nargs="+", default=list(TEXT_FORMATS))
     parser.add_argument("--variants", nargs="+", default=["original"])
-    parser.add_argument("--methods", nargs="+", default=list(SEARCH_METHODS))
     parser.add_argument("--rerankers", nargs="*", default=[])
     parser.add_argument("--rerank-setups", nargs="*", default=[])
     parser.add_argument(
@@ -1377,11 +1180,6 @@ def parse_arguments() -> argparse.Namespace:
         default="free",
         choices=list(VOYAGE_TIERS),
         help="rate limits of the Voyage account: free (no payment method) or tier-1",
-    )
-    parser.add_argument(
-        "--imported-chunk-vectors",
-        metavar="LABEL",
-        help="local models read chunk vectors imported by colab_vectors.py under this label",
     )
     parser.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
     parser.add_argument(
@@ -1402,15 +1200,16 @@ def main() -> None:
     model_names = list(dict.fromkeys(arguments.models))
     if arguments.local_only:
         refuse_remote_models(model_names)
-        refuse_remote_rerankers(arguments.rerankers)
+        refuse_rerankers(arguments.rerankers)
     voyage_limits = VOYAGE_TIERS[arguments.voyage_tier]
     settings = RunSettings(
         text_formats=check_choices(arguments.formats, TEXT_FORMATS, "format"),
-        methods=check_choices(arguments.methods, SEARCH_METHODS, "method"),
         query_variants=check_choices(arguments.variants, QUERY_VARIANTS, "query variant"),
         rerank_scores=[
-            RerankScores(make_reranker(name, read_api_key, voyage_limits))
-            for name in check_choices(arguments.rerankers, RERANKER_MODELS, "reranker")
+            RerankScores(
+                VoyageReranker(read_api_key(VOYAGE_API_KEY_VARIABLE), name, limits=voyage_limits)
+            )
+            for name in check_choices(arguments.rerankers, [VOYAGE_RERANKER_MODEL], "reranker")
         ],
         rerank_setups=[parse_rerank_setup(value, model_names) for value in arguments.rerank_setups],
         cache_dir=arguments.cache_dir,
@@ -1430,15 +1229,9 @@ def main() -> None:
 
     open_model = functools.partial(
         open_model_by_name,
-        imported_chunk_vectors=arguments.imported_chunk_vectors,
         voyage_limits=voyage_limits,
     )
     results = run_setups(model_names, items, pool, settings, rewrites, open_model)
-    if arguments.imported_chunk_vectors is not None:
-        results.notes.append(
-            f"local models: chunk vectors imported from {arguments.imported_chunk_vectors}; "
-            "their seconds per PR were measured there, not on this machine"
-        )
     now = datetime.now(UTC)
     report = format_report(results, pool, describe_hardware(), now, arguments.pairs)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

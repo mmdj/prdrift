@@ -2,6 +2,12 @@
 
 Status: accepted by the owner, 2026-12-10; finished 2026-12-16, result in section 8 and ADR-0025.
 Gate of DRIFT-49, PRD F-10, ADR-0022 re-opened.
+**Code of the rejected setups:** BM25, hybrid and two-step search, three of the four rerankers, the
+quote query variant, held-out set (a) with `swe_bench_tasks.py` and the Colab scripts that embedded it
+were removed after the decision.
+They are at the git tag `retrieval-gate-full`; check it out to repeat their numbers. The text below
+describes the whole search as it was done. Voyage rerank-3 stays for a possible audit of a whole
+repository.
 Cards: DRIFT-86 (tooling), DRIFT-87 (held-out sets), DRIFT-88 (screen, confirm, decision).
 
 ## 1. Starting point

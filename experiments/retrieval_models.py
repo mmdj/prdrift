@@ -7,15 +7,11 @@
   The waits are counted apart, so the measured embedding time leaves them out.
 - InstructedQueryEmbedder: puts a task line before every query, as Qwen3-Embedding expects
   ("Instruct: ...\\nQuery:..."); chunks are embedded without it.
-- Rerankers that read a query and a chunk together and give a score: bge-reranker-v2-m3 (a
-  cross-encoder) and Qwen3-Reranker-0.6B (a small LLM asked "yes" or "no") run on this CPU;
-  Voyage rerank-3 (free tier, same key and pacer as the Voyage embedders) and bge-reranker-base on
-  Cloudflare Workers AI (the PRDrift Cloudflare variables) run in the cloud, so the code they
-  score leaves the machine.
-  rerank_top() reorders the top of a ranking by those scores; their scores are saved, keyed by
-  model, its settings (revision, number format, input limit, task line), query and chunk, so a
-  rerun scores nothing twice and a changed setting never reuses old scores. Each saved score
-  carries the seconds it took, so the report can give the reranker's own time.
+- VoyageReranker: Voyage rerank-3 reads a query and a chunk together and gives a score (same key and
+  pacer as the embedder; the code it scores leaves the machine). It is not part of the chosen
+  method (ADR-0025) and stays for a possible audit of a whole repository. rerank_top() reorders the
+  top of a ranking by those scores. Scores are saved, keyed by model, its settings, query and
+  chunk, with the seconds each one took, so a rerun scores nothing twice.
 
 Experiment code only: nothing in src/ imports it.
 """
@@ -25,25 +21,12 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 import httpx
-from pydantic import BaseModel
 
-from experiments.embedding_models import describe_cached_model
 from experiments.json_lines import append_json_line, read_json_lines
-from prdrift.adapters.llm.factory import (
-    CLOUDFLARE_ACCOUNT_ID_VARIABLE,
-    CLOUDFLARE_API_TOKEN_VARIABLE,
-)
-from prdrift.adapters.retrieval.cloudflare_embedder import (
-    ACCOUNT_ID_PATTERN,
-    API_URL_TEMPLATE,
-    make_sendable,
-    raise_for_error_status,
-)
 from prdrift.application.embedder import Embedder
 from prdrift.domain.snapshot import compute_sha256
 
@@ -54,7 +37,6 @@ VOYAGE_EMBEDDINGS_URL = "https://api.voyageai.com/v1/embeddings"
 VOYAGE_RERANK_URL = "https://api.voyageai.com/v1/rerank"
 # Our model names: the prefix says the model runs at Voyage, as "cloudflare:" does for Cloudflare.
 VOYAGE_MODEL_PREFIX = "voyage:"
-VOYAGE_MODELS = ("voyage:voyage-code-4", "voyage:voyage-4")
 VOYAGE_BATCH_SIZE = 32
 VOYAGE_TIMEOUT_SECONDS = 60.0
 
@@ -93,30 +75,11 @@ QUERY_INSTRUCTIONS = {
     QWEN3_EMBEDDING_MODEL: "Given a software requirement, retrieve the source code that implements it",
 }
 
-BGE_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
-QWEN3_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"
 # rerank-3, not rerank-2.5: on 2026-12-11 Voyage gave free tokens (200 million an account) only
 # to rerank-3 and rerank-3-lite, and this account has no payment method.
 VOYAGE_RERANKER_MODEL = "voyage:rerank-3"
-CLOUDFLARE_RERANKER_MODEL = "cloudflare:@cf/baai/bge-reranker-base"
-REMOTE_RERANKER_MODELS = (VOYAGE_RERANKER_MODEL, CLOUDFLARE_RERANKER_MODEL)
-RERANKER_MODELS = (BGE_RERANKER_MODEL, QWEN3_RERANKER_MODEL, *REMOTE_RERANKER_MODELS)
-# Cloudflare names no version of its models: the month we used it stands in for one.
-CLOUDFLARE_RERANKER_REVISION = "cloudflare-2026-12"
-# bge-reranker-base reads at most 512 tokens of query and chunk together; Cloudflare cuts a
-# longer pair without an error (on 2026-12-11 a request with a 1,500-line chunk and a short one
-# was billed 1,024 input tokens: 512 a pair).
-CLOUDFLARE_RERANKER_MAX_TOKENS = 512
-CLOUDFLARE_RERANKER_TIMEOUT_SECONDS = 60.0
 # How deep a reranker reads into a ranking: the chunks after it keep their places.
 RERANK_DEPTH = 30
-# Longer inputs are cut: on a CPU a reranker pays for every token of every pair.
-RERANKER_MAX_TOKENS = 1024
-RERANKER_BATCH_SIZE = 8
-# Both rerankers are loaded in float32: Qwen3-Reranker ships in bfloat16, which is many times
-# slower on a CPU and gives slightly different scores.
-RERANKER_NUMBER_FORMAT = "float32"
-QWEN3_RERANKER_INSTRUCTION = "Given a software requirement, judge whether this code implements it"
 RERANK_SCORES_DIR = Path("experiments/results/rerank_scores")
 
 
@@ -328,21 +291,6 @@ class InstructedQueryEmbedder(Embedder):
         )
 
 
-def find_model_revision(
-    model_name: str, describe_model: Callable[[str], tuple[str, float]] = describe_cached_model
-) -> str:
-    """Return the cached revision of a Hugging Face model, downloading the model when missing."""
-    try:
-        revision, _size_mb = describe_model(model_name)
-    except FileNotFoundError:
-        from huggingface_hub import snapshot_download
-
-        logger.info("Downloading %s into the Hugging Face cache (first run only)", model_name)
-        snapshot_download(model_name)
-        revision, _size_mb = describe_model(model_name)
-    return revision
-
-
 class Reranker(Protocol):
     """Anything that scores how well each document answers a query; higher is better."""
 
@@ -356,104 +304,6 @@ class Reranker(Protocol):
     def score(self, query: str, documents: Sequence[str]) -> list[float]:
         """Return one score per document, in input order."""
         ...
-
-
-class CrossEncoderReranker:
-    """bge-reranker-v2-m3: a cross-encoder that reads query and document as one input."""
-
-    def __init__(self, model_name: str = BGE_RERANKER_MODEL) -> None:
-        self.model_name = model_name
-        self.model: Any = None
-
-    @cached_property
-    def settings(self) -> str:
-        """Return the revision, number format and input limit the scores depend on."""
-        revision = find_model_revision(self.model_name)
-        return f"{revision} {RERANKER_NUMBER_FORMAT} max {RERANKER_MAX_TOKENS} tokens"
-
-    def score(self, query: str, documents: Sequence[str]) -> list[float]:
-        """Return the cross-encoder score of every (query, document) pair."""
-        if self.model is None:
-            # Imported here: the optional group is missing in CI, which imports this file.
-            from sentence_transformers import CrossEncoder
-
-            self.model = CrossEncoder(
-                self.model_name,
-                device="cpu",
-                max_length=RERANKER_MAX_TOKENS,
-                model_kwargs={"dtype": RERANKER_NUMBER_FORMAT},
-            )
-        pairs = [(query, document) for document in documents]
-        scores = self.model.predict(pairs, batch_size=RERANKER_BATCH_SIZE, show_progress_bar=False)
-        return [float(value) for value in scores]
-
-
-class Qwen3Reranker:
-    """Qwen3-Reranker-0.6B: a small LLM asked whether the document meets the query.
-
-    The score is the probability of "yes" against "no" for the next token, the way its model card
-    computes it.
-    """
-
-    prefix = (
-        "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query "
-        'and the Instruct provided. Note that the answer can only be "yes" or "no".'
-        "<|im_end|>\n<|im_start|>user\n"
-    )
-    suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-
-    def __init__(self, model_name: str = QWEN3_RERANKER_MODEL) -> None:
-        self.model_name = model_name
-        self.tokenizer: Any = None
-        self.model: Any = None
-
-    @cached_property
-    def settings(self) -> str:
-        """Return the revision, number format, input limit and task line the scores depend on."""
-        revision = find_model_revision(self.model_name)
-        instruction_hash = compute_sha256(QWEN3_RERANKER_INSTRUCTION.encode("utf-8"))
-        return (
-            f"{revision} {RERANKER_NUMBER_FORMAT} max {RERANKER_MAX_TOKENS} tokens "
-            f"task {instruction_hash[:8]}"
-        )
-
-    def load(self) -> None:
-        """Load the tokenizer and the model once, on the first score."""
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-
-        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, padding_side="left")
-        self.model = AutoModelForCausalLM.from_pretrained(
-            self.model_name, dtype=RERANKER_NUMBER_FORMAT
-        ).eval()
-
-    def score(self, query: str, documents: Sequence[str]) -> list[float]:
-        """Return the probability of "yes" for every document."""
-        import torch
-
-        if self.model is None:
-            self.load()
-        yes_id = self.tokenizer.convert_tokens_to_ids("yes")
-        no_id = self.tokenizer.convert_tokens_to_ids("no")
-        prefix_ids = self.tokenizer.encode(self.prefix, add_special_tokens=False)
-        suffix_ids = self.tokenizer.encode(self.suffix, add_special_tokens=False)
-        body_limit = RERANKER_MAX_TOKENS - len(prefix_ids) - len(suffix_ids)
-        scores: list[float] = []
-        for start in range(0, len(documents), RERANKER_BATCH_SIZE):
-            bodies = [
-                f"<Instruct>: {QWEN3_RERANKER_INSTRUCTION}\n<Query>: {query}\n<Document>: {document}"
-                for document in documents[start : start + RERANKER_BATCH_SIZE]
-            ]
-            encoded = self.tokenizer(
-                bodies, truncation=True, max_length=body_limit, add_special_tokens=False
-            )
-            encoded["input_ids"] = [prefix_ids + ids + suffix_ids for ids in encoded["input_ids"]]
-            encoded.pop("attention_mask", None)
-            batch = self.tokenizer.pad(encoded, padding=True, return_tensors="pt")
-            with torch.no_grad():
-                last_logits = self.model(**batch).logits[:, -1, :]
-            yes_no = torch.stack([last_logits[:, no_id], last_logits[:, yes_id]], dim=1)
-            scores.extend(torch.softmax(yes_no, dim=1)[:, 1].tolist())
-        return scores
 
 
 class VoyageReranker:
@@ -517,105 +367,6 @@ class VoyageReranker:
                 )
             scores.extend(score_by_index[index] for index in range(len(batch)))
         return scores
-
-
-class CloudflareRerankScore(BaseModel):
-    """One scored context of a bge-reranker-base answer; id is its place in the request."""
-
-    id: int
-    score: float
-
-
-class CloudflareRerankResult(BaseModel):
-    """The "result" part of a bge-reranker-base answer."""
-
-    response: list[CloudflareRerankScore]
-
-
-class CloudflareRerankAnswer(BaseModel):
-    """A successful bge-reranker-base answer."""
-
-    result: CloudflareRerankResult
-
-
-class CloudflareReranker:
-    """bge-reranker-base on Cloudflare Workers AI: one request scores all documents of a query."""
-
-    def __init__(
-        self,
-        api_token: str,
-        account_id: str,
-        model_name: str = CLOUDFLARE_RERANKER_MODEL,
-        transport: httpx.BaseTransport | None = None,
-    ) -> None:
-        # The account id goes into the URL path: anything but 32 hex characters is refused.
-        if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
-            raise ValueError(f"{CLOUDFLARE_ACCOUNT_ID_VARIABLE} must be 32 hex characters")
-        self.model_name = model_name
-        self.api_token = api_token
-        model_id = model_name.removeprefix("cloudflare:")
-        self.url = API_URL_TEMPLATE.format(account_id=account_id, model_id=model_id)
-        self.client = httpx.Client(timeout=CLOUDFLARE_RERANKER_TIMEOUT_SECONDS, transport=transport)
-
-    @property
-    def settings(self) -> str:
-        """Return the stand-in revision and the input limit the scores depend on."""
-        return f"{CLOUDFLARE_RERANKER_REVISION} max {CLOUDFLARE_RERANKER_MAX_TOKENS} tokens"
-
-    def score(self, query: str, documents: Sequence[str]) -> list[float]:
-        """Return one score per document, in input order; an error answer stops the run."""
-        if not documents:
-            return []
-        payload = {
-            "query": make_sendable(query),
-            "contexts": [{"text": make_sendable(document)} for document in documents],
-            "top_k": len(documents),
-        }
-        response = self.client.post(
-            self.url, headers={"Authorization": f"Bearer {self.api_token}"}, json=payload
-        )
-        raise_for_error_status(response)
-        answer = CloudflareRerankAnswer.model_validate(response.json())
-        score_by_id = {row.id: row.score for row in answer.result.response}
-        if sorted(score_by_id) != list(range(len(documents))):
-            raise RuntimeError(
-                f"Cloudflare {self.model_name}: {len(score_by_id)} scores for "
-                f"{len(documents)} documents"
-            )
-        return [score_by_id[index] for index in range(len(documents))]
-
-
-def make_reranker(
-    model_name: str,
-    read_secret: Callable[[str], str] | None = None,
-    voyage_limits: VoyageLimits = VOYAGE_FREE_TIER,
-) -> Reranker:
-    """Return the reranker of one known model name; an unknown name stops the run.
-
-    A cloud reranker reads its key with read_secret (the caller's reader of .env variables).
-    """
-    if model_name == BGE_RERANKER_MODEL:
-        return CrossEncoderReranker(model_name)
-    if model_name == QWEN3_RERANKER_MODEL:
-        return Qwen3Reranker(model_name)
-    if model_name in REMOTE_RERANKER_MODELS and read_secret is None:
-        raise ValueError(f"{model_name} runs in the cloud: it needs a reader of its key")
-    if model_name == VOYAGE_RERANKER_MODEL and read_secret is not None:
-        return VoyageReranker(
-            read_secret(VOYAGE_API_KEY_VARIABLE), model_name, limits=voyage_limits
-        )
-    if model_name == CLOUDFLARE_RERANKER_MODEL and read_secret is not None:
-        return CloudflareReranker(
-            read_secret(CLOUDFLARE_API_TOKEN_VARIABLE),
-            read_secret(CLOUDFLARE_ACCOUNT_ID_VARIABLE),
-            model_name,
-        )
-    raise ValueError(f"unknown reranker {model_name!r}; known: {', '.join(RERANKER_MODELS)}")
-
-
-def is_remote_reranker(model_name: str) -> bool:
-    """Say whether a reranker runs outside this machine, so the code it scores leaves it."""
-    return model_name in REMOTE_RERANKER_MODELS
 
 
 def count_reranker_waits(reranker: Reranker) -> float:
