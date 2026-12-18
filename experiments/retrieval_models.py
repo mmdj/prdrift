@@ -27,6 +27,7 @@ from typing import Protocol
 import httpx
 
 from experiments.json_lines import append_json_line, read_json_lines
+from prdrift.adapters.retrieval.cloudflare_embedder import QWEN3_QUERY_INSTRUCTION
 from prdrift.application.embedder import Embedder
 from prdrift.domain.snapshot import compute_sha256
 
@@ -70,10 +71,9 @@ VOYAGE_RETRY_LIMIT = 5
 VOYAGE_RETRY_WAIT_SECONDS = 60.0
 
 QWEN3_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-0.6B"
-# The task line Qwen3-Embedding puts before a query; chunks get none (its model card).
-QUERY_INSTRUCTIONS = {
-    QWEN3_EMBEDDING_MODEL: "Given a software requirement, retrieve the source code that implements it",
-}
+# The task line Qwen3-Embedding puts before a query; chunks get none (its model card). The same
+# line goes to Qwen3 on Cloudflare, so local and Cloudflare vectors are made alike.
+QUERY_INSTRUCTIONS = {QWEN3_EMBEDDING_MODEL: QWEN3_QUERY_INSTRUCTION}
 
 # rerank-3, not rerank-2.5: on 2026-12-11 Voyage gave free tokens (200 million an account) only
 # to rerank-3 and rerank-3-lite, and this account has no payment method.

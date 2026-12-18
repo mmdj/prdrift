@@ -17,13 +17,10 @@ from prdrift.adapters.llm.factory import (
     read_api_key,
 )
 from prdrift.adapters.retrieval.cloudflare_embedder import CloudflareEmbedder
-from prdrift.adapters.retrieval.sentence_transformers_embedder import (
-    SentenceTransformersEmbedder,
-    TextRole,
-)
+from prdrift.adapters.retrieval.sentence_transformers_embedder import SentenceTransformersEmbedder
 from prdrift.adapters.storage.factory import make_section_index
 from prdrift.application.embed_sections import SectionStorage
-from prdrift.application.embedder import Embedder
+from prdrift.application.embedder import Embedder, TextRole
 
 
 def check_embedder_settings() -> str:

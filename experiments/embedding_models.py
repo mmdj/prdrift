@@ -50,9 +50,11 @@ from prdrift.adapters.llm.factory import (
     read_api_key,
 )
 from prdrift.adapters.retrieval.cloudflare_embedder import (
+    BGE_M3_ON_CLOUDFLARE,
     CLOUDFLARE_MODEL_NAME,
     CLOUDFLARE_MODEL_REVISION,
     CloudflareEmbedder,
+    CloudflareModel,
 )
 from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     INSTALL_HINT,
@@ -63,6 +65,7 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
 from prdrift.application.embedder import (
     Embedder,
     EmbeddingsNotInstalledError,
+    TextRole,
     cosine_similarity,
     rank_by_similarity,
 )
@@ -331,11 +334,15 @@ def measure_model(
     )
 
 
-def make_cloudflare_embedder() -> CloudflareEmbedder:
+def make_cloudflare_embedder(
+    model: CloudflareModel = BGE_M3_ON_CLOUDFLARE, text_role: TextRole = "passage"
+) -> CloudflareEmbedder:
     """Return the Cloudflare embedder from the two PRDrift variables; ValueError when one is missing."""
     return CloudflareEmbedder(
         api_token=SecretStr(read_api_key(CLOUDFLARE_API_TOKEN_VARIABLE)),
         account_id=read_api_key(CLOUDFLARE_ACCOUNT_ID_VARIABLE),
+        model=model,
+        text_role=text_role,
     )
 
 

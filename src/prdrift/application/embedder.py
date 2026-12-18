@@ -9,10 +9,13 @@ prdrift.adapters.retrieval implement Embedder; NumPy stays out of domain/, which
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+# What a text is for the model: the text we search with, or a text that is searched in.
+TextRole = Literal["query", "passage"]
 
 
 class EmbeddingsNotInstalledError(Exception):

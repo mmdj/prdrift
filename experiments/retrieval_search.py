@@ -1,13 +1,15 @@
-"""The numbers that score a ranking of code chunks, and a splitter of code names into words.
+"""The numbers that score a ranking of code chunks, and the keyword filter of the search text.
 
 Pure functions with no model and no file access: experiments/code_retrieval.py feeds them the
-places of the right chunks. The rejected search methods (BM25, hybrid, two-step) are in the code
+places of the right chunks and the texts of the code. The keyword filter drops the LLM's code
+keywords that name nothing in the searched code (DRIFT-95 Part 2, rules fixed before the run). The rejected search methods (BM25, hybrid, two-step) are in the code
 at the git tag retrieval-gate-full.
 """
 
 import math
 import re
 import statistics
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -30,6 +32,64 @@ def split_into_words(text: str) -> list[str]:
             parts = [token]
         words.extend(part.lower() for part in parts)
     return words
+
+
+# A word part found in more than this share of the chunks says nothing about where a requirement
+# lives (self, return, text): it is generic. Chosen before any run; 25%, not less, so that a domain
+# word of a small codebase is not called generic.
+GENERIC_WORD_SHARE = 0.25
+
+
+@dataclass(frozen=True)
+class CodeWords:
+    """The words of the code a keyword is compared with, and those too common to mean anything."""
+
+    words: frozenset[str]
+    generic_words: frozenset[str]
+
+
+def collect_words(chunk_texts: Sequence[str]) -> frozenset[str]:
+    """Return every word of the chunks."""
+    words: set[str] = set()
+    for text in chunk_texts:
+        words.update(split_into_words(text))
+    return frozenset(words)
+
+
+def find_generic_words(chunk_texts: Sequence[str]) -> frozenset[str]:
+    """Return the words found in more than GENERIC_WORD_SHARE of the chunks.
+
+    Counted over a whole codebase, not over a few files: in three chunks every word is in a third
+    of them, so a small piece of code would call all its words generic.
+    """
+    chunk_count_by_word: Counter[str] = Counter()
+    for text in chunk_texts:
+        # A set: a word repeated in one chunk counts that chunk once.
+        chunk_count_by_word.update(set(split_into_words(text)))
+    return frozenset(
+        word
+        for word, chunk_count in chunk_count_by_word.items()
+        if chunk_count > GENERIC_WORD_SHARE * len(chunk_texts)
+    )
+
+
+def is_keyword_in_code(keyword: str, code_words: CodeWords) -> bool:
+    """Say whether every word part of a keyword that is not generic is a word of the code.
+
+    "stripCodeFence" is in code that has strip_code_fence; "fence_remover" is not in code that has
+    "fence" but no "remover"; a keyword of generic parts only ("get_text") is never kept.
+    """
+    specific_parts = [
+        part for part in split_into_words(keyword) if part not in code_words.generic_words
+    ]
+    if not specific_parts:
+        return False
+    return all(part in code_words.words for part in specific_parts)
+
+
+def keep_code_keywords(keywords: Sequence[str], code_words: CodeWords) -> list[str]:
+    """Return the keywords that name something in the code, in their order."""
+    return [keyword for keyword in keywords if is_keyword_in_code(keyword, code_words)]
 
 
 @dataclass(frozen=True)

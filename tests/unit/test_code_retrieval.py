@@ -22,6 +22,7 @@ from experiments.code_retrieval import (
     VectorCache,
     build_chunk_pool,
     build_query_set,
+    collect_code_words_by_item,
     embed_with_cache,
     estimate_dollars_per_thousand_prs,
     format_chunk_texts,
@@ -29,9 +30,12 @@ from experiments.code_retrieval import (
     format_report,
     hash_text,
     is_remote_model,
+    list_answer_file_indexes,
     list_rewrite_texts,
     make_cache_path,
+    make_cache_variant,
     make_rewrite_client,
+    open_cloudflare_model,
     open_local_model,
     parse_rerank_setup,
     read_vector_cache,
@@ -57,10 +61,15 @@ from experiments.retrieval_models import (
     RerankScores,
     VoyageEmbedder,
 )
-from experiments.retrieval_search import compute_exact_interval, summarize_places
-from prdrift.adapters.retrieval.cloudflare_embedder import CLOUDFLARE_MODEL_NAME
+from experiments.retrieval_search import CodeWords, compute_exact_interval, summarize_places
+from prdrift.adapters.retrieval.cloudflare_embedder import (
+    CLOUDFLARE_MODEL_NAME,
+    QWEN3_CLOUDFLARE_MODEL_NAME,
+    QWEN3_ON_CLOUDFLARE,
+    CloudflareModel,
+)
 from prdrift.adapters.retrieval.sentence_transformers_embedder import TextEncoder
-from prdrift.application.embedder import Embedder
+from prdrift.application.embedder import Embedder, TextRole
 from prdrift.application.llm_client import LLMClient
 from prdrift.domain.code_chunks import CodeChunk
 from tests.fakes import FakeLLMClient
@@ -908,6 +917,7 @@ def test_a_write_cut_in_the_middle_leaves_the_old_cache_whole(
 
 def test_remote_models_are_named_and_refused_in_a_local_only_run() -> None:
     assert is_remote_model(CLOUDFLARE_MODEL_NAME)
+    assert is_remote_model(QWEN3_CLOUDFLARE_MODEL_NAME)
     assert is_remote_model("voyage:voyage-code-4")
     assert not is_remote_model("BAAI/bge-m3")
     refuse_remote_models(["BAAI/bge-m3", "Qwen/Qwen3-Embedding-0.6B"])
@@ -962,3 +972,171 @@ def test_a_query_task_line_gets_its_own_cache_kind() -> None:
     assert source.query_kind_suffix.startswith("-instructed-")
     assert isinstance(source.query_embedder, InstructedQueryEmbedder)
     assert plain.query_kind_suffix == ""
+
+
+def make_filter_rewrites() -> RewriteResults:
+    return RewriteResults(
+        rewrites={
+            "alpha please": QueryRewrite(
+                english_text="alpha please", keywords=["readSnapshot", "snapshot_remover"]
+            ),
+            "beta please": QueryRewrite(english_text="beta please", keywords=["fence_remover"]),
+        }
+    )
+
+
+def make_filter_code_words() -> dict[str, CodeWords]:
+    code_words = CodeWords(
+        words=frozenset({"read", "snapshot", "fence"}), generic_words=frozenset({"read"})
+    )
+    return {"C01": code_words, "C02": code_words}
+
+
+def test_filtered_keywords_keep_only_names_in_the_code_and_count_them() -> None:
+    items = make_two_language_items()
+
+    query_set = build_query_set(
+        items, "en", "keywords-in-codebase", make_filter_rewrites(), make_filter_code_words()
+    )
+
+    assert query_set.texts["C01"] == "alpha please\nreadSnapshot"
+    assert query_set.keyword_count == 3
+    assert query_set.kept_keyword_count == 1
+    assert query_set.queries_without_keywords == 1
+
+
+def test_a_query_without_keywords_after_the_filter_is_the_english_text_alone() -> None:
+    items = make_two_language_items()
+
+    query_set = build_query_set(
+        items, "en", "keywords-in-files", make_filter_rewrites(), make_filter_code_words()
+    )
+
+    assert query_set.texts["C02"] == "beta please"
+
+
+def test_the_unfiltered_keywords_variant_is_unchanged_by_the_filter() -> None:
+    items = make_two_language_items()
+
+    query_set = build_query_set(items, "en", "keywords", make_filter_rewrites())
+
+    assert query_set.texts["C02"] == "beta please\nfence_remover"
+
+
+def test_a_filtered_variant_without_code_words_stops_at_once() -> None:
+    with pytest.raises(ValueError, match="code words"):
+        build_query_set(make_two_language_items(), "en", "keywords-in-codebase", make_rewrites())
+
+
+def test_filtered_variants_need_the_keyword_rewrites() -> None:
+    items = make_two_language_items()
+
+    assert list_rewrite_texts(items, ["keywords-in-files"]) == list_rewrite_texts(
+        items, ["keywords"]
+    )
+
+
+def test_filtered_variants_read_and_write_the_vectors_of_the_keywords_variant() -> None:
+    assert make_cache_variant("keywords-in-codebase") == "keywords"
+    assert make_cache_variant("keywords-in-files") == "keywords"
+    assert make_cache_variant("english") == "english"
+
+
+def make_two_codebase_pool() -> ChunkPool:
+    # Two codebases with a file of the same name; the item's right chunk is chunk 0 in "one".
+    return ChunkPool(
+        texts=[
+            "def read_snapshot(): pass",
+            "def write_snapshot(): pass",
+            "def strip_fence(): pass",
+            "def read_ledger(): pass",
+            "def read_prompt(): pass",
+        ],
+        labels=[f"label {index}" for index in range(5)],
+        paths=["src/a.py", "src/a.py", "src/b.py", "src/a.py", "src/c.py"],
+        symbols=[None] * 5,
+        part_indexes={"C01": [0]},
+        codebase_by_item={"C01": "one"},
+        indexes_by_codebase={"one": [0, 1, 2, 4], "two": [3]},
+    )
+
+
+def test_the_pr_simulation_takes_the_files_of_the_right_chunks_in_their_codebase() -> None:
+    pool = make_two_codebase_pool()
+
+    assert list_answer_file_indexes(pool, "C01") == [0, 1]
+
+
+def test_files_are_compared_but_generic_words_come_from_the_whole_codebase() -> None:
+    pool = make_two_codebase_pool()
+    items = [make_item("C01", [ChunkReference("src/a.py", "read_snapshot")])]
+
+    in_files = collect_code_words_by_item(items, pool, pool.texts, "keywords-in-files")
+    in_codebase = collect_code_words_by_item(items, pool, pool.texts, "keywords-in-codebase")
+
+    # "fence" lives in b.py, outside the right file; "ledger" in the other codebase.
+    assert "fence" not in in_files["C01"].words
+    assert "fence" in in_codebase["C01"].words
+    assert "ledger" not in in_codebase["C01"].words
+    # "snapshot" is in 2 of the 4 chunks of codebase "one" (50%): generic, though both are in a.py.
+    assert in_files["C01"].generic_words == in_codebase["C01"].generic_words
+    assert "snapshot" in in_files["C01"].generic_words
+
+
+def test_qwen3_on_cloudflare_gets_one_embedder_per_role() -> None:
+    made: list[tuple[str, str]] = []
+
+    def make_embedder(model: CloudflareModel, text_role: TextRole) -> Embedder:
+        made.append((model.model_id, text_role))
+        return KeywordEmbedder(["alpha"], model_name=model.model_name)
+
+    source = open_cloudflare_model(QWEN3_ON_CLOUDFLARE, make_embedder)
+
+    assert source.model_name == QWEN3_CLOUDFLARE_MODEL_NAME
+    assert source.is_remote
+    assert made == [
+        ("@cf/qwen/qwen3-embedding-0.6b", "passage"),
+        ("@cf/qwen/qwen3-embedding-0.6b", "query"),
+    ]
+
+
+def test_a_filtered_run_reuses_keyword_vectors_and_notes_the_kept_keywords(
+    tmp_path: Path,
+) -> None:
+    items = make_two_language_items()
+    filler_texts = [f"def filler_{name}(): pass" for name in ("one", "two", "three", "four")]
+    pool = ChunkPool(
+        texts=["def alpha_read_snapshot(): pass", "def beta_strip_fence(): pass", *filler_texts],
+        labels=[f"label {index}" for index in range(6)],
+        paths=["src/a.py", "src/b.py", *["src/c.py"] * 4],
+        symbols=[None] * 6,
+        part_indexes={"C01": [0], "C02": [1]},
+    )
+    rewrites = RewriteResults(
+        rewrites={
+            "alpha please": QueryRewrite(
+                english_text="alpha please", keywords=["readSnapshot", "snapshot_remover"]
+            ),
+            "beta please": QueryRewrite(english_text="beta please", keywords=["strip_fence"]),
+        }
+    )
+    embedder = KeywordEmbedder(["alpha", "beta"])
+    source = ModelSource("keyword-model", "rev", embedder, embedder, is_remote=False)
+
+    def run(variant: str) -> RunResults:
+        settings = RunSettings(["raw"], query_variants=[variant], cache_dir=tmp_path)
+        return run_setups(["keyword-model"], items, pool, settings, rewrites, lambda _name: source)
+
+    run("keywords")
+    embedder.calls.clear()
+    results = run("keywords-in-codebase")
+
+    # C02 kept its only keyword, so its query is unchanged and its vector comes from the cache.
+    assert embedder.calls == [["alpha please\nreadSnapshot"]]
+    assert not list(tmp_path.glob("*keywords-in-codebase*"))
+    assert (
+        "keyword-model raw keywords-in-codebase en: kept 2 of 3 keywords; 0 queries have none left"
+        in results.notes
+    )
+    english_row = next(row for row in results.rows if row.language == "en")
+    assert english_row.scores.single_places == {"C01": 1, "C02": 1}

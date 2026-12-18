@@ -23,7 +23,12 @@ A setup is one embedding model, one chunk-text format and one query variant:
   "voyage:voyage-4", key VOYAGE_API_KEY); see retrieval_models.py;
 - formats: "raw" (the code as it is) and "header" (a first line "path :: symbol", then the code);
 - query variants: "original" (as written), "english" (translated by the LLM; English stays as
-  it is) and "keywords" (English + likely code names from the LLM, query_rewrite.py).
+  it is) and "keywords" (English + likely code names from the LLM, query_rewrite.py); two more keep
+  only the keywords that name something in the code (retrieval_search.py, the keyword filter):
+  "keywords-in-codebase" compares them with the whole codebase of the pair, "keywords-in-files"
+  with the files that hold the right chunks, as a PR that changed those files would. Generic words
+  are counted over the whole codebase in both. The search itself always runs over the whole
+  codebase.
 The search is dense (by similarity of the vectors). voyage:rerank-3 can reorder the top 30 of chosen
 setups (--rerank-setups model,format,variant). The rejected setups of the gate (BM25, hybrid and
 two-step search, three more rerankers, the PRD quote in the query, held-out set (a) with the
@@ -107,15 +112,23 @@ from experiments.retrieval_models import (
 )
 from experiments.retrieval_search import (
     RECALL_CUTOFFS,
+    CodeWords,
     PlaceSummary,
+    collect_words,
     compute_exact_interval,
+    find_generic_words,
+    keep_code_keywords,
     summarize_places,
 )
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client, read_api_key
 from prdrift.adapters.retrieval.cloudflare_embedder import (
+    BGE_M3_ON_CLOUDFLARE,
     CLOUDFLARE_MODEL_NAME,
     CLOUDFLARE_MODEL_REVISION,
+    QWEN3_CLOUDFLARE_MODEL_NAME,
+    QWEN3_ON_CLOUDFLARE,
+    CloudflareModel,
 )
 from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     LoadedModel,
@@ -123,7 +136,7 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     TextEncoder,
 )
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
-from prdrift.application.embedder import Embedder, rank_by_similarity
+from prdrift.application.embedder import Embedder, TextRole, rank_by_similarity
 from prdrift.application.llm_client import LLMClient
 from prdrift.domain.code_chunks import CodeChunk
 from prdrift.domain.snapshot import compute_sha256
@@ -134,7 +147,10 @@ logger = logging.getLogger(__name__)
 # this machine, so a run without --models sends no code away.
 GATE_MODELS = (QWEN3_EMBEDDING_MODEL, "BAAI/bge-m3")
 TEXT_FORMATS = ("raw", "header")
-QUERY_VARIANTS = ("original", "english", "keywords")
+# The keyword filter, by the code a keyword is compared with (DRIFT-95 Part 2).
+FILTERED_KEYWORD_VARIANTS = ("keywords-in-codebase", "keywords-in-files")
+KEYWORD_VARIANTS = ("keywords", *FILTERED_KEYWORD_VARIANTS)
+QUERY_VARIANTS = ("original", "english", *KEYWORD_VARIANTS)
 # The search of every setup: by similarity of the vectors. A reranked row adds the reranker's name.
 SEARCH_METHOD = "dense"
 TOP_K = 5
@@ -144,6 +160,7 @@ PRS_PER_PRICE = 1_000
 # List prices in dollars per million input tokens on a paid plan; a local model costs nothing.
 EMBEDDING_PRICES_USD_PER_MILLION_TOKENS = {
     CLOUDFLARE_MODEL_NAME: 0.012,
+    QWEN3_CLOUDFLARE_MODEL_NAME: 0.0118,
     "voyage:voyage-code-4": 0.12,
     "voyage:voyage-4": 0.06,
 }
@@ -224,6 +241,11 @@ class QuerySet:
     texts: dict[str, str]
     # Item id -> why it has no query of this variant.
     dropped: dict[str, str]
+    # The keyword filter only: the LLM keywords of the queries, those kept, and the queries left
+    # with none (their English text alone is the query).
+    keyword_count: int = 0
+    kept_keyword_count: int = 0
+    queries_without_keywords: int = 0
 
 
 @dataclass(frozen=True)
@@ -627,12 +649,85 @@ def estimate_dollars_per_thousand_prs(model_name: str, chunk_texts: Sequence[str
     return price * average_tokens * CHUNKS_PER_PR * PRS_PER_PRICE / 1_000_000
 
 
+def list_codebase_indexes(pool: ChunkPool, item_id: str) -> list[int]:
+    """Return the chunk indexes the item is searched in: its codebase, or the whole pool."""
+    codebase = pool.codebase_by_item.get(item_id)
+    if codebase is None:
+        return list(range(len(pool.texts)))
+    return pool.indexes_by_codebase[codebase]
+
+
+def list_answer_file_indexes(pool: ChunkPool, item_id: str) -> list[int]:
+    """Return the chunk indexes of the files that hold the item's right chunks, in its codebase.
+
+    The code of a PR that changed exactly those files; picked by the right answer, so it is a
+    simulation that helps the filter, never a search space.
+    """
+    answer_paths: set[str] = set()
+    for accepted in list_accepted_indexes(pool, item_id):
+        answer_paths.update(pool.paths[index] for index in accepted)
+    return [
+        index for index in list_codebase_indexes(pool, item_id) if pool.paths[index] in answer_paths
+    ]
+
+
+def collect_code_words_by_item(
+    positives: Sequence[GateItem], pool: ChunkPool, chunk_texts: Sequence[str], variant: str
+) -> dict[str, CodeWords]:
+    """Return, per positive, the code words a filtered variant compares its keywords with."""
+    generic_by_codebase: dict[str | None, frozenset[str]] = {}
+    code_words_by_item = {}
+    for item in positives:
+        codebase_indexes = list_codebase_indexes(pool, item.item_id)
+        codebase = pool.codebase_by_item.get(item.item_id)
+        if codebase not in generic_by_codebase:
+            generic_by_codebase[codebase] = find_generic_words(
+                [chunk_texts[index] for index in codebase_indexes]
+            )
+        if variant == "keywords-in-files":
+            compared_indexes = list_answer_file_indexes(pool, item.item_id)
+        else:
+            compared_indexes = codebase_indexes
+        code_words_by_item[item.item_id] = CodeWords(
+            words=collect_words([chunk_texts[index] for index in compared_indexes]),
+            generic_words=generic_by_codebase[codebase],
+        )
+    return code_words_by_item
+
+
+def make_keyword_query(english: str, keywords: Sequence[str]) -> str:
+    """Return the English text with the keywords on a second line, or alone when none is left."""
+    if not keywords:
+        return english
+    return f"{english}\n{' '.join(keywords)}"
+
+
+def make_cache_variant(variant: str) -> str:
+    """Return the variant whose vector cache file a query variant uses."""
+    if variant in FILTERED_KEYWORD_VARIANTS:
+        return "keywords"
+    return variant
+
+
 def build_query_set(
-    positives: Sequence[GateItem], language: str, variant: str, rewrites: RewriteResults
+    positives: Sequence[GateItem],
+    language: str,
+    variant: str,
+    rewrites: RewriteResults,
+    code_words_by_item: dict[str, CodeWords] | None = None,
 ) -> QuerySet:
-    """Return the query of every positive for one language and variant, or why it has none."""
+    """Return the query of every positive for one language and variant, or why it has none.
+
+    A filtered keyword variant needs code_words_by_item: the code each positive's keywords are
+    compared with.
+    """
+    if variant in FILTERED_KEYWORD_VARIANTS and code_words_by_item is None:
+        raise ValueError(f"query variant {variant!r} needs the code words of every positive")
     texts: dict[str, str] = {}
     dropped: dict[str, str] = {}
+    keyword_count = 0
+    kept_keyword_count = 0
+    queries_without_keywords = 0
     for item in positives:
         original = item.texts[language]
         rewrite = rewrites.rewrites.get(original)
@@ -645,17 +740,24 @@ def build_query_set(
                 dropped[item.item_id] = missing_rewrite
             else:
                 texts[item.item_id] = rewrite.english_text
-        elif variant == "keywords":
+        elif variant in KEYWORD_VARIANTS:
             if rewrite is None:
                 dropped[item.item_id] = missing_rewrite
-            else:
-                english = original if language == "en" else rewrite.english_text
-                texts[item.item_id] = f"{english}\n{' '.join(rewrite.keywords)}"
+                continue
+            english = original if language == "en" else rewrite.english_text
+            keywords = rewrite.keywords
+            if code_words_by_item is not None and variant in FILTERED_KEYWORD_VARIANTS:
+                keywords = keep_code_keywords(keywords, code_words_by_item[item.item_id])
+            keyword_count += len(rewrite.keywords)
+            kept_keyword_count += len(keywords)
+            if not keywords:
+                queries_without_keywords += 1
+            texts[item.item_id] = make_keyword_query(english, keywords)
         else:
             raise ValueError(
                 f"unknown query variant {variant!r}; known: {', '.join(QUERY_VARIANTS)}"
             )
-    return QuerySet(texts, dropped)
+    return QuerySet(texts, dropped, keyword_count, kept_keyword_count, queries_without_keywords)
 
 
 def list_rewrite_texts(items: Sequence[GateItem], query_variants: Sequence[str]) -> list[str]:
@@ -666,7 +768,8 @@ def list_rewrite_texts(items: Sequence[GateItem], query_variants: Sequence[str])
             continue
         for language in LANGUAGES:
             needs_english = "english" in query_variants and language != "en"
-            if needs_english or "keywords" in query_variants:
+            needs_keywords = any(variant in KEYWORD_VARIANTS for variant in query_variants)
+            if needs_english or needs_keywords:
                 texts.append(item.texts[language])
     return list(dict.fromkeys(texts))
 
@@ -803,7 +906,20 @@ def measure_source(
         dollars = estimate_dollars_per_thousand_prs(source.model_name, chunk_texts)
         for language in LANGUAGES:
             for variant in settings.query_variants:
-                query_set = build_query_set(positives, language, variant, rewrites)
+                code_words_by_item = None
+                if variant in FILTERED_KEYWORD_VARIANTS:
+                    code_words_by_item = collect_code_words_by_item(
+                        positives, pool, chunk_texts, variant
+                    )
+                query_set = build_query_set(
+                    positives, language, variant, rewrites, code_words_by_item
+                )
+                if variant in FILTERED_KEYWORD_VARIANTS:
+                    notes.append(
+                        f"{source.model_name} {text_format} {variant} {language}: kept "
+                        f"{query_set.kept_keyword_count} of {query_set.keyword_count} keywords; "
+                        f"{query_set.queries_without_keywords} queries have none left"
+                    )
                 kept = [item for item in positives if item.item_id in query_set.texts]
                 if not has_single_chunk_positive(kept):
                     notes.append(
@@ -818,7 +934,9 @@ def measure_source(
                     CacheKey(
                         source.model_name,
                         source.revision,
-                        f"queries-{language}-{variant}{source.query_kind_suffix}",
+                        # A vector depends on the text only, so the filtered variants share the
+                        # file of "keywords": a query the filter did not change is not embedded again.
+                        f"queries-{language}-{make_cache_variant(variant)}{source.query_kind_suffix}",
                         source.settings,
                     ),
                     settings.cache_dir,
@@ -886,16 +1004,26 @@ def open_local_model(
     )
 
 
+# The models of Cloudflare Workers AI this run can measure, by the name a vector is stored under.
+CLOUDFLARE_MODELS = {
+    model.model_name: model for model in (BGE_M3_ON_CLOUDFLARE, QWEN3_ON_CLOUDFLARE)
+}
+
+
 def open_cloudflare_model(
-    make_embedder: Callable[[], Embedder] = make_cloudflare_embedder,
+    model: CloudflareModel = BGE_M3_ON_CLOUDFLARE,
+    make_embedder: Callable[[CloudflareModel, TextRole], Embedder] = make_cloudflare_embedder,
 ) -> ModelSource:
-    """Return bge-m3 on Cloudflare Workers AI, which has no roles: one embedder for both sides."""
-    embedder = make_embedder()
+    """Return a model on Cloudflare Workers AI: chunks as documents, requirements as queries.
+
+    bge-m3 has no roles and gets the same request for both; Qwen3 gets its query instruction from
+    the adapter, so the cache kind of its queries is not changed here.
+    """
     return ModelSource(
-        model_name=CLOUDFLARE_MODEL_NAME,
+        model_name=model.model_name,
         revision=CLOUDFLARE_MODEL_REVISION,
-        passage_embedder=embedder,
-        query_embedder=embedder,
+        passage_embedder=make_embedder(model, "passage"),
+        query_embedder=make_embedder(model, "query"),
         is_remote=True,
     )
 
@@ -915,7 +1043,7 @@ def open_voyage_model(model_name: str, limits: VoyageLimits = VOYAGE_FREE_TIER) 
 
 def is_remote_model(model_name: str) -> bool:
     """Say whether a model runs outside this machine, so the code it embeds leaves it."""
-    return model_name == CLOUDFLARE_MODEL_NAME or model_name.startswith(VOYAGE_MODEL_PREFIX)
+    return model_name in CLOUDFLARE_MODELS or model_name.startswith(VOYAGE_MODEL_PREFIX)
 
 
 def refuse_remote_models(model_names: Sequence[str]) -> None:
@@ -940,8 +1068,8 @@ def open_model_by_name(
     voyage_limits: VoyageLimits = VOYAGE_FREE_TIER,
 ) -> ModelSource:
     """Return the source of a model name: Cloudflare, Voyage, or a local model."""
-    if model_name == CLOUDFLARE_MODEL_NAME:
-        return open_cloudflare_model()
+    if model_name in CLOUDFLARE_MODELS:
+        return open_cloudflare_model(CLOUDFLARE_MODELS[model_name])
     if model_name.startswith(VOYAGE_MODEL_PREFIX):
         return open_voyage_model(model_name, voyage_limits)
     return open_local_model(model_name)
@@ -1104,7 +1232,7 @@ def format_report(
         for item_id, reason in row.dropped.items()
     ]
     if dropped_lines or results.notes:
-        lines += ["", "## Requirements left out of a row", ""]
+        lines += ["", "## Requirements left out of a row, and notes", ""]
         lines += dropped_lines + [f"- {note}" for note in results.notes]
     lines += ["", "## Single-chunk positives outside the top 5 (id place)", ""]
     lines += [f"- {name_row(row)}: {describe_misses(row)}" for row in results.rows]

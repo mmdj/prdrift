@@ -9,18 +9,20 @@ import os
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Literal, NamedTuple, Protocol, cast, get_args
+from typing import NamedTuple, Protocol, cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
 
 from prdrift import config
-from prdrift.application.embedder import Embedder, EmbeddingsNotInstalledError, check_vectors
+from prdrift.application.embedder import (
+    Embedder,
+    EmbeddingsNotInstalledError,
+    TextRole,
+    check_vectors,
+)
 
 logger = logging.getLogger(__name__)
-
-# What a text is for the model: the text we search with, or a text that is searched in.
-TextRole = Literal["query", "passage"]
 
 # E5-family models were trained with "query: " before the searched-with text and "passage: "
 # before the searched-in text, and lose quality without them. The adapter adds the prefix, so the
