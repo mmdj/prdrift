@@ -7,6 +7,8 @@ Run from the repo root:
     uv run python -m experiments.miss_cost --dry-run \
         --pairs experiments/data/heldout_b_slova_pairs.json
     uv run python -m experiments.miss_cost --dry-run --chunks-shown 20
+    uv run python -m experiments.miss_cost --dry-run --chunks-shown 20 \
+        --ranking experiments/results/search_ranking_{model}__{pairs}.json
 
 When retrieval misses the chunk that implements a requirement, the check model sees code on the
 same topic without the feature. That input looks like a requirement that is really not built, so
@@ -26,6 +28,12 @@ marked. The other chunks that count as the same part ("also_contains", the other
 function) are never shown as neighbours, so a miss stays a miss. The two
 multi-chunk runs show what the model does with half of an implementation; they are reported apart
 and do not enter r_min, whose formula knows only "the chunk is there" or "it is not".
+
+With --ranking (a file of search_ranking.py) every call shows the top chunks of a real search
+instead, in shuffled order as before, so only the choice of chunks differs. A requirement whose
+chunks are all among them is a hit run, one with some of its parts a partial run; one with none is
+a search miss: it is named in the report and not asked, because the model is not to blame. There is
+no miss run then, so a_miss and r_min are n/a.
 
 The owner gives two numbers before the run: B, the extra false alarms retrieval may add per
 requirement, and D, the minimum share of real gaps the check must catch. The threshold is
@@ -94,6 +102,9 @@ FALSE_ALARM_STATUSES = ("MISSING", "CONTRADICTED")
 # Cloudflare's answer when the free daily allocation is used up: no retry helps until 00:00 UTC.
 DAILY_QUOTA_MARK = "daily free allocation"
 
+# What names a chunk in a ranking file: its file, its symbol and the SHA-256 of its text.
+ChunkName = tuple[str, str | None, str]
+
 RunName = Literal["hit", "miss", "negative", "multi_hit", "partial"]
 
 
@@ -159,6 +170,17 @@ class CallResult:
     # True when the check_pr gate changed the model's status (an unproven quote, NOT_IN_THIS_PR).
     is_gate_changed: bool = False
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class SearchRanking:
+    """What a code search returned for every requirement, read from a ranking file."""
+
+    model_name: str
+    # How many chunks the file keeps per requirement.
+    depth: int
+    # Item id -> language -> the chunks, nearest first.
+    rankings: dict[str, dict[str, list[ChunkName]]]
 
 
 class DailyQuotaError(Exception):
@@ -492,6 +514,101 @@ def build_call_inputs(
     return call_inputs
 
 
+def hash_pairs_file(path: Path) -> str:
+    """Return the SHA-256 of a pairs file, the same for both line endings."""
+    return compute_sha256(path.read_text(encoding="utf-8").encode("utf-8"))
+
+
+def read_search_ranking(path: Path, pairs_path: Path) -> SearchRanking:
+    """Return the ranking file; refuse one that was made for other pairs."""
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    if stored["pairs_sha256"] != hash_pairs_file(pairs_path):
+        raise ValueError(f"{path} was not made for {pairs_path}: run search_ranking.py again")
+    rankings = {
+        item_id: {
+            language: [(chunk[0], chunk[1], chunk[2]) for chunk in chunks]
+            for language, chunks in by_language.items()
+        }
+        for item_id, by_language in stored["rankings"].items()
+    }
+    return SearchRanking(stored["model"], stored["depth"], rankings)
+
+
+def name_chunk(chunk: CodeChunk) -> ChunkName:
+    """Return the name of a chunk in a ranking file."""
+    return (chunk.path, chunk.symbol_name, compute_sha256(chunk.text.encode("utf-8")))
+
+
+def build_ranked_call_inputs(
+    items: list[GateItem],
+    chunks_by_codebase: dict[str, dict[str, list[CodeChunk]]],
+    codebase_by_item: dict[str, str],
+    ranking: SearchRanking,
+    seed: int,
+    chunks_shown: int,
+) -> tuple[list[CallInput], list[str]]:
+    """Return one call per requirement and language with the top chunks of the search.
+
+    The second value names the search misses ("C07 he"): requirements with none of their chunks
+    among the top ones. Multi-chunk requirements come last, so a run that stops at the daily quota
+    has answered the ones that decide a_hit and d_neg first.
+    """
+    call_inputs = []
+    search_misses = []
+    for item in sorted(items, key=lambda item: item.is_multi_chunk):
+        chunks_by_path = chunks_by_codebase[codebase_by_item[item.item_id]]
+        chunks_by_name: dict[ChunkName, CodeChunk] = {}
+        for chunks in chunks_by_path.values():
+            for chunk in chunks:
+                chunks_by_name.setdefault(name_chunk(chunk), chunk)
+        # Per part, every chunk that counts as finding it.
+        accepted_by_part = [
+            {
+                name_chunk(chunk)
+                for chunk in [
+                    find_implementing_chunk(chunks_by_path[part.path], item.item_id, part),
+                    *find_alternative_chunks(chunks_by_path[part.path], item.item_id, part),
+                ]
+            }
+            for part in item.parts
+        ]
+        for language in LANGUAGES:
+            top_names = ranking.rankings[item.item_id][language][:chunks_shown]
+            unknown = [name for name in top_names if name not in chunks_by_name]
+            if unknown:
+                raise ValueError(
+                    f"{item.item_id}: the ranking names code that is not in this codebase "
+                    f"({unknown[0][0]}): run search_ranking.py again"
+                )
+            found_count = sum(not accepted.isdisjoint(top_names) for accepted in accepted_by_part)
+            run_name: RunName
+            if item.is_negative:
+                run_name = "negative"
+            elif found_count == 0:
+                search_misses.append(f"{item.item_id} {language}")
+                continue
+            elif found_count < len(item.parts):
+                run_name = "partial"
+            elif item.is_multi_chunk:
+                run_name = "multi_hit"
+            else:
+                run_name = "hit"
+            shown_chunks = [chunks_by_name[name] for name in top_names]
+            # A text seed: the order of one call does not depend on the calls before it.
+            random.Random(f"{seed} {item.item_id} {language}").shuffle(shown_chunks)
+            call_inputs.append(
+                CallInput(
+                    item_id=item.item_id,
+                    language=language,
+                    run_name=run_name,
+                    requirement_text=item.texts[language],
+                    chunks=tuple(shown_chunks),
+                    topped_up_count=0,
+                )
+            )
+    return call_inputs, search_misses
+
+
 def format_chunks_as_diff(chunks: tuple[CodeChunk, ...]) -> str:
     """Return the chunks as a diff of new files: each with its path and its line range."""
     sections = []
@@ -744,7 +861,7 @@ def format_report(
         [
             "",
             "Requirements that live in several chunks (not in r_min): false alarms with every",
-            "chunk shown, and with only one of them shown.",
+            "chunk shown, and with only some of them shown.",
             "",
             "| Language | a_multi_hit | a_partial | calls full / partial |",
             "|---|---|---|---|",
@@ -914,6 +1031,11 @@ def parse_arguments() -> argparse.Namespace:
         default=CHUNKS_SHOWN,
         help="chunks one call shows: the k of the retrieval being priced",
     )
+    parser.add_argument(
+        "--ranking",
+        type=Path,
+        help="a file of search_ranking.py: show the top chunks of a real search",
+    )
     parser.add_argument("--dry-run", action="store_true", help="show the inputs, call no model")
     arguments = parser.parse_args()
     if not arguments.dry_run and (
@@ -941,14 +1063,45 @@ def main() -> None:
             f"--chunks-shown {arguments.chunks_shown} is below the {len(too_large.parts)} parts "
             f"of requirement {too_large.item_id}; use at least {len(too_large.parts)}"
         )
+    ranking = None
+    if arguments.ranking is not None:
+        try:
+            ranking = read_search_ranking(arguments.ranking, arguments.pairs)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise SystemExit(f"--ranking {arguments.ranking}: {error}") from error
+        if arguments.chunks_shown > ranking.depth:
+            raise SystemExit(
+                f"--chunks-shown {arguments.chunks_shown} is more than the {ranking.depth} chunks "
+                "the ranking keeps per requirement"
+            )
     chunks_by_codebase, codebase_by_item = chunk_item_codebases(
         items, arguments.pairs, arguments.source_commit
     )
-    call_inputs = build_call_inputs(
-        items, chunks_by_codebase, codebase_by_item, arguments.seed, arguments.chunks_shown
-    )
+    ranking_settings: dict[str, str] = {}
+    if ranking is None:
+        call_inputs = build_call_inputs(
+            items, chunks_by_codebase, codebase_by_item, arguments.seed, arguments.chunks_shown
+        )
+    else:
+        try:
+            call_inputs, search_misses = build_ranked_call_inputs(
+                items,
+                chunks_by_codebase,
+                codebase_by_item,
+                ranking,
+                arguments.seed,
+                arguments.chunks_shown,
+            )
+        except ValueError as error:
+            raise SystemExit(f"--ranking {arguments.ranking}: {error}") from error
+        ranking_settings = {
+            "chunks chosen by": f"dense search with {ranking.model_name} ({arguments.ranking.name})",
+            "search misses, not asked": ", ".join(search_misses) or "none",
+        }
     if arguments.dry_run:
         print_dry_run(call_inputs)
+        for name, value in ranking_settings.items():
+            print(f"{name}: {value}")
         return
 
     llm_client = make_llm_client(arguments.provider)
@@ -986,6 +1139,7 @@ def main() -> None:
     settings = make_run_settings(
         arguments, f"{llm_client.provider} / {llm_client.model}", chunks_by_codebase, now
     )
+    settings.update(ranking_settings)
     report = format_report(
         results,
         numbers,

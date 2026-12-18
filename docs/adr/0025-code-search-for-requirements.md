@@ -1,6 +1,7 @@
 # ADR-0025 — Code for a requirement is found by dense search with keyword queries, 20 chunks, and a model per mode
 
 **Date:** 2026-12-16 · **Status:** accepted (owner, 2026-12-16) · **PRD:** F-10, NFR-7, NFR-11 ·
+**Amended:** 2026-12-17 (the judge on real search results confirms 20 chunks) ·
 **Related:** ADR-0015 (large PR diff), ADR-0022 (default embedding model), ADR-0023 (embedder on
 the server), ADR-0024 (`MISSING` with a reason)
 
@@ -55,6 +56,22 @@ gaps caught (`d_neg`) stays at 0.9 or more, in both languages.
 | Dev pairs, 5 chunks (2026-12-09) | 0.00 / 0.00 | 1.00 / 1.00 |
 | Dev pairs, 20 chunks (finished 2026-12-16, 132 calls) | 0.00 / 0.05 | 1.00 / 1.00 |
 | Set (b), 5 chunks (2026-12-13) | 0.11 / 0.22 | 1.00 / 1.00 |
+| Dev pairs, 20 chunks of a real search (2026-12-17, 76 calls) | 0.00 / 0.00 | 1.00 / 1.00 |
+
+**Amendment (2026-12-17): the judge on real search results.** In the first three runs the chunks
+beside the right one were chosen at random, from the same files first. A real search puts the most similar chunks there,
+which could confuse the model more. So the judge ran again on the top 20 of the Qwen3 search (dense,
+header format, keyword queries), with the same rule, written before the run: **20 chunks stay**. The
+search missed no requirement completely, so every one was asked.
+
+- Every single-chunk requirement reached the model. 32 of the 40 calls were `DONE` and 8 were
+  `NEEDS_DECISION`, because the quote check did not find the model's quote; those are not false alarms.
+- All parts of 6 of the 8 multi-chunk requirements were among the 20: 11 of 12 calls `DONE`, one
+  `NEEDS_DECISION`.
+- **For the other two, only some parts were found, and the model still said `DONE` in 3 of 4 calls.**
+  Here the answer happens to be true, because the code does implement both requirements. But the
+  model did not see all of it, so a requirement that is only half built could get `DONE` the same way.
+  The rule does not measure this, and four calls are too few for a share.
 
 **What the numbers do not prove.**
 
@@ -64,7 +81,9 @@ gaps caught (`d_neg`) stays at 0.9 or more, in both languages.
   and 0.72–1.00 for 9 of 9. The threshold is "not contradicted", not proven: that needs about 59
   requirements without a miss.
 - The rule for 20 chunks passed exactly at its limit in Hebrew: one false `CONTRADICTED` in 20
-  calls. One more would have failed it.
+  calls. One more would have failed it. On real search results (2026-12-17) there was none.
+- Only the Qwen3 search was judged on its real results, and only on the dev pairs. The voyage-4 search
+  of the paid mode was not.
 - On set (b) the judge was wrong in 1 of 9 English and 2 of 9 Hebrew calls with the right code in
   front of it. Search cannot fix that; it is a weakness of the check prompt or its model.
 - The free mode misses the threshold at 5 chunks on set (b) (7 of 9) and passes only at 10 or more.
@@ -134,8 +153,9 @@ gaps caught (`d_neg`) stays at 0.9 or more, in both languages.
   the same 312 chunks, not a measurement.
 - The Cloudflare adapter needs a change: its Qwen3 endpoint takes queries and documents as separate
   fields, at most 32 texts each, with its own default instruction, which must be overridden.
-- A multi-chunk requirement can still reach the model incomplete (2–3 of 12 on set (b)). A proposal
-  for it is in `experiments/spread_requirements_method.md`.
+- A multi-chunk requirement can still reach the model incomplete (2–3 of 12 on set (b)), and the
+  model may say `DONE` without the missing part (see the amendment). A proposal for it is in
+  `experiments/spread_requirements_method.md`.
 
 ## Re-check when
 

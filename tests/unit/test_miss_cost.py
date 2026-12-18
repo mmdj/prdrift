@@ -21,7 +21,9 @@ from experiments.miss_cost import (
     ChunkReference,
     DailyQuotaError,
     GateItem,
+    SearchRanking,
     build_call_inputs,
+    build_ranked_call_inputs,
     call_check,
     check_chunk_count,
     chunk_item_codebases,
@@ -32,13 +34,16 @@ from experiments.miss_cost import (
     find_item_with_too_many_parts,
     format_chunks_as_diff,
     has_commit,
+    hash_pairs_file,
     main,
     make_answer_key,
     make_run_settings,
     make_saved_result,
+    name_chunk,
     pick_chunks,
     read_gate_items,
     read_saved_answers,
+    read_search_ranking,
     save_answer,
 )
 from prdrift.application.accounting import JsonLinesLedger
@@ -582,3 +587,139 @@ def test_the_command_line_refuses_fewer_chunks_than_a_requirement_has_parts(
 ) -> None:
     with pytest.raises(SystemExit, match="--chunks-shown 1 is below the 3 parts"):
         run_dry(monkeypatch, HELDOUT_B_PATH, chunks_shown=1)
+
+
+def build_ranked(
+    item: GateItem, code: list[CodeChunk], ranked: list[CodeChunk], chunks_shown: int
+) -> tuple[list[CallInput], list[str]]:
+    """Return the calls of one item whose search gave the same ranking in both languages."""
+    names = [name_chunk(chunk) for chunk in ranked]
+    ranking = SearchRanking("model", 50, {item.item_id: {"en": names, "he": names}})
+    chunks_by_path: dict[str, list[CodeChunk]] = {}
+    for chunk in code:
+        chunks_by_path.setdefault(chunk.path, []).append(chunk)
+    return build_ranked_call_inputs(
+        [item],
+        {"code": chunks_by_path},
+        {item.item_id: "code"},
+        ranking,
+        DEFAULT_SEED,
+        chunks_shown,
+    )
+
+
+def make_ranked_item(part_numbers: list[int]) -> GateItem:
+    """Return a requirement implemented by the numbered functions of a.py; none = a negative."""
+    parts = tuple(ChunkReference("a.py", f"function_{number}") for number in part_numbers)
+    return GateItem("C01", not parts, "a.py", parts, {"en": "text", "he": "text"})
+
+
+def test_a_ranked_call_shows_exactly_the_top_chunks_of_the_search() -> None:
+    code = [make_chunk("a.py", number) for number in range(10)]
+    ranked = [code[7], code[2], code[5], code[1]]
+
+    call_inputs, search_misses = build_ranked(make_ranked_item([2]), code, ranked, 3)
+
+    assert [call_input.run_name for call_input in call_inputs] == ["hit", "hit"]
+    assert all(set(call_input.chunks) == set(ranked[:3]) for call_input in call_inputs)
+    assert search_misses == []
+
+
+def test_a_requirement_below_the_top_is_a_search_miss_and_not_a_call() -> None:
+    code = [make_chunk("a.py", number) for number in range(10)]
+
+    call_inputs, search_misses = build_ranked(make_ranked_item([1]), code, code[3:7] + [code[1]], 4)
+
+    assert call_inputs == []
+    assert search_misses == ["C01 en", "C01 he"]
+
+
+@pytest.mark.parametrize(
+    ("part_numbers", "expected"), [([1, 2], "multi_hit"), ([1, 9], "partial"), ([], "negative")]
+)
+def test_the_run_name_says_how_much_of_the_requirement_was_found(
+    part_numbers: list[int], expected: str
+) -> None:
+    code = [make_chunk("a.py", number) for number in range(10)]
+
+    call_inputs, _ = build_ranked(make_ranked_item(part_numbers), code, code[:4], 4)
+
+    assert {call_input.run_name for call_input in call_inputs} == {expected}
+
+
+def test_the_other_half_of_a_split_function_counts_as_found_by_the_search() -> None:
+    halves = [
+        CodeChunk(
+            path="a.py", symbol_name=None, kind="window", start_line=line, end_line=line, text=text
+        )
+        for line, text in ((1, "first half"), (2, "other half"))
+    ]
+    part = ChunkReference("a.py", None, "first half", ("other half",))
+    item = GateItem("C01", False, "a.py", (part,), {"en": "text", "he": "text"})
+
+    call_inputs, search_misses = build_ranked(item, halves, [halves[1]], 1)
+
+    assert [call_input.run_name for call_input in call_inputs] == ["hit", "hit"]
+    assert search_misses == []
+
+
+def test_ranked_chunks_are_shown_in_a_shuffled_order_that_repeats() -> None:
+    """The place in the prompt must not tell the model which chunk the search liked best."""
+    code = [make_chunk("a.py", number) for number in range(20)]
+
+    first_run, _ = build_ranked(make_ranked_item([0]), code, code, 20)
+    second_run, _ = build_ranked(make_ranked_item([0]), code, code, 20)
+
+    assert list(first_run[0].chunks) != code
+    assert first_run == second_run
+
+
+def test_a_codebase_smaller_than_the_chunk_count_is_shown_whole() -> None:
+    code = [make_chunk("a.py", number) for number in range(3)]
+
+    call_inputs, _ = build_ranked(make_ranked_item([0]), code, code, 20)
+
+    assert set(call_inputs[0].chunks) == set(code)
+
+
+def test_a_ranking_of_other_code_is_refused() -> None:
+    code = [make_chunk("a.py", number) for number in range(3)]
+
+    with pytest.raises(ValueError, match="not in this codebase"):
+        build_ranked(make_ranked_item([0]), code, [make_chunk("gone.py", 0)], 3)
+
+
+def test_multi_chunk_requirements_are_asked_last() -> None:
+    code = [make_chunk("a.py", number) for number in range(4)]
+    names = [name_chunk(chunk) for chunk in code]
+    multi = make_ranked_item([0, 1])
+    single = GateItem("C02", False, "a.py", (ChunkReference("a.py", "function_2"),), multi.texts)
+    ranking = SearchRanking(
+        "model", 50, {key: {"en": names, "he": names} for key in ("C01", "C02")}
+    )
+
+    call_inputs, _ = build_ranked_call_inputs(
+        [multi, single], {"code": {"a.py": code}}, {"C01": "code", "C02": "code"}, ranking, 1, 4
+    )
+
+    assert [call_input.item_id for call_input in call_inputs] == ["C02", "C02", "C01", "C01"]
+
+
+def test_a_ranking_file_is_read_back_only_for_its_own_pairs(tmp_path: Path) -> None:
+    pairs_path = tmp_path / "pairs.json"
+    pairs_path.write_text("{}", encoding="utf-8")
+    ranking_path = tmp_path / "ranking.json"
+    stored = {
+        "model": "model",
+        "pairs_sha256": hash_pairs_file(pairs_path),
+        "depth": 50,
+        "rankings": {"C01": {"en": [["a.py", None, "hash"]]}},
+    }
+    ranking_path.write_text(json.dumps(stored), encoding="utf-8")
+
+    ranking = read_search_ranking(ranking_path, pairs_path)
+
+    assert ranking.rankings == {"C01": {"en": [("a.py", None, "hash")]}}
+    pairs_path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="was not made for"):
+        read_search_ranking(ranking_path, pairs_path)
