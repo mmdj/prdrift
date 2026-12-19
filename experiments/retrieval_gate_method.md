@@ -321,3 +321,36 @@ The gate is closed. The decision and its numbers are in ADR-0025.
   are built, so the answer is true, but the model did not see all of the code: a half-built one could
   get `DONE` the same way. The rule does not measure this, and four calls are too few for a share.
 - Not judged: the voyage-4 search, and set (b) at k = 20.
+
+## 10. The search as the product will run it (DRIFT-95 Part 2, 2026-12-18/19)
+
+**Keyword filter.** The LLM's keywords are kept only when they name something in the code (rules written
+before the run, Jira DRIFT-95 "Decisions"): every word part of a keyword (`split_into_words()`) must be a
+word of the compared code; a part found in more than 25% of the chunks of the pair's whole codebase is
+generic and ignored; a keyword of generic parts only is dropped; a query left without keywords is the
+English text alone. Two comparisons, the search itself always over the whole codebase: (1) the whole
+codebase, (2) a PR simulation, only the files that hold the right chunks.
+
+- Kept: dev pairs 190 / 183 of 209 keywords against the codebase, 152 / 142 against the files (en / he);
+  set (b) 113 / 111 of 163 / 161 and 97 / 94. No query lost all its keywords.
+- recall@20 (en / he), no filter -> codebase -> files: Qwen3 dev 1.00 everywhere, set (b) 1.00 everywhere;
+  voyage-4 1.00 everywhere on both sets; bge-m3 dev 1.00 -> 1.00 -> 1.00 / 0.95 -> 0.95 -> 0.95, set (b)
+  1.00 everywhere.
+- **Rule passed:** the filter lowers recall@20 for no model, set, language or comparison, so DRIFT-49 may
+  use it as a config switch.
+- **No gain shown:** at 5 and 10 chunks it is neutral for Qwen3 and voyage-4 and hurts bge-m3 against the
+  files (dev recall@5 0.95 -> 0.85 in both languages; set (b) Hebrew recall@5 0.78 -> 0.67 in both
+  comparisons). The sets are small, and in the files comparison the files were picked by the right answer.
+- Reports: `code_retrieval_20261218T154538Z` (dev, local models), `T154605Z` (set (b), local),
+  `T154734Z` and `T154841Z` (voyage-4).
+
+**Qwen3 through Cloudflare** (ADR-0025, decision 7). `CloudflareEmbedder` with `QWEN3_ON_CLOUDFLARE`:
+requirements as `queries` with the measured instruction, code as `documents`, at most 32 texts a request.
+
+- recall@20 1.00 / 1.00 on the dev pairs and on set (b), the same count as the local weights. Every other
+  number matched too: MRR 0.95 / 0.94 on the dev pairs, recall@5 0.78 / 0.78 on set (b), and the same
+  requirements (B03, B17) at the same places outside the top 5. **Check passed: the free mode keeps
+  Qwen3.**
+- Time: 17.8-18.3 s per 300 chunks (the estimate was about 12 s; the local model takes 464 s on the
+  owner's CPU). List price about $1-2 per 1,000 PRs of that size; free within the daily allowance.
+- Reports: `code_retrieval_20261219T062106Z` (dev), `T062126Z` (set (b)).

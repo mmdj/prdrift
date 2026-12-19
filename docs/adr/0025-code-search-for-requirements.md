@@ -1,7 +1,8 @@
 # ADR-0025 — Code for a requirement is found by dense search with keyword queries, 20 chunks, and a model per mode
 
 **Date:** 2026-12-16 · **Status:** accepted (owner, 2026-12-16) · **PRD:** F-10, NFR-7, NFR-11 ·
-**Amended:** 2026-12-17 (the judge on real search results confirms 20 chunks) ·
+**Amended:** 2026-12-17 (the judge on real search results confirms 20 chunks), 2026-12-19
+(Qwen3 through Cloudflare checked, keyword filter measured) ·
 **Related:** ADR-0015 (large PR diff), ADR-0022 (default embedding model), ADR-0023 (embedder on
 the server), ADR-0024 (`MISSING` with a reason)
 
@@ -72,6 +73,19 @@ search missed no requirement completely, so every one was asked.
   Here the answer happens to be true, because the code does implement both requirements. But the
   model did not see all of it, so a requirement that is only half built could get `DONE` the same way.
   The rule does not measure this, and four calls are too few for a share.
+
+**Amendment (2026-12-19): the search as the product will run it.**
+
+- **Qwen3 through Cloudflare gives the same search as the local weights** (decision 7): recall@20 1.00 in
+  both languages on the dev pairs and on set (b), with the same places of the right chunks, so the free
+  mode keeps Qwen3. It takes 17.8-18.3 s per 300 chunks, not the estimated 12 s, still far below the
+  300 s limit. The adapter change named under Consequences is built: `CloudflareEmbedder` sends Qwen3
+  requirements as queries with the measured instruction and code as documents, at most 32 texts a request.
+- **Dropping keywords that are not names in the code** lowers recall@20 for no model, set or language,
+  compared with the whole codebase or with the files that hold the code. It may be a configuration
+  switch. It shows no gain either, and with bge-m3 it lowers recall@5 against the files (0.95 -> 0.85 on
+  the dev pairs), so it is not a reason to change the decisions. The method is in
+  `experiments/retrieval_gate_method.md`, section 10.
 
 **What the numbers do not prove.**
 
