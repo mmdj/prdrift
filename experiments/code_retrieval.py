@@ -20,7 +20,7 @@ their SHA-256).
 A setup is one embedding model, one chunk-text format and one query variant:
 - models: local sentence-transformers models (bge-m3, Qwen3-Embedding-0.6B with its query task
   line), bge-m3 on Cloudflare ("cloudflare:@cf/baai/bge-m3") and Voyage ("voyage:voyage-code-4",
-  "voyage:voyage-4", key VOYAGE_API_KEY); see retrieval_models.py;
+  "voyage:voyage-4", key PRDRIFT_VOYAGE_API_KEY); see voyage_embedder.py in src;
 - formats: "raw" (the code as it is) and "header" (a first line "path :: symbol", then the code);
 - query variants: "original" (as written), "english" (translated by the LLM; English stays as
   it is) and "keywords" (English + likely code names from the LLM, query_rewrite.py); two more keep
@@ -68,6 +68,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+from pydantic import SecretStr
 
 from experiments.embedding_models import (
     LOCAL_MODEL_SETTINGS,
@@ -93,19 +94,12 @@ from experiments.miss_cost import (
 )
 from experiments.query_rewrite import RewriteResults, rewrite_queries
 from experiments.retrieval_models import (
-    CHARACTERS_PER_TOKEN,
     QUERY_INSTRUCTIONS,
     QWEN3_EMBEDDING_MODEL,
     RERANK_DEPTH,
-    VOYAGE_API_KEY_VARIABLE,
-    VOYAGE_FREE_TIER,
-    VOYAGE_MODEL_PREFIX,
     VOYAGE_RERANKER_MODEL,
-    VOYAGE_TIERS,
     InstructedQueryEmbedder,
     RerankScores,
-    VoyageEmbedder,
-    VoyageLimits,
     VoyageReranker,
     make_safe_file_part,
     rerank_top,
@@ -134,6 +128,15 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     LoadedModel,
     SentenceTransformersEmbedder,
     TextEncoder,
+)
+from prdrift.adapters.retrieval.voyage_embedder import (
+    CHARACTERS_PER_TOKEN,
+    VOYAGE_API_KEY_VARIABLE,
+    VOYAGE_FREE_TIER,
+    VOYAGE_MODEL_PREFIX,
+    VOYAGE_TIERS,
+    VoyageEmbedder,
+    VoyageLimits,
 )
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
 from prdrift.application.embedder import Embedder, TextRole, rank_by_similarity
@@ -1030,13 +1033,13 @@ def open_cloudflare_model(
 
 def open_voyage_model(model_name: str, limits: VoyageLimits = VOYAGE_FREE_TIER) -> ModelSource:
     """Return a Voyage model: chunks as documents, requirements as queries."""
-    api_key = read_api_key(VOYAGE_API_KEY_VARIABLE)
-    passage_embedder = VoyageEmbedder(api_key, model_name, input_type="document", limits=limits)
+    api_key = SecretStr(read_api_key(VOYAGE_API_KEY_VARIABLE))
+    passage_embedder = VoyageEmbedder(api_key, model_name, text_role="passage", limits=limits)
     return ModelSource(
         model_name=model_name,
         revision=passage_embedder.model_revision,
         passage_embedder=passage_embedder,
-        query_embedder=VoyageEmbedder(api_key, model_name, input_type="query", limits=limits),
+        query_embedder=VoyageEmbedder(api_key, model_name, text_role="query", limits=limits),
         is_remote=True,
     )
 

@@ -23,7 +23,10 @@ from fastapi import FastAPI
 
 from prdrift import config
 from prdrift.adapters.llm.factory import make_llm_client
-from prdrift.adapters.retrieval.factory import check_embedder_settings
+from prdrift.adapters.retrieval.factory import (
+    check_code_search_settings,
+    check_embedder_settings,
+)
 from prdrift.adapters.storage.factory import make_delivery_log
 from prdrift.entrypoints.api import checks, health, webhooks
 from prdrift.entrypoints.api.dependencies import get_settings, get_snapshot_store
@@ -49,6 +52,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The embedder too: an unknown PRDRIFT_EMBEDDER, or cloudflare without its two keys, stops the
     # server here (ADR-0023 point 1). Nothing is built: the local model loads on its first text.
     check_embedder_settings()
+    # And the code search: an unknown PRDRIFT_CODE_SEARCH_MODE, or the paid mode without
+    # PRDRIFT_VOYAGE_API_KEY, stops the server here, not the first PR it checks.
+    check_code_search_settings()
     # Deliveries older than 30 days no longer matter: GitHub repeats one within days. Once per
     # start is enough while the server is restarted often (M2); the file storage keeps a fixed
     # number of ids instead and deletes nothing here. With Postgres this is the first query, so a

@@ -6,12 +6,19 @@ import pytest
 
 from prdrift.domain.code_chunks import (
     CodeChunk,
+    count_utf8_bytes,
     has_code_text,
+    make_search_header,
+    make_search_text,
     split_into_line_windows,
     split_into_lines,
     split_long_chunk,
     split_long_chunks,
 )
+
+# Qwen3 on Cloudflare reads at most 8,192 UTF-8 bytes per text (ADR-0023 point 5).
+MAX_SEARCH_TEXT_BYTES = 8_192
+MAX_CHUNK_CHARACTERS = 4_000
 
 
 def make_numbered_text(line_count: int) -> str:
@@ -149,3 +156,124 @@ def test_cutting_many_chunks_keeps_their_order():
     pieces = split_long_chunks([first, second], 6)
 
     assert [piece.text for piece in pieces] == ["a = 1", "b = 2", "c = 3"]
+
+
+# --- The UTF-8 byte limit of the search text ----------------------------------------------------
+
+# A CJK letter is 3 bytes in UTF-8, a Hebrew letter 2 and an emoji 4.
+CJK_LETTER = "\u6f22"
+HEBREW_LETTER = "\u05d0"
+EMOJI = "\U0001f600"
+
+
+def assert_fits(pieces: list[CodeChunk], max_bytes: int = MAX_SEARCH_TEXT_BYTES) -> None:
+    for piece in pieces:
+        assert len(piece.text) <= MAX_CHUNK_CHARACTERS
+        assert count_utf8_bytes(make_search_text(piece)) <= max_bytes
+
+
+def test_the_search_text_is_the_header_line_then_the_code():
+    chunk = make_chunk("return 1")
+
+    assert make_search_text(chunk) == "src/billing.py :: Invoice.total\nreturn 1"
+
+
+def test_top_level_code_gets_top_level_in_its_header():
+    chunk = make_chunk("import os").model_copy(update={"symbol_name": None})
+
+    assert make_search_header(chunk) == "src/billing.py :: top level"
+
+
+def test_a_cjk_chunk_under_the_character_cap_but_over_the_bytes_is_split():
+    # The probe of 2026-12-19: 3,026 characters of CJK text, 9,051 bytes with its header.
+    lines = [f"# {CJK_LETTER * 59}" for _ in range(50)]
+    chunk = make_chunk("\n".join(lines), start_line=7)
+    assert len(chunk.text) < MAX_CHUNK_CHARACTERS
+    assert count_utf8_bytes(make_search_text(chunk)) > MAX_SEARCH_TEXT_BYTES
+
+    pieces = split_long_chunk(chunk, MAX_CHUNK_CHARACTERS, MAX_SEARCH_TEXT_BYTES)
+
+    assert len(pieces) == 2
+    assert_fits(pieces)
+    # Cut at line borders: nothing lost, line numbers still match the text.
+    assert "\n".join(piece.text for piece in pieces) == chunk.text
+    assert pieces[0].start_line == 7
+    assert pieces[-1].end_line == chunk.end_line
+    for earlier, later in pairwise(pieces):
+        assert later.start_line == earlier.end_line + 1
+
+
+def test_an_emoji_chunk_under_the_character_cap_fits_the_bytes():
+    lines = [f"x = '{EMOJI * 75}'" for _ in range(48)]
+    chunk = make_chunk("\n".join(lines))
+    assert len(chunk.text) <= MAX_CHUNK_CHARACTERS
+    assert count_utf8_bytes(make_search_text(chunk)) > MAX_SEARCH_TEXT_BYTES
+
+    pieces = split_long_chunk(chunk, MAX_CHUNK_CHARACTERS, MAX_SEARCH_TEXT_BYTES)
+
+    assert len(pieces) == 2
+    assert_fits(pieces)
+    assert "\n".join(piece.text for piece in pieces) == chunk.text
+
+
+def test_a_hebrew_function_at_the_character_cap_is_split_for_its_hebrew_name():
+    # Hebrew is 2 bytes a letter, so 4,000 characters of it alone fit 8,192 bytes; the Hebrew
+    # name in the header line is what pushes the search text over.
+    lines = [f"# {HEBREW_LETTER * 78}" for _ in range(49)]
+    chunk = make_chunk("\n".join(lines)).model_copy(update={"symbol_name": HEBREW_LETTER * 200})
+    assert len(chunk.text) <= MAX_CHUNK_CHARACTERS
+    assert count_utf8_bytes(chunk.text) < MAX_SEARCH_TEXT_BYTES
+    assert count_utf8_bytes(make_search_text(chunk)) > MAX_SEARCH_TEXT_BYTES
+
+    pieces = split_long_chunk(chunk, MAX_CHUNK_CHARACTERS, MAX_SEARCH_TEXT_BYTES)
+
+    assert len(pieces) == 2
+    assert_fits(pieces)
+    assert all(piece.symbol_name == HEBREW_LETTER * 200 for piece in pieces)
+
+
+def test_a_single_line_over_the_bytes_is_cut_between_characters():
+    line = (CJK_LETTER + EMOJI + "a") * 1_000  # 8,000 bytes of mixed sizes in one line
+    chunk = make_chunk(line)
+
+    pieces = split_long_chunk(chunk, MAX_CHUNK_CHARACTERS, 2_000)
+
+    assert len(pieces) > 1
+    assert_fits(pieces, max_bytes=2_000)
+    # No character was cut in half: the parts put together are the line again.
+    assert "".join(piece.text for piece in pieces) == line
+    assert all(piece.start_line == piece.end_line == 1 for piece in pieces)
+
+
+def test_ascii_chunks_are_cut_as_before_by_characters_only():
+    lines = [f"    value_{number} = {number}" for number in range(300)]
+    chunk = make_chunk("\n".join(lines))
+
+    with_bytes = split_long_chunk(chunk, MAX_CHUNK_CHARACTERS, MAX_SEARCH_TEXT_BYTES)
+
+    # 4,000 ASCII characters are 4,000 bytes: the byte limit changes nothing.
+    assert with_bytes == split_long_chunk(chunk, MAX_CHUNK_CHARACTERS)
+
+
+def test_a_very_long_path_still_leaves_room_for_code():
+    chunk = make_chunk("a = 1\nb = 2").model_copy(update={"path": CJK_LETTER * 5_000 + ".py"})
+
+    pieces = split_long_chunk(chunk, MAX_CHUNK_CHARACTERS, MAX_SEARCH_TEXT_BYTES)
+
+    assert [piece.text for piece in pieces] == ["a = 1\nb = 2"]
+    assert_fits(pieces)
+
+
+def test_a_byte_limit_without_room_for_a_character_is_refused():
+    with pytest.raises(ValueError, match="leaves no room for code"):
+        split_long_chunk(make_chunk("a = 1"), 100, 30)
+
+
+def test_many_chunks_are_cut_by_bytes_in_order():
+    first = make_chunk(CJK_LETTER * 10 + "\n" + CJK_LETTER * 10)
+    second = make_chunk("c = 3")
+    header_bytes = count_utf8_bytes(make_search_header(first)) + 1
+
+    pieces = split_long_chunks([first, second], 100, header_bytes + 30)
+
+    assert [piece.text for piece in pieces] == [CJK_LETTER * 10, CJK_LETTER * 10, "c = 3"]

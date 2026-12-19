@@ -161,12 +161,14 @@ def chunk_source_file(
     path: str,
     text: str,
     max_chunk_characters: int = DEFAULT_MAX_CHUNK_CHARACTERS,
+    max_search_text_bytes: int | None = None,
 ) -> list[CodeChunk]:
     """Return the chunks of one source file in file order; never raises for any language or text.
 
     A known language is cut at its functions, classes and methods. A file in a language without a
     grammar or a row in DEFINITION_KINDS, or text with a syntax error, is cut into windows of
-    lines. Every chunk is at most max_chunk_characters long.
+    lines. Every chunk is at most max_chunk_characters long; with max_search_text_bytes (the
+    embedder's max_text_bytes) its search text with the header line fits that many UTF-8 bytes.
     """
     # The pack reads the path as UTF-8; a lone surrogate (a byte git could not decode) would make
     # that raise, so it becomes "?" first. Only the suffix matters here.
@@ -180,7 +182,7 @@ def chunk_source_file(
         chunks = split_into_line_windows(
             path, text, DEFAULT_WINDOW_LINES, DEFAULT_WINDOW_OVERLAP_LINES
         )
-    return split_long_chunks(chunks, max_chunk_characters)
+    return split_long_chunks(chunks, max_chunk_characters, max_search_text_bytes)
 
 
 def cut_at_definitions(path: str, text: str, language_name: str) -> list[CodeChunk] | None:

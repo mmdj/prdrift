@@ -296,7 +296,7 @@ def test_a_pull_request_with_no_chunks_embeds_nothing():
     index = embed_pull_request_chunks([], embedder)
 
     assert embedder.calls == []
-    assert index.find_nearest(embedder.make_vector("anything"), limit=5) == []
+    assert index.find_nearest(embedder.make_vector("anything"), 5, embedder.model_name) == []
 
 
 def test_equal_chunks_of_one_run_are_embedded_once():
@@ -352,7 +352,7 @@ def test_the_search_returns_the_most_similar_chunk_first():
     chunks = [make_pull_request_chunk(f"value_{number} = {number}", False) for number in range(4)]
     index = embed_pull_request_chunks(chunks, embedder)
 
-    found = index.find_nearest(embedder.make_vector("value_2 = 2"), limit=2)
+    found = index.find_nearest(embedder.make_vector("value_2 = 2"), 2, embedder.model_name)
 
     assert len(found) == 2
     assert found[0].pull_request_chunk.chunk.text == "value_2 = 2"
@@ -366,21 +366,21 @@ def test_a_changed_chunk_wins_a_tie_even_when_it_comes_later_in_the_file():
     changed = make_pull_request_chunk("def total(): pass", True, path="b.py")
     index = embed_pull_request_chunks([unchanged, changed], embedder)
 
-    found = index.find_nearest(embedder.make_vector("def total(): pass"), limit=2)
+    found = index.find_nearest(embedder.make_vector("def total(): pass"), 2, embedder.model_name)
 
     assert [result.pull_request_chunk.chunk.path for result in found] == ["b.py", "a.py"]
 
 
 def test_the_search_limit_must_be_at_least_one():
-    index = PullRequestCodeIndex([], [])
+    index = PullRequestCodeIndex([], [], "some-model")
 
     with pytest.raises(ValueError, match="limit"):
-        index.find_nearest([1.0, 0.0], limit=0)
+        index.find_nearest([1.0, 0.0], 0, "some-model")
 
 
 def test_the_index_refuses_a_different_number_of_chunks_and_vectors():
     with pytest.raises(ValueError, match="exactly one vector"):
-        PullRequestCodeIndex([make_pull_request_chunk("a = 1", False)], [])
+        PullRequestCodeIndex([make_pull_request_chunk("a = 1", False)], [], "some-model")
 
 
 # --- OQ-11: nothing of the code is stored ---
@@ -404,3 +404,21 @@ def test_the_module_imports_no_store():
     }
     assert imported_modules & store_modules == set()
     assert not any(module.startswith("prdrift.adapters") for module in imported_modules)
+
+
+def test_the_index_keeps_the_model_of_its_vectors():
+    embedder = FakeEmbedder(model_name="cloudflare:@cf/qwen/qwen3-embedding-0.6b")
+
+    index = embed_pull_request_chunks([make_pull_request_chunk("a = 1", False)], embedder)
+
+    assert index.model_name == "cloudflare:@cf/qwen/qwen3-embedding-0.6b"
+
+
+def test_a_question_of_another_model_is_refused_even_with_the_same_vector_size():
+    # Qwen3 and voyage-4 both give vectors of 1024 numbers: only the model name tells them apart.
+    chunk_embedder = FakeEmbedder(model_name="cloudflare:@cf/qwen/qwen3-embedding-0.6b")
+    question_embedder = FakeEmbedder(model_name="voyage:voyage-4")
+    index = embed_pull_request_chunks([make_pull_request_chunk("a = 1", False)], chunk_embedder)
+
+    with pytest.raises(ValueError, match="voyage:voyage-4 with chunks embedded with cloudflare"):
+        index.find_nearest(question_embedder.make_vector("a = 1"), 1, question_embedder.model_name)

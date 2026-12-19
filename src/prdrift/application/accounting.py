@@ -355,6 +355,7 @@ class AccountedEmbedder(Embedder):
         self.run_id = run_id
         self.provider = embedder.provider
         self.model_name = embedder.model_name
+        self.max_text_bytes = embedder.max_text_bytes
         self.call_count = 0
         self.text_count = 0
         self.input_tokens: int | None = 0

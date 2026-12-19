@@ -25,6 +25,18 @@ class EmbeddingsNotInstalledError(Exception):
     """
 
 
+# A remote service's own error text is shown up to this length in an EmbeddingServiceError.
+MAX_ERROR_TEXT_CHARACTERS = 200
+
+
+def make_one_line(text: str) -> str:
+    """Return a service's error text on one line, cut to MAX_ERROR_TEXT_CHARACTERS."""
+    one_line = " ".join(text.split())
+    if len(one_line) > MAX_ERROR_TEXT_CHARACTERS:
+        return one_line[:MAX_ERROR_TEXT_CHARACTERS] + "..."
+    return one_line
+
+
 class EmbeddingServiceError(Exception):
     """A remote embedding service gave no vectors: a bad token, a limit, an outage or a bad answer.
 
@@ -82,6 +94,10 @@ class Embedder(Protocol):
     # The model the vectors come from. Vectors of different models can never be compared, so it is
     # stored next to every vector.
     model_name: str
+    # The longest text in UTF-8 bytes the model reads without cutting it, when that limit is
+    # enforced before sending; None when there is none or the provider refuses a long text itself.
+    # The code chunker cuts chunks to it (split_long_chunks), so no chunk is refused or cut.
+    max_text_bytes: int | None = None
 
     @property
     @abstractmethod
@@ -126,6 +142,33 @@ class Embedder(Protocol):
             vectors=vectors,
             usage=EmbeddingUsage(text_count=count_texts_to_embed(texts), input_tokens=None),
         )
+
+
+@dataclass(frozen=True)
+class SearchEmbedders:
+    """The two embedders of one search: one for the questions, one for the texts searched in.
+
+    A model such as Qwen3 or voyage-4 embeds a question differently from a text, so a search needs
+    one embedder per role, and both must be the same model: vectors of two models never compare.
+    """
+
+    query_embedder: Embedder
+    passage_embedder: Embedder
+
+    def __post_init__(self) -> None:
+        """Refuse two embedders of different models or revisions."""
+        query_model = (self.query_embedder.model_name, self.query_embedder.model_revision)
+        passage_model = (self.passage_embedder.model_name, self.passage_embedder.model_revision)
+        if query_model != passage_model:
+            raise ValueError(
+                f"the query and passage embedders of one search must be one model, got "
+                f"{query_model[0]} ({query_model[1]}) and {passage_model[0]} ({passage_model[1]})"
+            )
+
+    def close(self) -> None:
+        """Close both embedders."""
+        self.query_embedder.close()
+        self.passage_embedder.close()
 
 
 def check_vectors(

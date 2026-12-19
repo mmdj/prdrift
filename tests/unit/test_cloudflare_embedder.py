@@ -21,7 +21,9 @@ from prdrift.adapters.retrieval.cloudflare_embedder import (
     CloudflareEmbedder,
     split_into_batches,
 )
+from prdrift.adapters.retrieval.tree_sitter_chunker import chunk_source_file
 from prdrift.application.embedder import BadVectorError, EmbeddingServiceError, VectorSizeError
+from prdrift.domain.code_chunks import count_utf8_bytes, make_search_text
 
 API_TOKEN = "test-token-not-real-0123456789"
 ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
@@ -551,3 +553,28 @@ def test_bge_m3_has_no_byte_limit_of_its_own():
     make_embedder(service).embed(["x" * (QWEN3_MAX_TEXT_BYTES + 1)])
 
     assert len(service.requests) == 1
+
+
+def test_a_cjk_file_cut_to_the_qwen3_byte_limit_is_embedded_whole():
+    # One function of 3,026 CJK characters: under the 4,000-character cap, but 9,051 bytes with
+    # its header line, which Qwen3 would refuse together with every other chunk of the call.
+    body = "\n".join(f"    # {'\u6f22' * 56}" for _ in range(50))
+    source = f"def describe_order():\n{body}\n    return None\n"
+    service = FakeWorkersAI()
+    embedder = make_qwen3_embedder(service, "passage")
+    chunks = chunk_source_file("src/orders.py", source)
+    assert any(count_utf8_bytes(make_search_text(chunk)) > QWEN3_MAX_TEXT_BYTES for chunk in chunks)
+    with pytest.raises(EmbeddingServiceError, match="nothing was sent"):
+        embedder.embed([make_search_text(chunk) for chunk in chunks])
+
+    fitted_chunks = chunk_source_file(
+        "src/orders.py", source, max_search_text_bytes=embedder.max_text_bytes
+    )
+    vectors = embedder.embed([make_search_text(chunk) for chunk in fitted_chunks])
+
+    assert len(vectors) == len(fitted_chunks) > len(chunks)
+    assert all(
+        count_utf8_bytes(text) <= QWEN3_MAX_TEXT_BYTES
+        for batch in service.sent_texts()
+        for text in batch
+    )

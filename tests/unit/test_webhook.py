@@ -700,6 +700,17 @@ def test_server_start_deletes_old_deliveries(monkeypatch):
     assert delivery_log.clean_up_count == 1
 
 
+def test_server_start_stops_on_the_paid_code_search_without_its_key(monkeypatch):
+    monkeypatch.setattr(api_app_module, "make_delivery_log", lambda storage, data_dir: None)
+    monkeypatch.setenv("PRDRIFT_CODE_SEARCH_MODE", "paid")
+    monkeypatch.delenv("PRDRIFT_VOYAGE_API_KEY", raising=False)
+
+    expected_error = "PRDRIFT_CODE_SEARCH_MODE=paid: PRDRIFT_VOYAGE_API_KEY"
+    # "with" runs the startup code (lifespan), which raises before the server takes a request.
+    with pytest.raises(ValueError, match=expected_error), TestClient(app):
+        pass
+
+
 MERGE_COMMIT_SHA = "c" * 40
 
 

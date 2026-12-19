@@ -4,7 +4,8 @@ Retrieval compares a requirement with pieces of code, not with whole files: a wh
 many topics, and a long text is slow to embed. The best piece is one function, class or method,
 which a syntax tree gives (adapters/retrieval/tree_sitter_chunker.py, ADR-0008). This module holds
 the chunk itself and the two rules that need no parser: windows of lines for a file that cannot be
-parsed, and cutting a chunk that is too long for the embedding model.
+parsed, and cutting a chunk that is too long for the embedding model, in characters and in the
+UTF-8 bytes of its search text.
 """
 
 from collections.abc import Sequence
@@ -21,6 +22,12 @@ ChunkKind = Literal["function", "method", "class", "top_level", "window"]
 # before, so a function cut by a window border is still whole in one of the two windows.
 DEFAULT_WINDOW_LINES = 60
 DEFAULT_WINDOW_OVERLAP_LINES = 10
+
+# The longest "path :: symbol" line before a chunk's code in its search text. Real headers are far
+# shorter; the cap keeps room for code under a byte limit even for a path of thousands of letters.
+MAX_SEARCH_HEADER_CHARACTERS = 300
+# A character is at most 4 bytes in UTF-8, so a byte limit below that cannot hold every character.
+MAX_CHARACTER_BYTES = 4
 
 
 class CodeChunk(BaseModel, frozen=True):
@@ -135,22 +142,91 @@ def split_into_line_windows(
     return windows
 
 
-def split_long_chunk(chunk: CodeChunk, max_characters: int) -> list[CodeChunk]:
-    """Return the chunk cut at line borders into pieces of at most max_characters characters.
+def count_utf8_bytes(text: str) -> int:
+    """Return the size of a text in UTF-8 bytes, as it is sent (a lone surrogate counts as "?")."""
+    return len(text.encode("utf-8", errors="replace"))
 
-    The embedding model reads only a limited input and drops the rest without an error, so a long
-    function would be judged by its first part only. A single line longer than the limit (such as
-    minified code) is cut inside the line, since no line border is left to cut at.
+
+def make_search_header(chunk: CodeChunk) -> str:
+    """Return the "path :: symbol" line put before a chunk's code when it is embedded for search.
+
+    The retrieval gate measured this header format (ADR-0025). The line is cut to
+    MAX_SEARCH_HEADER_CHARACTERS, so a very long path still leaves room for the code.
+    """
+    header = f"{chunk.path} :: {chunk.symbol_name or 'top level'}"
+    return header[:MAX_SEARCH_HEADER_CHARACTERS]
+
+
+def make_search_text(chunk: CodeChunk) -> str:
+    """Return the text a chunk is embedded as for code search: its header line, then its code."""
+    return f"{make_search_header(chunk)}\n{chunk.text}"
+
+
+def cut_line(line: str, max_characters: int, max_bytes: int | None) -> list[str]:
+    """Return one line cut into parts of at most max_characters characters and max_bytes bytes.
+
+    It cuts between characters, never inside one: a Hebrew letter is 2 bytes, a CJK letter 3 and
+    an emoji 4, and a half of one is not text.
+    """
+    parts: list[str] = []
+    part_characters: list[str] = []
+    part_bytes = 0
+    for character in line:
+        character_bytes = count_utf8_bytes(character)
+        is_too_long = len(part_characters) == max_characters
+        is_too_big = max_bytes is not None and part_bytes + character_bytes > max_bytes
+        if part_characters and (is_too_long or is_too_big):
+            parts.append("".join(part_characters))
+            part_characters = []
+            part_bytes = 0
+        part_characters.append(character)
+        part_bytes += character_bytes
+    if part_characters:
+        parts.append("".join(part_characters))
+    return parts
+
+
+def find_code_byte_limit(chunk: CodeChunk, max_search_text_bytes: int | None) -> int | None:
+    """Return how many UTF-8 bytes of code fit next to the chunk's header line, or None."""
+    if max_search_text_bytes is None:
+        return None
+    # The header line and the line end after it.
+    header_bytes = count_utf8_bytes(make_search_header(chunk)) + 1
+    max_code_bytes = max_search_text_bytes - header_bytes
+    if max_code_bytes < MAX_CHARACTER_BYTES:
+        raise ValueError(
+            f"max_search_text_bytes {max_search_text_bytes} leaves no room for code "
+            f"after a header of {header_bytes} bytes"
+        )
+    return max_code_bytes
+
+
+def split_long_chunk(
+    chunk: CodeChunk, max_characters: int, max_search_text_bytes: int | None = None
+) -> list[CodeChunk]:
+    """Return the chunk cut at line borders into pieces that fit the embedding model.
+
+    Each piece has at most max_characters characters, and with max_search_text_bytes its search
+    text (header line and code, make_search_text) has at most that many UTF-8 bytes. A model may
+    drop the rest of a long text without an error, so a long function would be judged by its first
+    part only; Qwen3 on Cloudflare refuses it, and with it every chunk of the PR. A single line
+    over a limit (such as minified code) is cut inside the line, since no line border is left.
     """
     if max_characters < 1:
         raise ValueError(f"max_characters must be at least 1, got {max_characters}")
-    if len(chunk.text) <= max_characters:
+    max_code_bytes = find_code_byte_limit(chunk, max_search_text_bytes)
+
+    def fits(length: int, byte_count: int) -> bool:
+        return length <= max_characters and (max_code_bytes is None or byte_count <= max_code_bytes)
+
+    if fits(len(chunk.text), count_utf8_bytes(chunk.text)):
         return [chunk]
 
     pieces: list[CodeChunk] = []
     piece_lines: list[str] = []
-    # The length of "\n".join(piece_lines), kept as lines are added rather than joined every time.
+    # The length and bytes of "\n".join(piece_lines), kept as lines are added, not joined each time.
     piece_length = 0
+    piece_bytes = 0
     piece_start_line = chunk.start_line
 
     def add_piece(text: str, start_line: int, end_line: int) -> None:
@@ -162,28 +238,33 @@ def split_long_chunk(chunk: CodeChunk, max_characters: int) -> list[CodeChunk]:
             )
 
     for line_number, line in enumerate(split_into_lines(chunk.text), start=chunk.start_line):
+        line_bytes = count_utf8_bytes(line)
         # The piece is full when this line, with the line end before it, would not fit.
-        if piece_lines and piece_length + 1 + len(line) > max_characters:
+        if piece_lines and not fits(piece_length + 1 + len(line), piece_bytes + 1 + line_bytes):
             add_piece("\n".join(piece_lines), piece_start_line, line_number - 1)
             piece_lines = []
-        if len(line) > max_characters:
-            for offset in range(0, len(line), max_characters):
-                add_piece(line[offset : offset + max_characters], line_number, line_number)
+        if not fits(len(line), line_bytes):
+            for part in cut_line(line, max_characters, max_code_bytes):
+                add_piece(part, line_number, line_number)
             continue
         if piece_lines:
             piece_length += 1 + len(line)
+            piece_bytes += 1 + line_bytes
         else:
             piece_start_line = line_number
             piece_length = len(line)
+            piece_bytes = line_bytes
         piece_lines.append(line)
     if piece_lines:
         add_piece("\n".join(piece_lines), piece_start_line, chunk.end_line)
     return pieces
 
 
-def split_long_chunks(chunks: list[CodeChunk], max_characters: int) -> list[CodeChunk]:
-    """Return every chunk cut to at most max_characters characters, in the same order."""
+def split_long_chunks(
+    chunks: list[CodeChunk], max_characters: int, max_search_text_bytes: int | None = None
+) -> list[CodeChunk]:
+    """Return every chunk cut to fit max_characters and max_search_text_bytes, in the same order."""
     pieces = []
     for chunk in chunks:
-        pieces.extend(split_long_chunk(chunk, max_characters))
+        pieces.extend(split_long_chunk(chunk, max_characters, max_search_text_bytes))
     return pieces

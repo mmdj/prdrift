@@ -1,4 +1,7 @@
-"""Tests for the Voyage embedder, the query task line and the rerankers of the retrieval experiments."""
+"""Tests for the query task line and the rerankers of the retrieval experiments.
+
+The Voyage embedder moved to src/ and is tested in test_voyage_embedder.py.
+"""
 
 import json
 from collections.abc import Sequence
@@ -7,20 +10,22 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from experiments.retrieval_models import (
-    VOYAGE_BATCH_SIZE,
-    VOYAGE_FREE_TIER,
-    VOYAGE_TIER_1,
     InstructedQueryEmbedder,
-    RequestPacer,
     RerankScores,
-    VoyageEmbedder,
     VoyageReranker,
     hash_pair,
     rerank_top,
-    split_into_batches,
 )
+from prdrift.adapters.retrieval.voyage_embedder import (
+    VOYAGE_FREE_TIER,
+    VOYAGE_TIER_1,
+    RequestPacer,
+    VoyageEmbedder,
+)
+from prdrift.application.embedder import EmbeddingServiceError
 from tests.fakes import FakeEmbedder
 
 
@@ -43,183 +48,6 @@ def make_pacer(seconds_between_requests: float = 0.0) -> tuple[RequestPacer, Fak
     """Return a pacer on a fake clock, so tests never really wait."""
     clock = FakeClock()
     return RequestPacer(seconds_between_requests, clock=clock.read, sleep=clock.sleep), clock
-
-
-def make_voyage_embedder(
-    client: httpx.Client, pacer: RequestPacer | None = None, model_name: str = "voyage:voyage-4"
-) -> VoyageEmbedder:
-    """Return a Voyage embedder for documents on a fake API and a pacer that never waits."""
-    return VoyageEmbedder(
-        "secret-key", model_name, "document", client=client, pacer=pacer or make_pacer()[0]
-    )
-
-
-def make_voyage_client(
-    requests: list[dict[str, object]],
-    status_code: int = 200,
-    drop_one: bool = False,
-    rate_limited_answers: int = 0,
-    retry_after: str | None = None,
-) -> httpx.Client:
-    """Return an HTTP client whose fake Voyage API answers with index-shuffled vectors.
-
-    The first rate_limited_answers requests get HTTP 429, with retry_after in its header.
-    """
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        requests.append({"body": body, "authorization": request.headers["Authorization"]})
-        if len(requests) <= rate_limited_answers:
-            headers = {} if retry_after is None else {"Retry-After": retry_after}
-            return httpx.Response(429, headers=headers, text="rate limit")
-        if status_code != 200:
-            return httpx.Response(status_code, text="invalid api key")
-        rows = [
-            {"index": index, "embedding": [float(index), float(len(text))]}
-            for index, text in enumerate(body["input"])
-        ]
-        if drop_one:
-            rows = rows[1:]
-        # The API may return rows in any order; the index says which text each one is.
-        return httpx.Response(200, json={"data": list(reversed(rows))})
-
-    return httpx.Client(transport=httpx.MockTransport(answer))
-
-
-def test_voyage_sends_model_and_input_type_and_keeps_input_order() -> None:
-    requests: list[dict[str, object]] = []
-    embedder = make_voyage_embedder(make_voyage_client(requests), model_name="voyage:voyage-code-4")
-
-    vectors = embedder.embed(["a", "bb", "ccc"])
-
-    assert vectors == [[0.0, 1.0], [1.0, 2.0], [2.0, 3.0]]
-    assert requests[0]["body"] == {
-        "input": ["a", "bb", "ccc"],
-        "model": "voyage-code-4",
-        "input_type": "document",
-    }
-    assert requests[0]["authorization"] == "Bearer secret-key"
-    assert embedder.model_revision == "voyage-code-4"
-    assert embedder.vector_size == 2
-
-
-def test_voyage_sends_long_lists_in_batches() -> None:
-    requests: list[dict[str, object]] = []
-    embedder = make_voyage_embedder(make_voyage_client(requests))
-
-    vectors = embedder.embed([f"text {index}" for index in range(VOYAGE_BATCH_SIZE + 1)])
-
-    assert len(vectors) == VOYAGE_BATCH_SIZE + 1
-    assert [len(request["body"]["input"]) for request in requests] == [VOYAGE_BATCH_SIZE, 1]  # type: ignore[index]
-
-
-def test_voyage_http_error_names_the_status_and_never_the_key() -> None:
-    embedder = make_voyage_embedder(make_voyage_client([], status_code=401))
-
-    with pytest.raises(RuntimeError, match="HTTP 401: invalid api key") as error:
-        embedder.embed(["a"])
-
-    assert "secret-key" not in str(error.value)
-
-
-def test_voyage_answer_with_a_missing_vector_is_an_error() -> None:
-    embedder = make_voyage_embedder(make_voyage_client([], drop_one=True))
-
-    with pytest.raises(RuntimeError, match="1 vectors for 2 texts"):
-        embedder.embed(["a", "b"])
-
-
-def test_batches_are_cut_by_estimated_tokens_and_a_long_text_goes_alone() -> None:
-    # 3 characters make one estimated token: 30 characters = 10 tokens.
-    short = "x" * 30
-    too_long = "y" * 3 * 50
-
-    batches = split_into_batches([short, short, too_long, short], max_count=10, max_tokens=25)
-
-    assert batches == [[short, short], [too_long], [short]]
-    assert split_into_batches([], max_count=10, max_tokens=25) == []
-
-
-def test_free_tier_batch_of_typical_chunks_stays_under_the_request_token_budget() -> None:
-    chunk = "x" * 1_200  # about 400 tokens, a typical chunk
-    limit = VOYAGE_FREE_TIER.max_tokens_per_request
-    batches = split_into_batches([chunk] * 40, VOYAGE_BATCH_SIZE, limit)
-
-    assert all(len(batch) * 400 <= limit for batch in batches)
-    assert sum(len(batch) for batch in batches) == 40
-
-
-def test_tier_1_sends_full_batches_of_typical_chunks_and_paces_far_faster() -> None:
-    chunk = "x" * 1_200  # about 400 tokens, a typical chunk
-    batches = split_into_batches(
-        [chunk] * 64, VOYAGE_BATCH_SIZE, VOYAGE_TIER_1.max_tokens_per_request
-    )
-
-    assert [len(batch) for batch in batches] == [VOYAGE_BATCH_SIZE, VOYAGE_BATCH_SIZE]
-    assert VOYAGE_TIER_1.seconds_between_requests < 1
-    assert VOYAGE_FREE_TIER.seconds_between_requests == 21
-
-
-def test_pacer_spaces_requests_and_counts_the_wait() -> None:
-    pacer, clock = make_pacer(seconds_between_requests=21.0)
-
-    pacer.wait_turn()
-    clock.now += 5.0  # the request itself took 5 seconds
-    pacer.wait_turn()
-    clock.now += 30.0  # a long gap: no wait is needed
-    pacer.wait_turn()
-
-    assert clock.sleeps == [16.0]
-    assert pacer.waited_seconds == 16.0
-
-
-def test_voyage_waits_out_a_rate_limit_and_retries() -> None:
-    requests: list[dict[str, object]] = []
-    pacer, clock = make_pacer()
-    client = make_voyage_client(requests, rate_limited_answers=2, retry_after="7")
-
-    vectors = make_voyage_embedder(client, pacer).embed(["a"])
-
-    assert vectors == [[0.0, 1.0]]
-    assert len(requests) == 3
-    assert clock.sleeps == [7.0, 7.0]
-
-
-def test_voyage_rate_limit_without_retry_after_waits_a_minute() -> None:
-    pacer, clock = make_pacer()
-    client = make_voyage_client([], rate_limited_answers=1)
-
-    make_voyage_embedder(client, pacer).embed(["a"])
-
-    assert clock.sleeps == [60.0]
-
-
-def test_voyage_gives_up_after_the_retry_limit() -> None:
-    requests: list[dict[str, object]] = []
-    client = make_voyage_client(requests, rate_limited_answers=100)
-
-    pacer, clock = make_pacer()
-
-    with pytest.raises(RuntimeError, match="HTTP 429"):
-        make_voyage_embedder(client, pacer).embed(["a"])
-
-    assert len(requests) == 5
-    # No wait after the last try: it would only delay the error.
-    assert clock.sleeps == [60.0] * 4
-
-
-@pytest.mark.parametrize(
-    ("model_name", "input_type", "message"),
-    [
-        ("voyage-4", "query", "starts with"),
-        ("voyage:voyage-4", "passage", "input_type"),
-    ],
-)
-def test_voyage_refuses_a_bad_model_name_or_input_type(
-    model_name: str, input_type: str, message: str
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        VoyageEmbedder("key", model_name, input_type)
 
 
 def test_task_line_goes_before_every_query() -> None:
@@ -412,7 +240,7 @@ def test_voyage_reranker_counts_the_query_once_per_document_when_it_cuts_batches
 
 def test_voyage_reranker_errors_name_the_status_and_a_missing_score() -> None:
     error_client = make_voyage_rerank_client([], status_code=401)
-    with pytest.raises(RuntimeError, match="HTTP 401") as raised:
+    with pytest.raises(EmbeddingServiceError, match="HTTP 401") as raised:
         VoyageReranker("secret-key", client=error_client, pacer=make_pacer()[0]).score("q", ["a"])
     assert "secret-key" not in str(raised.value)
 
@@ -443,10 +271,11 @@ def test_rate_limit_waits_are_left_out_of_the_saved_time(tmp_path: Path) -> None
 
 
 def test_voyage_clients_of_one_tier_share_one_pacer_and_use_its_batch_limit() -> None:
-    first = VoyageEmbedder("key", "voyage:voyage-4", "document", limits=VOYAGE_TIER_1)
-    second = VoyageEmbedder("key", "voyage:voyage-code-4", "query", limits=VOYAGE_TIER_1)
+    key = SecretStr("key")
+    first = VoyageEmbedder(key, "voyage:voyage-4", "passage", limits=VOYAGE_TIER_1)
+    second = VoyageEmbedder(key, "voyage:voyage-code-4", "query", limits=VOYAGE_TIER_1)
     reranker = VoyageReranker("key", limits=VOYAGE_TIER_1)
-    free = VoyageEmbedder("key", "voyage:voyage-4", "document")
+    free = VoyageEmbedder(key, "voyage:voyage-4", "passage", limits=VOYAGE_FREE_TIER)
 
     assert first.pacer is second.pacer
     assert reranker.pacer is first.pacer

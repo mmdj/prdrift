@@ -117,11 +117,16 @@ class PullRequestCodeIndex:
     """The embedded chunks of one PR, searched in memory; it is never stored.
 
     Chunks with changed lines come first in the list, and rank_by_similarity() keeps the list
-    order for equal similarities, so a changed chunk wins every tie.
+    order for equal similarities, so a changed chunk wins every tie. The index keeps the name of
+    the model its vectors come from: Qwen3 and voyage-4 both give 1024 numbers, so the size check
+    alone would let a question of one model be compared with chunks of the other.
     """
 
     def __init__(
-        self, pull_request_chunks: Sequence[PullRequestChunk], vectors: Sequence[Sequence[float]]
+        self,
+        pull_request_chunks: Sequence[PullRequestChunk],
+        vectors: Sequence[Sequence[float]],
+        model_name: str,
     ) -> None:
         if len(pull_request_chunks) != len(vectors):
             raise ValueError(
@@ -133,13 +138,25 @@ class PullRequestCodeIndex:
             range(len(pull_request_chunks)),
             key=lambda index: not pull_request_chunks[index].has_changed_lines,
         )
+        self.model_name = model_name
         self.pull_request_chunks = [pull_request_chunks[index] for index in order]
         self.vectors = [list(vectors[index]) for index in order]
 
-    def find_nearest(self, query_vector: Sequence[float], limit: int) -> list[FoundChunk]:
-        """Return up to limit chunks, the most similar first; a changed chunk wins a tie."""
+    def find_nearest(
+        self, query_vector: Sequence[float], limit: int, query_model_name: str
+    ) -> list[FoundChunk]:
+        """Return up to limit chunks, the most similar first; a changed chunk wins a tie.
+
+        query_model_name is the model that embedded the question; another model than the
+        chunks' is refused, because their vectors cannot be compared.
+        """
         if limit < 1:
             raise ValueError(f"limit must be at least 1, got {limit}")
+        if query_model_name != self.model_name:
+            raise ValueError(
+                f"cannot compare a question embedded with {query_model_name} with chunks "
+                f"embedded with {self.model_name}"
+            )
         if not self.vectors:
             return []
         nearest_indexes = rank_by_similarity(query_vector, self.vectors)[:limit]
@@ -181,5 +198,7 @@ def embed_pull_request_chunks(
             embedder.model_name,
         )
     return PullRequestCodeIndex(
-        pull_request_chunks, [vector_by_text[chunk.chunk.text] for chunk in pull_request_chunks]
+        pull_request_chunks,
+        [vector_by_text[chunk.chunk.text] for chunk in pull_request_chunks],
+        embedder.model_name,
     )

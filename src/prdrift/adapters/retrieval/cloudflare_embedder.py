@@ -26,8 +26,10 @@ from prdrift.application.embedder import (
     EmbeddingUsage,
     TextRole,
     check_vectors,
+    make_one_line,
     to_unit_rows,
 )
+from prdrift.domain.code_chunks import count_utf8_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +101,6 @@ MAX_CHARACTERS_PER_REQUEST = 50_000
 DAILY_ALLOWANCE_ERROR_CODES = (3036, 4006)
 DEFAULT_TIMEOUT_SECONDS = 60.0
 CONNECT_TIMEOUT_SECONDS = 10.0
-# Cloudflare's own error text is shown up to this length, on one line.
-MAX_ERROR_TEXT_CHARACTERS = 200
 # The name Cloudflare gives the first cost metric of a bge-m3 answer (seen on 2026-12-06).
 INPUT_TOKENS_METRIC_NAME = "input_tokens"
 # Said in the ledger when an answer had no token count and the UTF-8 bytes were counted instead.
@@ -157,19 +157,6 @@ def read_errors(response: httpx.Response) -> list[CloudflareError]:
         return CloudflareErrorAnswer.model_validate(response.json()).errors
     except ValueError, ValidationError:
         return []
-
-
-def count_utf8_bytes(text: str) -> int:
-    """Return the size of a text in UTF-8 bytes, as it is sent (a lone surrogate counts as "?")."""
-    return len(make_sendable(text).encode("utf-8"))
-
-
-def make_one_line(text: str) -> str:
-    """Return the text on one line, cut to MAX_ERROR_TEXT_CHARACTERS."""
-    one_line = " ".join(text.split())
-    if len(one_line) > MAX_ERROR_TEXT_CHARACTERS:
-        return one_line[:MAX_ERROR_TEXT_CHARACTERS] + "..."
-    return one_line
 
 
 def split_into_batches(texts: list[str], max_texts: int = MAX_TEXTS_PER_REQUEST) -> list[list[str]]:
@@ -267,6 +254,7 @@ class CloudflareEmbedder(Embedder):
             raise ValueError("PRDRIFT_CLOUDFLARE_ACCOUNT_ID must be 32 characters 0-9 and a-f")
         self.model = model
         self.model_name = model.model_name
+        self.max_text_bytes = model.max_text_bytes
         self.text_role = text_role
         self.timeout_seconds = timeout_seconds
         self.url = API_URL_TEMPLATE.format(account_id=account_id, model_id=model.model_id)

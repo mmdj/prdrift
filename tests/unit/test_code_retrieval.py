@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+from pydantic import SecretStr
 
 from experiments.code_retrieval import (
     CHUNKS_PER_PR,
@@ -55,12 +56,7 @@ from experiments.miss_cost import (
     read_gate_items,
 )
 from experiments.query_rewrite import QueryRewrite, RewriteResults
-from experiments.retrieval_models import (
-    InstructedQueryEmbedder,
-    RequestPacer,
-    RerankScores,
-    VoyageEmbedder,
-)
+from experiments.retrieval_models import InstructedQueryEmbedder, RerankScores
 from experiments.retrieval_search import CodeWords, compute_exact_interval, summarize_places
 from prdrift.adapters.retrieval.cloudflare_embedder import (
     CLOUDFLARE_MODEL_NAME,
@@ -69,6 +65,11 @@ from prdrift.adapters.retrieval.cloudflare_embedder import (
     CloudflareModel,
 )
 from prdrift.adapters.retrieval.sentence_transformers_embedder import TextEncoder
+from prdrift.adapters.retrieval.voyage_embedder import (
+    VOYAGE_VECTOR_SIZE,
+    RequestPacer,
+    VoyageEmbedder,
+)
 from prdrift.application.embedder import Embedder, TextRole
 from prdrift.application.llm_client import LLMClient
 from prdrift.domain.code_chunks import CodeChunk
@@ -487,15 +488,16 @@ def test_rate_limit_waits_are_left_out_of_the_measured_time(
     def answer(request: httpx.Request) -> httpx.Response:
         now[0] += 2.0  # every request takes 2 seconds
         count = len(json.loads(request.content)["input"])
-        rows = [{"index": index, "embedding": [1.0, 0.0]} for index in range(count)]
+        vector = [1.0] + [0.0] * (VOYAGE_VECTOR_SIZE - 1)
+        rows = [{"index": index, "embedding": vector} for index in range(count)]
         return httpx.Response(200, json={"data": rows})
 
     monkeypatch.setattr("experiments.code_retrieval.time.perf_counter", lambda: now[0])
     pacer = RequestPacer(21.0, clock=lambda: now[0], sleep=sleep)
     embedder = VoyageEmbedder(
-        "key",
+        SecretStr("key"),
         "voyage:voyage-4",
-        "document",
+        "passage",
         client=httpx.Client(transport=httpx.MockTransport(answer)),
         pacer=pacer,
     )
@@ -936,7 +938,9 @@ def test_a_voyage_error_stops_only_that_model(tmp_path: Path) -> None:
                 )
             )
             pacer = RequestPacer(0.0, sleep=lambda _seconds: None)
-            voyage = VoyageEmbedder("key", model_name, "document", client=client, pacer=pacer)
+            voyage = VoyageEmbedder(
+                SecretStr("key"), model_name, "passage", client=client, pacer=pacer
+            )
             return ModelSource(model_name, "voyage-4", voyage, voyage, is_remote=True)
         embedder = KeywordEmbedder(["alpha"], model_name)
         return ModelSource(model_name, "rev", embedder, embedder, is_remote=False)
@@ -947,7 +951,8 @@ def test_a_voyage_error_stops_only_that_model(tmp_path: Path) -> None:
     )
 
     assert results.errors == {
-        "voyage:voyage-4": "RuntimeError: Voyage voyage-4: HTTP 500: server error"
+        "voyage:voyage-4": "EmbeddingServiceError: Voyage AI is busy or down (HTTP 500); "
+        "try again later"
     }
     assert {row.model_name for row in results.rows} == {"keyword-model"}
 

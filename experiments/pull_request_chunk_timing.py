@@ -168,11 +168,15 @@ def compare_embedders(
     ]
     first_nearest = {
         (found.pull_request_chunk.chunk.path, found.pull_request_chunk.chunk.start_line)
-        for found in first.index.find_nearest(first_query, NEAREST_CHUNK_COUNT)
+        for found in first.index.find_nearest(
+            first_query, NEAREST_CHUNK_COUNT, first.index.model_name
+        )
     }
     second_nearest = {
         (found.pull_request_chunk.chunk.path, found.pull_request_chunk.chunk.start_line)
-        for found in second.index.find_nearest(second_query, NEAREST_CHUNK_COUNT)
+        for found in second.index.find_nearest(
+            second_query, NEAREST_CHUNK_COUNT, second.index.model_name
+        )
     }
     return mean(similarities), min(similarities), len(first_nearest & second_nearest)
 

@@ -117,6 +117,14 @@ EMBEDDER_VARIABLE = "PRDRIFT_EMBEDDER"
 EMBEDDER_KINDS = ("local", "cloudflare")
 DEFAULT_EMBEDDER = "local"
 
+# Which model searches a PR's code for the code of each requirement (ADR-0025). "free" sends texts
+# to Qwen3-Embedding-0.6B on Cloudflare Workers AI (the PRDRIFT_CLOUDFLARE_* keys); "paid" sends them
+# to voyage-4 at Voyage AI (PRDRIFT_VOYAGE_API_KEY), a new third party that receives the code, so it
+# is off by default. PRD sections keep PRDRIFT_EMBEDDER: the two settings choose different models.
+CODE_SEARCH_MODE_VARIABLE = "PRDRIFT_CODE_SEARCH_MODE"
+CODE_SEARCH_MODES = ("free", "paid")
+DEFAULT_CODE_SEARCH_MODE = "free"
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
@@ -133,6 +141,18 @@ def read_embedder_kind() -> str:
         allowed_kinds = " or ".join(EMBEDDER_KINDS)
         raise ValueError(f"{EMBEDDER_VARIABLE} must be {allowed_kinds}, got {embedder_kind!r}")
     return embedder_kind
+
+
+def read_code_search_mode() -> str:
+    """Return PRDRIFT_CODE_SEARCH_MODE, "free" when unset; fail fast on any other value."""
+    # Read at call time, not at import, as read_embedder_kind() does.
+    code_search_mode = os.environ.get(CODE_SEARCH_MODE_VARIABLE) or DEFAULT_CODE_SEARCH_MODE
+    if code_search_mode not in CODE_SEARCH_MODES:
+        allowed_modes = " or ".join(CODE_SEARCH_MODES)
+        raise ValueError(
+            f"{CODE_SEARCH_MODE_VARIABLE} must be {allowed_modes}, got {code_search_mode!r}"
+        )
+    return code_search_mode
 
 
 def read_llm_timeout_seconds() -> float:
