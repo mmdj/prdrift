@@ -1142,8 +1142,32 @@ def test_diff_over_the_limit_is_checked_on_retrieved_code_one_call_per_requireme
     assert "- REQ-002: No cap in the changed code." in body
     assert "Not judged for this pull request" in body
     # The search embedders close before the comment is rendered, so their cost is in the footer.
-    assert "embeddings local/fake-embedding-model cost $0.0000" in body
+    assert "embeddings `local/fake-embedding-model` cost $0.0000" in body
     assert "2 check calls, 0 answers from the cache</sub>" in body
+
+
+def test_a_file_unreadable_at_the_head_makes_a_missing_over_the_limit_not_verified(tmp_path):
+    # ADR-0015: over the size cap the files are read at the head commit, and one may be too large
+    # there; the cap may sit in it, so MISSING would be a guess and the comment names the file.
+    diff = make_added_file_section("src/limits.py", "CAP = 50") + OVER_CAP_DIFF
+    github = make_over_cap_github(
+        diff=diff,
+        changed_files=("src/limits.py", "src/pricing.py"),
+        file_errors={
+            ("src/limits.py", HEAD_SHA): UnusableFileError(
+                "src/limits.py: 1200000 bytes, more than the limit of 1000000"
+            )
+        },
+    )
+
+    run_event(github, FakeLLMClient(RETRIEVAL_ANSWER), tmp_path)
+
+    body = github.published[0][2]
+    assert "| REQ-001 | DONE |" in body
+    assert (
+        "Why not verified: it may sit in files PRDrift did not read: src/limits.py "
+        "(unreadable at head)"
+    ) in body
 
 
 def test_the_cost_of_a_run_over_the_limit_is_the_sum_of_all_its_calls(tmp_path):
@@ -2206,13 +2230,37 @@ def test_a_pull_request_over_the_limit_of_only_secret_stores_checks_nothing(tmp_
     diff = make_added_file_section("src/.env", "X=" + "a" * MAX_DIFF_CHARACTERS)
     github = make_over_cap_github(diff=diff, changed_files=("src/.env",))
 
-    run_event(github, llm_client, tmp_path)
+    run_history = run_with_history(github, llm_client, tmp_path)
 
     assert (
         "every file this pull request changed is a secret store (src/.env)"
         in (github.published[0][2])
     )
     assert llm_client.call_count == 0
+    # Nothing was checked, so the run is not recorded with the retrieved-code prompt.
+    [(_, run)] = run_history.runs
+    assert run.check_prompt_version == PROMPT_VERSION
+
+
+def test_files_the_noise_filter_drops_are_never_read_over_the_limit(tmp_path):
+    # The PR is read file by file at its head commit, but only the files the filter kept: a lock
+    # file, generated output and an ignored path are never read, chunked or embedded.
+    diff = (
+        LOCK_FILE_SECTION
+        + make_added_file_section("static/app.min.js", "var a=1;")
+        + IGNORED_CAP_SECTION
+        + OVER_CAP_DIFF
+    )
+    github = make_over_cap_github(
+        diff=diff,
+        changed_files=("src/yarn.lock", "static/app.min.js", "src/legacy/cap.py", "src/pricing.py"),
+        config_text=CONFIG_TEXT + "ignored_paths: ['src/legacy/**']\n",
+    )
+
+    run_event(github, FakeLLMClient(RETRIEVAL_ANSWER), tmp_path)
+
+    head_reads = [path for _, path, ref in github.file_requests if ref == HEAD_SHA]
+    assert head_reads == ["src/pricing.py"]
 
 
 def test_two_diffs_that_differ_only_in_a_secret_share_one_cache_entry(tmp_path, llm_client):

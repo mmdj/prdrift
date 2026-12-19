@@ -169,7 +169,7 @@ run fails and the PR keeps its last comment.
 > **Not implemented in this diff** (not an error, does not block the merge):
 > - REQ-002: The code applies a percentage but does not cap the discount amount at 50.
 >
-> <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · cloudflare/@cf/openai/gpt-oss-120b · cost n/a (free provider)</sub>
+> <sub>PRDrift · commit `1a2b3c4` · run `8691210b…` · `cloudflare/@cf/openai/gpt-oss-120b` · cost n/a (free provider)</sub>
 
 **Large PRs and files left out** (ADR-0015). Lock files, generated output, binary files, Unity
 scenes and prefabs and the paths in `ignored_paths` are never sent to the model. A PR that GitHub
@@ -186,7 +186,9 @@ its kept files are read at the head commit, and each requirement is checked in i
 the 20 parts of that code nearest to it (`PRDRIFT_CHUNKS_PER_REQUIREMENT`), found by the code search
 model of `PRDRIFT_CODE_SEARCH_MODE` (Qwen3 on Cloudflare by default, so the code goes to Cloudflare).
 The comment says so, its footer names the check calls and the answers taken from the cache, and it
-does not judge undocumented behaviour, because no call saw the whole change. If the search fails
+does not judge undocumented behaviour, because no call saw the whole change. A kept file that cannot
+be read at the head commit (over 1 MB, not UTF-8 text) joins the files PRDrift did not read, so a
+requirement it may hold gets `NOT_VERIFIED`, not `MISSING`. If the search fails
 (Cloudflare down or its free daily allowance used up), the comment says so in one line and
 `/drift check` tries again; the answers already paid for are reused.
 

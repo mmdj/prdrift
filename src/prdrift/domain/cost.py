@@ -92,10 +92,15 @@ class EmbeddingCost(BaseModel, frozen=True):
 
 
 def format_embedding_cost(embedding_cost: EmbeddingCost) -> str:
-    """Return "embeddings local/BAAI/bge-m3 cost $0.0000" for a PR comment footer or a CLI line."""
+    """Return "embeddings `local/BAAI/bge-m3` cost $0.0000" for a PR comment footer.
+
+    The model name goes in backticks: GitHub would read the "@cf" of a Cloudflare model as a
+    mention of a user and notify them.
+    """
     provider = embedding_cost.provider
     model = embedding_cost.model
-    return f"embeddings {provider}/{model} {format_cost(embedding_cost.cost_usd, provider, model)}"
+    cost = format_cost(embedding_cost.cost_usd, provider, model)
+    return f"embeddings `{provider}/{model}` {cost}"
 
 
 def format_cost(cost_usd: float | None, provider: str, model: str) -> str:

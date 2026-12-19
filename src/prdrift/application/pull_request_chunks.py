@@ -23,7 +23,7 @@ from prdrift.application.embedder import (
     rank_by_similarity,
 )
 from prdrift.domain.code_chunks import PullRequestChunk, make_search_text, mark_changed_chunks
-from prdrift.domain.diff import ChangedFile
+from prdrift.domain.diff import ChangedFile, DroppedFile
 from prdrift.domain.secret_filter import SecretKind, is_secret_store_change, mask_secrets
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,9 @@ class ChunkedPullRequest(BaseModel, frozen=True):
     # Per kind, for the run history and the comment's "N secrets were masked" note; never a value
     # or a position (PRD NFR-6).
     masked_secret_counts: dict[SecretKind, int]
+    # Changed files that should have been read but could not be, at the head commit: a requirement
+    # not found may sit in them, so it is NOT_VERIFIED, not MISSING (ADR-0015).
+    unread_files: list[DroppedFile]
 
 
 class FoundChunk(BaseModel, frozen=True):
@@ -65,8 +68,9 @@ def chunk_pull_request(
     """Return the chunks of the changed files that are text at the head commit, in file order.
 
     The caller passes the files left after ignored_paths and the noise filter (ADR-0015), so only
-    those are read. A deleted file, a binary file and a file that is gone or unusable at the head
-    give no chunks; that is logged, never an error, because the rest of the PR can still be checked.
+    those are read. A deleted file and a binary file give no chunks. A file that is gone or
+    unusable at the head gives none either and is returned in unread_files: never an error, because
+    the rest of the PR can still be checked, but what it may hold is not known.
     The secret filter runs before the cut (PRD NFR-6): a secret-store file is never read, and the
     secret values of the others are masked line for line, so no chunk holds a secret and the
     changed-line ranges still point to the right lines. The masked values are counted in the
@@ -75,12 +79,16 @@ def chunk_pull_request(
     pull_request_chunks: list[PullRequestChunk] = []
     chunked_file_count = 0
     masked_counts: Counter[SecretKind] = Counter()
+    unread_files: list[DroppedFile] = []
     for changed_file in changed_files:
         if is_secret_store_change(changed_file):
             logger.info("%s: a secret store, not read and not chunked", changed_file.path)
             continue
-        text = read_text_to_chunk(changed_file, read_head_file)
+        if not has_text_to_chunk(changed_file):
+            continue
+        text = read_head_text(changed_file, read_head_file)
         if text is None:
+            unread_files.append(DroppedFile(path=changed_file.path, reason="unreadable_at_head"))
             continue
         masked_text = mask_secrets(text)
         masked_counts.update(masked_text.masked_counts)
@@ -99,18 +107,25 @@ def chunk_pull_request(
         # Counts only: a secret value is never logged.
         logger.info("PR code: secret values masked before chunking: %s", dict(masked_counts))
     return ChunkedPullRequest(
-        pull_request_chunks=pull_request_chunks, masked_secret_counts=dict(masked_counts)
+        pull_request_chunks=pull_request_chunks,
+        masked_secret_counts=dict(masked_counts),
+        unread_files=unread_files,
     )
 
 
-def read_text_to_chunk(changed_file: ChangedFile, read_head_file: HeadFileReader) -> str | None:
-    """Return the head text of a changed file, or None when the file has no text to chunk."""
+def has_text_to_chunk(changed_file: ChangedFile) -> bool:
+    """Say whether the file has text at the head commit: a deleted or binary file has none."""
     if changed_file.change_kind == "deleted":
         logger.debug("%s: deleted by the PR, nothing to chunk", changed_file.path)
-        return None
+        return False
     if changed_file.is_binary:
         logger.debug("%s: binary, nothing to chunk", changed_file.path)
-        return None
+        return False
+    return True
+
+
+def read_head_text(changed_file: ChangedFile, read_head_file: HeadFileReader) -> str | None:
+    """Return the head text of a file that should have text, or None when it cannot be read."""
     try:
         text = read_head_file(changed_file.path)
     except UnusableFileError as error:

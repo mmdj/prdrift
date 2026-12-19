@@ -22,7 +22,7 @@ from prdrift.domain.code_chunks import (
     mark_changed_chunks,
     split_into_line_windows,
 )
-from prdrift.domain.diff import ChangedFile, LineRange, parse_unified_diff
+from prdrift.domain.diff import ChangedFile, DroppedFile, LineRange, parse_unified_diff
 from tests.fakes import FakeEmbedder, FakeLLMClient, make_requirement
 
 
@@ -114,9 +114,11 @@ def test_a_pull_request_that_only_deletes_files_has_no_chunks_and_reads_nothing(
     reader = RecordingFileReader({})
     deleted = [make_changed_file("old.py", change_kind="deleted")]
 
-    assert (
-        chunk_pull_request(deleted, reader, chunk_into_three_line_windows).pull_request_chunks == []
-    )
+    chunked = chunk_pull_request(deleted, reader, chunk_into_three_line_windows)
+
+    assert chunked.pull_request_chunks == []
+    # Nothing was meant to be read, so nothing is unread either.
+    assert chunked.unread_files == []
     assert reader.read_paths == []
 
 
@@ -137,35 +139,37 @@ def test_a_renamed_file_is_read_and_chunked_at_its_new_path():
 def test_a_binary_file_from_the_diff_is_not_read():
     reader = RecordingFileReader({})
 
-    chunks = chunk_pull_request(
+    chunked = chunk_pull_request(
         [make_changed_file("logo.png", is_binary=True)], reader, chunk_into_three_line_windows
-    ).pull_request_chunks
+    )
 
-    assert chunks == []
+    assert chunked.pull_request_chunks == []
+    assert chunked.unread_files == []
     assert reader.read_paths == []
 
 
 def test_a_file_with_a_nul_character_is_read_as_binary_and_not_chunked():
     reader = RecordingFileReader({"data.bin": "header\x00\x01\x02"})
 
-    assert (
-        chunk_pull_request(
-            [make_changed_file("data.bin")], reader, chunk_into_three_line_windows
-        ).pull_request_chunks
-        == []
+    chunked = chunk_pull_request(
+        [make_changed_file("data.bin")], reader, chunk_into_three_line_windows
     )
+
+    assert chunked.pull_request_chunks == []
+    assert chunked.unread_files == [DroppedFile(path="data.bin", reason="unreadable_at_head")]
 
 
 def test_a_file_missing_at_the_head_is_skipped_and_the_others_still_chunked(caplog):
     reader = RecordingFileReader({"kept.py": "kept = 1\n"})
 
-    chunks = chunk_pull_request(
+    chunked = chunk_pull_request(
         [make_changed_file("gone.py"), make_changed_file("kept.py")],
         reader,
         chunk_into_three_line_windows,
-    ).pull_request_chunks
+    )
 
-    assert [chunk.chunk.path for chunk in chunks] == ["kept.py"]
+    assert [chunk.chunk.path for chunk in chunked.pull_request_chunks] == ["kept.py"]
+    assert chunked.unread_files == [DroppedFile(path="gone.py", reason="unreadable_at_head")]
     assert "gone.py: changed by the PR but not found at its head commit" in caplog.text
 
 
@@ -173,11 +177,13 @@ def test_an_unusable_file_is_skipped_with_its_reason(caplog):
     def read_head_file(path: str) -> str | None:
         raise UnusableFileError(f"{path} is not UTF-8 text")
 
-    chunks = chunk_pull_request(
+    chunked = chunk_pull_request(
         [make_changed_file("legacy.cs")], read_head_file, chunk_into_three_line_windows
-    ).pull_request_chunks
+    )
 
-    assert chunks == []
+    assert chunked.pull_request_chunks == []
+    # What the file holds is not known: the caller turns a MISSING it may hold into NOT_VERIFIED.
+    assert chunked.unread_files == [DroppedFile(path="legacy.cs", reason="unreadable_at_head")]
     assert "legacy.cs is not UTF-8 text" in caplog.text
 
 

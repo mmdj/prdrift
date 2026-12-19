@@ -65,6 +65,9 @@ DropReason = Literal[
     "no_patch",
     # Only the path or the file mode changed: there is no changed line to check.
     "no_changed_lines",
+    # Kept by the filter, but a PR over the size cap reads it at the head commit and could not:
+    # over the size limit, not UTF-8 text, or gone. Not set by the noise filter itself.
+    "unreadable_at_head",
 ]
 
 # Every "*.lock" file (yarn.lock, uv.lock, poetry.lock, Cargo.lock, Podfile.lock) is written and

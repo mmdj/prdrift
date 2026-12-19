@@ -9,6 +9,7 @@ from prdrift.domain.models import Category, CheckResult, RequirementStatus
 from prdrift.domain.unread_files import (
     NOT_VERIFIED_REASON_SEPARATOR,
     UnreadFiles,
+    add_dropped_files,
     describe_unread_files,
     find_unread_files,
     mark_not_verified,
@@ -255,3 +256,25 @@ def test_a_requirement_the_caller_does_not_know_counts_every_unread_file():
     result = mark_not_verified(make_result(MISSING), UnreadFiles((LOGO,)), requirements=[])
 
     assert result.statuses[0].status == "NOT_VERIFIED"
+
+
+def test_files_unreadable_at_the_head_join_the_unread_files_once():
+    unread_files = UnreadFiles(dropped_files=(IGNORED_CAP,), unlisted_file_count=2)
+    unreadable = DroppedFile(path="src/big_table.py", reason="unreadable_at_head")
+    same_path = DroppedFile(path="legacy/cap.py", reason="unreadable_at_head")
+
+    joined = add_dropped_files(unread_files, [unreadable, same_path])
+
+    assert joined.dropped_files == (IGNORED_CAP, unreadable)
+    assert joined.unlisted_file_count == 2
+
+
+def test_a_file_unreadable_at_the_head_turns_missing_into_not_verified():
+    unreadable = DroppedFile(path="src/big_table.py", reason="unreadable_at_head")
+    unread_files = add_dropped_files(UnreadFiles(dropped_files=()), [unreadable])
+
+    result = mark_not_verified(make_result(MISSING), unread_files, REQUIREMENTS)
+
+    [status] = result.statuses
+    assert status.status == "NOT_VERIFIED"
+    assert "src/big_table.py (unreadable at head)" in status.reason

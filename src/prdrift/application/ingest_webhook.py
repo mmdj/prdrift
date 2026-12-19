@@ -139,7 +139,12 @@ from prdrift.domain.pull_request_comment import (
 )
 from prdrift.domain.secret_filter import FilteredDiff, filter_diff
 from prdrift.domain.status_rules import replace_model_not_in_this_pr
-from prdrift.domain.unread_files import UnreadFiles, find_unread_files, mark_not_verified
+from prdrift.domain.unread_files import (
+    UnreadFiles,
+    add_dropped_files,
+    find_unread_files,
+    mark_not_verified,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -536,6 +541,9 @@ def check_document(
         cache_key = retrieved_result.cache_key
         is_from_cache = retrieved_result.from_cache
         code_selection = retrieved_result.code_selection
+        # Read at the head commit, a kept file can still be unreadable (too large, not UTF-8):
+        # a requirement not found may sit there just as in a file the noise filter left out.
+        unread_files = add_dropped_files(unread_files, code_to_check.unread_files)
     else:
         check_result, cache_key, is_from_cache = check_whole_diff(
             document_requirements=document_requirements,

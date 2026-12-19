@@ -48,7 +48,7 @@ from prdrift.application.pull_request_chunks import (
 from prdrift.application.search_queries import CodeSearchError, SearchQueryCache, SearchQueryMaker
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.code_chunks import CodeChunk, format_chunks_as_diff
-from prdrift.domain.diff import ChangedFile
+from prdrift.domain.diff import ChangedFile, DroppedFile
 from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 from prdrift.domain.secret_filter import SecretKind, is_secret_store_change
 from prdrift.domain.snapshot import compute_sha256
@@ -149,6 +149,9 @@ class RetrievedCodeCheck:
         self.search_embedders: SearchEmbedders | None = None
         self.accounted_embedders: list[AccountedEmbedder] = []
         self.masked_secret_counts: dict[SecretKind, int] = {}
+        # Kept files that could not be read at the head commit: what they hold is not known, so
+        # the caller turns a MISSING they may hold into NOT_VERIFIED (ADR-0015).
+        self.unread_files: list[DroppedFile] = []
         # For the comment's footer: calls made in this run and answers taken from the cache.
         self.made_call_count = 0
         self.cached_answer_count = 0
@@ -195,6 +198,7 @@ class RetrievedCodeCheck:
 
         chunked = chunk_pull_request(self.changed_files, self.read_head_file, chunk_file)
         self.masked_secret_counts = chunked.masked_secret_counts
+        self.unread_files = chunked.unread_files
         search_query_maker = SearchQueryMaker(
             tenant_id=self.tenant_id,
             cache=self.tools.search_query_cache,

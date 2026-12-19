@@ -28,7 +28,7 @@ from prdrift.domain.models import Category, CheckResult, Requirement, Requiremen
 
 # Drop reasons of files that may hold a requirement's implementation.
 EVIDENCE_DROP_REASONS: frozenset[DropReason] = frozenset(
-    {"ignored_path", "binary_file", "serialized_asset", "no_patch"}
+    {"ignored_path", "binary_file", "serialized_asset", "no_patch", "unreadable_at_head"}
 )
 # Between the model's own reason and the files it could not see.
 NOT_VERIFIED_REASON_SEPARATOR = " | not verified: "
@@ -57,6 +57,24 @@ def find_unread_files(filtered_files: FilteredFiles) -> UnreadFiles:
             if dropped_file.reason in EVIDENCE_DROP_REASONS
         ),
         unlisted_file_count=filtered_files.unlisted_file_count,
+    )
+
+
+def add_dropped_files(
+    unread_files: UnreadFiles, dropped_files: Sequence[DroppedFile]
+) -> UnreadFiles:
+    """Return the unread files with more dropped files after them; a path already there is kept once.
+
+    A PR over the size cap is read file by file at its head commit, and a file the noise filter kept
+    may still be unreadable there: it joins the files the check did not read.
+    """
+    known_paths = {dropped_file.path for dropped_file in unread_files.dropped_files}
+    new_files = tuple(
+        dropped_file for dropped_file in dropped_files if dropped_file.path not in known_paths
+    )
+    return UnreadFiles(
+        dropped_files=unread_files.dropped_files + new_files,
+        unlisted_file_count=unread_files.unlisted_file_count,
     )
 
 

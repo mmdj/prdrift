@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 import pytest
@@ -186,6 +187,29 @@ def test_a_run_with_no_llm_call_costs_zero_on_a_free_provider_too():
     assert "cost $0.0000" in footer
 
 
+def test_cloudflare_model_names_in_the_footer_are_in_backticks_so_github_mentions_nobody():
+    body = render_pull_request_comment(
+        [make_document_check("docs/prd.md", [make_status()])],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="cloudflare",
+        model="@cf/openai/gpt-oss-120b",
+        cost_usd=None,
+        embedding_costs=[
+            EmbeddingCost(
+                provider="cloudflare", model="@cf/qwen/qwen3-embedding-0.6b", cost_usd=0.0001
+            )
+        ],
+    )
+
+    footer = body.splitlines()[-1]
+    assert "`cloudflare/@cf/openai/gpt-oss-120b`" in footer
+    assert "embeddings `cloudflare/@cf/qwen/qwen3-embedding-0.6b` cost $0.0001" in footer
+    # Every "@" of the footer sits inside a code span, where GitHub makes no mention.
+    code_spans_removed = re.sub(r"`[^`]*`", "", footer)
+    assert "@" not in code_spans_removed
+
+
 def test_the_embeddings_cost_is_shown_apart_and_free_stays_free():
     document_check = make_document_check("docs/prd.md", [make_status()])
     body = render_pull_request_comment(
@@ -200,8 +224,8 @@ def test_the_embeddings_cost_is_shown_apart_and_free_stays_free():
 
     footer = body.splitlines()[-1]
     assert footer.endswith(
-        "cloudflare/@cf/openai/gpt-oss-120b · cost n/a (free provider) · "
-        "embeddings local/BAAI/bge-m3 cost $0.0000</sub>"
+        "`cloudflare/@cf/openai/gpt-oss-120b` · cost n/a (free provider) · "
+        "embeddings `local/BAAI/bge-m3` cost $0.0000</sub>"
     )
 
 
@@ -921,5 +945,6 @@ def test_two_embedding_models_of_one_run_are_both_named_in_the_footer():
     )
 
     assert body.endswith(
-        "embeddings local/BAAI/bge-m3 cost $0.0000 · embeddings voyage/voyage:voyage-4 cost $0.0020</sub>"
+        "embeddings `local/BAAI/bge-m3` cost $0.0000 · "
+        "embeddings `voyage/voyage:voyage-4` cost $0.0020</sub>"
     )

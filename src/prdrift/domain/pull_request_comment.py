@@ -47,7 +47,8 @@ MISSING_SECTION_NOTE = (
 NOT_VERIFIED_SECTION_NOTE = (
     "PRDrift did not find these requirements in the files it read, and they may be implemented "
     "in files it left out, for example paths in ignored\\_paths, scenes and prefabs, files GitHub "
-    "sent without a patch, files beyond GitHub's list of 3000. A person should look; this is not "
+    "sent without a patch, files beyond GitHub's list of 3000, files too large or not UTF-8 at the "
+    "head commit of a PR checked on retrieved code. A person should look; this is not "
     "reported as drift."
 )
 # Our own text, so "_" is escaped by hand: GitHub shows "PRDRIFT_STORAGE".
@@ -520,10 +521,11 @@ def render_pull_request_comment(
         heading += f"{render_retrieved_code_note(retrieved_code_summary)}\n\n"
     main_part = f"{heading}{sections}"
     # The commit tells a reader when a newer push has made this comment out of date. head_sha,
-    # run_id, provider and model are ours, not the model's, so they go in as they are.
+    # run_id, provider and model are ours, not the model's, so they go in as they are; the model
+    # in backticks, because GitHub reads the "@cf" of a Cloudflare model as a mention.
     footer = (
         f"<sub>PRDrift · commit `{head_sha[:SHORT_COMMIT_SHA_CHARACTERS]}` · run `{run_id}` · "
-        f"{provider}/{model} · {format_cost(cost_usd, provider, model)}"
+        f"`{provider}/{model}` · {format_cost(cost_usd, provider, model)}"
     )
     for embedding_cost in embedding_costs:
         footer += f" · {format_embedding_cost(embedding_cost)}"
