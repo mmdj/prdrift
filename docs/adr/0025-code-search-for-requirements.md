@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-16 · **Status:** accepted (owner, 2026-12-16) · **PRD:** F-10, NFR-7, NFR-11 ·
 **Amended:** 2026-12-17 (the judge on real search results confirms 20 chunks), 2026-12-19
-(Qwen3 through Cloudflare checked, keyword filter measured) ·
+(Qwen3 through Cloudflare checked, keyword filter measured), 2026-12-19 (decision 9: PRD section
+vectors removed) ·
 **Related:** ADR-0015 (large PR diff), ADR-0022 (default embedding model), ADR-0023 (embedder on
 the server), ADR-0024 (`MISSING` with a reason)
 
@@ -151,6 +152,9 @@ search missed no requirement completely, so every one was asked.
    needs the owner's separate yes and a line in the customer's DPA first.
 9. **PRD sections keep bge-m3** (ADR-0022). Code and sections are searched apart, and vectors of two
    models are never compared.
+   **Amendment (owner, 2026-12-19):** the PRD section vectors are removed (migration `0015`): no
+   check read them. Only code is embedded now; the rule that two models' vectors are never compared
+   stays.
 
 ## Consequences
 

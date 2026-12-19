@@ -1,7 +1,8 @@
 # ADR-0023 — The server embeds through Cloudflare Workers AI; the local model stays for development, evals and zero egress
 
 **Date:** 2026-12-06 · **Status:** accepted (owner, 2026-12-06) · **PRD:** F-10, NFR-7, NFR-11, F-44 ·
-**Amended:** 2026-12-15 (decision 4: the sections of a PRD are an exception) ·
+**Amended:** 2026-12-15 (decision 4: the sections of a PRD are an exception), 2026-12-19 (PRD
+section vectors removed, see decision 4) ·
 **Related:** ADR-0003 (cost layer), ADR-0007 (AWS account timing), ADR-0013 (port files and
 config checks), ADR-0022 (default embedding model), PRD OQ-11 (code text only in memory) ·
 **Amended by:** ADR-0025 (2026-12-16: code is searched with Qwen3 through Cloudflare, or with Voyage in
@@ -64,6 +65,14 @@ for (AP-3).
    logs a warning and stores no vectors, and the next ingest of the document embeds them. No check
    reads the sections yet, so a PR must not lose its check over them; and nothing is mixed, because
    no other model steps in. When a check starts to read them, this exception is decided again.
+
+   **Amendment (owner, 2026-12-19): the PRD section vectors are removed.** No check ever read them:
+   the PR check gives each requirement its verbatim PRD quote and the code the search found
+   (ADR-0025). The table `snapshot_sections` is dropped by migration `0015`, and `PRDRIFT_EMBEDDER`
+   with it, so decision 1 now names only the code search embedders of ADR-0025, the stored sections of
+   decision 3 no longer exist, and the 2026-12-15 exception of decision 4 has nothing left to cover.
+   The local `SentenceTransformersEmbedder` stays for the experiments. Decisions 3 and 4 hold again for
+   any vectors a later change stores.
 5. **No silent cut.** Requests send `truncate_inputs: false` and hold at most 100 texts and
    50,000 characters, which stays under 60,000 tokens because a character is at most about one
    bge-m3 token. The chunker keeps every chunk at 4000 characters or less (DRIFT-47), far below
