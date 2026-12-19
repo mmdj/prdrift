@@ -113,6 +113,17 @@ def get_code_change(repo_path: Path, base_ref: str, head_ref: str) -> CodeChange
     )
 
 
+def read_file_at_commit(repo_path: Path, commit_sha: str, path: str) -> str | None:
+    """Return the file's text at the commit, or None when it is not there.
+
+    A HeadFileReader for chunk_pull_request() when the PR is a local branch.
+    """
+    try:
+        return run_git(repo_path, "show", f"{commit_sha}:{path}")
+    except GitCommandError:
+        return None
+
+
 def main() -> None:
     """Print the head commit, the changed files and the diff of a branch."""
     configure_logging()

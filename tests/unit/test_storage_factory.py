@@ -8,14 +8,21 @@ from prdrift.adapters.storage.factory import (
     make_delivery_log,
     make_ledger,
     make_pull_request_lock,
+    make_search_query_cache,
     make_snapshot_store,
 )
-from prdrift.adapters.storage.local_files import FileCheckCache, FileDeliveryLog, LocalFileStore
+from prdrift.adapters.storage.local_files import (
+    FileCheckCache,
+    FileDeliveryLog,
+    FileSearchQueryCache,
+    LocalFileStore,
+)
 from prdrift.adapters.storage.postgres import PostgresSnapshotStore
 from prdrift.adapters.storage.postgres_records import (
     PostgresCheckCache,
     PostgresDeliveryLog,
     PostgresLedger,
+    PostgresSearchQueryCache,
 )
 from prdrift.adapters.storage.pull_request_locks import (
     InProcessPullRequestLock,
@@ -63,6 +70,7 @@ def test_files_gives_the_file_ledger_cache_and_delivery_log(tmp_path):
     assert ledger.path == tmp_path / LEDGER_FILE_NAME
     assert isinstance(make_check_cache("files", tmp_path), FileCheckCache)
     assert isinstance(make_delivery_log("files", tmp_path), FileDeliveryLog)
+    assert isinstance(make_search_query_cache("files", tmp_path), FileSearchQueryCache)
 
 
 def test_postgres_stores_share_one_engine(tmp_path, monkeypatch):
@@ -72,8 +80,11 @@ def test_postgres_stores_share_one_engine(tmp_path, monkeypatch):
     ledger = make_ledger("postgres", tmp_path)
     check_cache = make_check_cache("postgres", tmp_path)
     delivery_log = make_delivery_log("postgres", tmp_path)
+    search_query_cache = make_search_query_cache("postgres", tmp_path)
 
     assert isinstance(ledger, PostgresLedger)
+    assert isinstance(search_query_cache, PostgresSearchQueryCache)
+    assert search_query_cache.bind is ledger.bind
     assert isinstance(check_cache, PostgresCheckCache)
     assert isinstance(delivery_log, PostgresDeliveryLog)
     assert ledger.bind is check_cache.bind is delivery_log.bind

@@ -6,6 +6,9 @@ programmer would likely use in the code. One call of prompts/rewrite_query per r
 gives both. Every call goes through ask_with_accounting(); every answer is saved in
 experiments/results/query_rewrites.jsonl (git-ignored), keyed by model, prompt version and text,
 so a rerun calls nothing. Without an LLM client (a local-only run) only saved answers are used.
+The answer model and the LLM call are the product's (prdrift.application.search_queries), so the
+experiment and the product ask the same prompt the same way; only this file cache is the
+experiment's own.
 """
 
 import logging
@@ -13,27 +16,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pydantic import BaseModel, Field
-
 from experiments.embedding_models import describe_error
 from experiments.json_lines import append_json_line, read_json_lines
-from prdrift.application.accounting import Ledger, LedgerEntry, ask_with_accounting, new_run_id
+from prdrift.application.accounting import Ledger, new_run_id
 from prdrift.application.llm_client import LLMClient, LLMProviderError
-from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
+from prdrift.application.search_queries import (
+    REWRITE_PROMPT_VERSION,
+    QueryRewrite,
+    ask_for_query_rewrite,
+)
 from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
 
-PROMPT_NAME = "rewrite_query"
-PROMPT_VERSION = "v1"
 REWRITES_PATH = Path("experiments/results/query_rewrites.jsonl")
-
-
-class QueryRewrite(BaseModel):
-    """The LLM's answer for one requirement: its English text and likely code names."""
-
-    english_text: str = Field(min_length=1)
-    keywords: list[str]
 
 
 @dataclass
@@ -64,21 +60,8 @@ def save_rewrite(path: Path, key: str, rewrite: QueryRewrite) -> None:
 
 
 def ask_for_rewrite(llm_client: LLMClient, text: str, ledger: Ledger) -> QueryRewrite:
-    """Ask the LLM for the English text and keywords of one requirement."""
-    template = load_prompt(PROMPT_NAME, PROMPT_VERSION)
-    # The requirement is untrusted text: a "</requirement>" inside it must not end its block.
-    prompt = fill_prompt(template, {"requirement": neutralise_closing_tag(text, "requirement")})
-    run_entries: list[LedgerEntry] = []
-    return ask_with_accounting(
-        llm_client,
-        prompt,
-        QueryRewrite,
-        PROMPT_NAME,
-        PROMPT_VERSION,
-        new_run_id(),
-        run_entries=run_entries,
-        ledger=ledger,
-    )
+    """Ask the LLM for the English text and keywords of one requirement, as the product does."""
+    return ask_for_query_rewrite(llm_client, text, new_run_id(), run_entries=[], ledger=ledger)
 
 
 def rewrite_queries(
@@ -97,7 +80,7 @@ def rewrite_queries(
     results = RewriteResults()
     # dict.fromkeys drops repeated texts and keeps their order.
     for text in dict.fromkeys(texts):
-        key = make_rewrite_key(model_name, PROMPT_VERSION, text)
+        key = make_rewrite_key(model_name, REWRITE_PROMPT_VERSION, text)
         if key in saved:
             results.rewrites[text] = saved[key]
             continue

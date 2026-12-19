@@ -79,7 +79,9 @@ def test_chunks_that_hold_a_changed_line_are_marked():
     reader = RecordingFileReader({"src/billing.py": make_numbered_text(9)})
     changed_file = make_changed_file("src/billing.py", changed_line_ranges=((5, 5),))
 
-    chunks = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+    chunks = chunk_pull_request(
+        [changed_file], reader, chunk_into_three_line_windows
+    ).pull_request_chunks
 
     assert [(chunk.chunk.start_line, chunk.has_changed_lines) for chunk in chunks] == [
         (1, False),
@@ -112,7 +114,9 @@ def test_a_pull_request_that_only_deletes_files_has_no_chunks_and_reads_nothing(
     reader = RecordingFileReader({})
     deleted = [make_changed_file("old.py", change_kind="deleted")]
 
-    assert chunk_pull_request(deleted, reader, chunk_into_three_line_windows) == []
+    assert (
+        chunk_pull_request(deleted, reader, chunk_into_three_line_windows).pull_request_chunks == []
+    )
     assert reader.read_paths == []
 
 
@@ -120,7 +124,9 @@ def test_a_renamed_file_is_read_and_chunked_at_its_new_path():
     reader = RecordingFileReader({"src/new.py": "value = 1\n"})
     renamed = make_changed_file("src/new.py", change_kind="renamed", previous_path="src/old.py")
 
-    chunks = chunk_pull_request([renamed], reader, chunk_into_three_line_windows)
+    chunks = chunk_pull_request(
+        [renamed], reader, chunk_into_three_line_windows
+    ).pull_request_chunks
 
     assert reader.read_paths == ["src/new.py"]
     assert [(chunk.chunk.path, chunk.has_changed_lines) for chunk in chunks] == [
@@ -133,7 +139,7 @@ def test_a_binary_file_from_the_diff_is_not_read():
 
     chunks = chunk_pull_request(
         [make_changed_file("logo.png", is_binary=True)], reader, chunk_into_three_line_windows
-    )
+    ).pull_request_chunks
 
     assert chunks == []
     assert reader.read_paths == []
@@ -143,7 +149,9 @@ def test_a_file_with_a_nul_character_is_read_as_binary_and_not_chunked():
     reader = RecordingFileReader({"data.bin": "header\x00\x01\x02"})
 
     assert (
-        chunk_pull_request([make_changed_file("data.bin")], reader, chunk_into_three_line_windows)
+        chunk_pull_request(
+            [make_changed_file("data.bin")], reader, chunk_into_three_line_windows
+        ).pull_request_chunks
         == []
     )
 
@@ -155,7 +163,7 @@ def test_a_file_missing_at_the_head_is_skipped_and_the_others_still_chunked(capl
         [make_changed_file("gone.py"), make_changed_file("kept.py")],
         reader,
         chunk_into_three_line_windows,
-    )
+    ).pull_request_chunks
 
     assert [chunk.chunk.path for chunk in chunks] == ["kept.py"]
     assert "gone.py: changed by the PR but not found at its head commit" in caplog.text
@@ -167,7 +175,7 @@ def test_an_unusable_file_is_skipped_with_its_reason(caplog):
 
     chunks = chunk_pull_request(
         [make_changed_file("legacy.cs")], read_head_file, chunk_into_three_line_windows
-    )
+    ).pull_request_chunks
 
     assert chunks == []
     assert "legacy.cs is not UTF-8 text" in caplog.text
@@ -177,7 +185,9 @@ def test_an_empty_file_gives_no_chunks():
     reader = RecordingFileReader({"empty.py": ""})
 
     assert (
-        chunk_pull_request([make_changed_file("empty.py")], reader, chunk_into_three_line_windows)
+        chunk_pull_request(
+            [make_changed_file("empty.py")], reader, chunk_into_three_line_windows
+        ).pull_request_chunks
         == []
     )
 
@@ -199,7 +209,9 @@ def test_a_secret_store_file_is_never_read():
         make_changed_file("src/app.py"),
     ]
 
-    chunks = chunk_pull_request(changed_files, reader, chunk_into_three_line_windows)
+    chunks = chunk_pull_request(
+        changed_files, reader, chunk_into_three_line_windows
+    ).pull_request_chunks
 
     assert reader.read_paths == ["src/app.py"]
     assert [chunk.chunk.path for chunk in chunks] == ["src/app.py"]
@@ -220,7 +232,9 @@ def test_a_secret_on_a_changed_line_is_masked_and_its_chunk_stays_changed(caplog
     changed_file = make_changed_file("src/keys.py", changed_line_ranges=((5, 5),))
 
     with caplog.at_level("INFO", logger="prdrift.application.pull_request_chunks"):
-        chunks = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+        chunks = chunk_pull_request(
+            [changed_file], reader, chunk_into_three_line_windows
+        ).pull_request_chunks
 
     # The window of lines 4-6 starts at line 5 once its blank line is trimmed: the key line has
     # kept its number.
@@ -239,12 +253,44 @@ def test_a_private_key_block_keeps_every_line_in_its_place():
     reader = RecordingFileReader({"src/key.py": "\n".join(lines) + "\n"})
     changed_file = make_changed_file("src/key.py", changed_line_ranges=((6, 6),))
 
-    chunks = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+    chunks = chunk_pull_request(
+        [changed_file], reader, chunk_into_three_line_windows
+    ).pull_request_chunks
 
     assert [(chunk.chunk.start_line, chunk.chunk.end_line) for chunk in chunks] == [(1, 3), (4, 6)]
     assert chunks[1].has_changed_lines
     assert chunks[1].chunk.text.endswith("b = 2")
     assert all(KEY_BODY_LINE not in chunk.chunk.text for chunk in chunks)
+
+
+def test_the_masked_secrets_are_counted_per_kind():
+    lines = [f'KEY_ID = "{AWS_KEY_ID}"', PRIVATE_KEY_BEGIN, KEY_BODY_LINE, PRIVATE_KEY_END]
+    reader = RecordingFileReader({"src/keys.py": "\n".join(lines) + "\n"})
+    changed_file = make_changed_file("src/keys.py", changed_line_ranges=((1, 4),))
+
+    chunked = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+
+    assert chunked.masked_secret_counts == {"aws_access_key_id": 1, "private_key": 1}
+
+
+def test_a_secret_only_on_an_unchanged_line_of_a_changed_file_is_counted():
+    lines = ["import os", f'KEY_ID = "{AWS_KEY_ID}"', "", "", "", "value = 1"]
+    reader = RecordingFileReader({"src/keys.py": "\n".join(lines) + "\n"})
+    # The PR changed only line 6; the key on line 2 is old, but its chunk is still sent.
+    changed_file = make_changed_file("src/keys.py", changed_line_ranges=((6, 6),))
+
+    chunked = chunk_pull_request([changed_file], reader, chunk_into_three_line_windows)
+
+    assert chunked.masked_secret_counts == {"aws_access_key_id": 1}
+    assert all(AWS_KEY_ID not in chunk.chunk.text for chunk in chunked.pull_request_chunks)
+
+
+def test_a_pull_request_without_secrets_counts_none():
+    reader = RecordingFileReader({"a.py": "a = 1\n"})
+
+    chunked = chunk_pull_request([make_changed_file("a.py")], reader, chunk_into_three_line_windows)
+
+    assert chunked.masked_secret_counts == {}
 
 
 def test_a_planted_secret_reaches_neither_the_llm_nor_the_embedder(tmp_path):
@@ -278,7 +324,7 @@ def test_a_planted_secret_reaches_neither_the_llm_nor_the_embedder(tmp_path):
     )
     chunks = chunk_pull_request(
         parse_unified_diff(diff), RecordingFileReader(head_files), chunk_into_three_line_windows
-    )
+    ).pull_request_chunks
     embed_pull_request_chunks(chunks, fake_embedder)
 
     sent_texts = fake_llm.prompts + [text for call in fake_embedder.calls for text in call]
@@ -303,14 +349,49 @@ def test_equal_chunks_of_one_run_are_embedded_once():
     embedder = FakeEmbedder()
     chunks = [
         make_pull_request_chunk("def total(): pass", True, path="a.py"),
-        make_pull_request_chunk("def total(): pass", False, path="b.py"),
-        make_pull_request_chunk("def refund(): pass", False),
+        make_pull_request_chunk("def total(): pass", False, path="a.py"),
+        make_pull_request_chunk("def refund(): pass", False, path="a.py"),
     ]
 
     index = embed_pull_request_chunks(chunks, embedder)
 
-    assert embedder.calls == [["def total(): pass", "def refund(): pass"]]
+    assert embedder.calls == [
+        ["a.py :: top level\ndef total(): pass", "a.py :: top level\ndef refund(): pass"]
+    ]
     assert len(index.pull_request_chunks) == 3
+
+
+def test_equal_code_in_two_files_is_two_texts_because_the_path_line_differs():
+    embedder = FakeEmbedder()
+    chunks = [
+        make_pull_request_chunk("def total(): pass", False, path="a.py"),
+        make_pull_request_chunk("def total(): pass", False, path="b.py"),
+    ]
+
+    embed_pull_request_chunks(chunks, embedder)
+
+    assert embedder.calls == [
+        ["a.py :: top level\ndef total(): pass", "b.py :: top level\ndef total(): pass"]
+    ]
+
+
+def test_a_chunk_is_embedded_with_its_path_and_symbol_line_first():
+    # The header format the retrieval gate measured (ADR-0025, decision 3).
+    embedder = FakeEmbedder()
+    chunk = CodeChunk(
+        path="src/billing.py",
+        symbol_name="Invoice.total",
+        kind="method",
+        start_line=3,
+        end_line=4,
+        text="def total(self):\n    return self.amount",
+    )
+
+    embed_pull_request_chunks([PullRequestChunk(chunk=chunk, has_changed_lines=True)], embedder)
+
+    assert embedder.calls == [
+        ["src/billing.py :: Invoice.total\ndef total(self):\n    return self.amount"]
+    ]
 
 
 def test_chunks_are_embedded_in_batches_in_order():
@@ -321,7 +402,7 @@ def test_chunks_are_embedded_in_batches_in_order():
 
     assert [len(call) for call in embedder.calls] == [2, 2, 1]
     assert [text for call in embedder.calls for text in call] == [
-        chunk.chunk.text for chunk in chunks
+        f"a.py :: top level\n{chunk.chunk.text}" for chunk in chunks
     ]
 
 
@@ -352,7 +433,9 @@ def test_the_search_returns_the_most_similar_chunk_first():
     chunks = [make_pull_request_chunk(f"value_{number} = {number}", False) for number in range(4)]
     index = embed_pull_request_chunks(chunks, embedder)
 
-    found = index.find_nearest(embedder.make_vector("value_2 = 2"), 2, embedder.model_name)
+    found = index.find_nearest(
+        embedder.make_vector("a.py :: top level\nvalue_2 = 2"), 2, embedder.model_name
+    )
 
     assert len(found) == 2
     assert found[0].pull_request_chunk.chunk.text == "value_2 = 2"
@@ -362,13 +445,16 @@ def test_the_search_returns_the_most_similar_chunk_first():
 
 def test_a_changed_chunk_wins_a_tie_even_when_it_comes_later_in_the_file():
     embedder = FakeEmbedder()
+    # Equal search texts give equal vectors: a tie.
     unchanged = make_pull_request_chunk("def total(): pass", False, path="a.py")
-    changed = make_pull_request_chunk("def total(): pass", True, path="b.py")
+    changed = make_pull_request_chunk("def total(): pass", True, path="a.py")
     index = embed_pull_request_chunks([unchanged, changed], embedder)
 
-    found = index.find_nearest(embedder.make_vector("def total(): pass"), 2, embedder.model_name)
+    found = index.find_nearest(
+        embedder.make_vector("a.py :: top level\ndef total(): pass"), 2, embedder.model_name
+    )
 
-    assert [result.pull_request_chunk.chunk.path for result in found] == ["b.py", "a.py"]
+    assert [result.pull_request_chunk.has_changed_lines for result in found] == [True, False]
 
 
 def test_the_search_limit_must_be_at_least_one():

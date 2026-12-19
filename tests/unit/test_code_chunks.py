@@ -7,6 +7,7 @@ import pytest
 from prdrift.domain.code_chunks import (
     CodeChunk,
     count_utf8_bytes,
+    cut_to_utf8_bytes,
     has_code_text,
     make_search_header,
     make_search_text,
@@ -277,3 +278,32 @@ def test_many_chunks_are_cut_by_bytes_in_order():
     pieces = split_long_chunks([first, second], 100, header_bytes + 30)
 
     assert [piece.text for piece in pieces] == [CJK_LETTER * 10, CJK_LETTER * 10, "c = 3"]
+
+
+# --- cut_to_utf8_bytes ---
+
+
+def test_a_text_that_fits_the_bytes_is_returned_unchanged():
+    assert cut_to_utf8_bytes("short text", 100) == "short text"
+
+
+@pytest.mark.parametrize(
+    ("text", "max_bytes", "expected"),
+    [
+        # Hebrew letters are 2 bytes: 7 bytes hold 3 of them, never half of the fourth.
+        ("\u05e9\u05dc\u05d5\u05dd", 7, "\u05e9\u05dc\u05d5"),
+        # An emoji is 4 bytes: 6 bytes hold "ab" and one emoji.
+        ("ab\U0001f600\U0001f600", 6, "ab\U0001f600"),
+        ("abcdefgh", 5, "abcde"),
+    ],
+)
+def test_a_long_text_is_cut_between_characters(text, max_bytes, expected):
+    cut_text = cut_to_utf8_bytes(text, max_bytes)
+
+    assert cut_text == expected
+    assert count_utf8_bytes(cut_text) <= max_bytes
+
+
+def test_a_byte_limit_below_one_character_is_refused():
+    with pytest.raises(ValueError, match="max_bytes must be at least 4"):
+        cut_to_utf8_bytes("abc", 3)

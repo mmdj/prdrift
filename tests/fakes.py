@@ -16,6 +16,7 @@ from prdrift.application.embedder import Embedder
 from prdrift.application.llm_client import LLMAnswer, LLMClient
 from prdrift.application.publisher import Publisher, PullRequestComment
 from prdrift.application.run_history import PullRequestMerge, RunHistory, RunRecord
+from prdrift.application.search_queries import QueryRewrite, SearchQueryCache, SearchQueryKey
 from prdrift.application.snapshot_store import (
     DecisionSource,
     DocumentKey,
@@ -356,3 +357,28 @@ class FakeEmbedder(Embedder):
         numbers = [digest[index % len(digest)] / 127.5 - 1.0 for index in range(self.size)]
         length = math.hypot(*numbers)
         return [number / length for number in numbers]
+
+
+class InMemorySearchQueryCache(SearchQueryCache):
+    """Stands in for the search query cache: entries in a dict, saves counted.
+
+    Pass save_error to make every save raise it, as a full disk or a stopped database would.
+    """
+
+    def __init__(self, save_error: Exception | None = None) -> None:
+        self.entries: dict[tuple[str, str], QueryRewrite] = {}
+        self.save_error = save_error
+        self.save_count = 0
+
+    def load_query_rewrite(self, tenant_id: str, key: SearchQueryKey) -> QueryRewrite | None:
+        """Return the entry of this tenant and key, or None."""
+        return self.entries.get((tenant_id, key.query_key))
+
+    def save_query_rewrite(
+        self, tenant_id: str, key: SearchQueryKey, query_rewrite: QueryRewrite
+    ) -> None:
+        """Keep the entry, or raise the given error."""
+        self.save_count += 1
+        if self.save_error is not None:
+            raise self.save_error
+        self.entries[(tenant_id, key.query_key)] = query_rewrite

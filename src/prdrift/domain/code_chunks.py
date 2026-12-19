@@ -186,6 +186,16 @@ def cut_line(line: str, max_characters: int, max_bytes: int | None) -> list[str]
     return parts
 
 
+def cut_to_utf8_bytes(text: str, max_bytes: int) -> str:
+    """Return the longest start of the text that fits max_bytes in UTF-8, cut between characters."""
+    if max_bytes < MAX_CHARACTER_BYTES:
+        raise ValueError(f"max_bytes must be at least {MAX_CHARACTER_BYTES}, got {max_bytes}")
+    if count_utf8_bytes(text) <= max_bytes:
+        return text
+    # The first part cut_line() gives is the longest start that fits; the rest is dropped.
+    return cut_line(text, len(text), max_bytes)[0]
+
+
 def find_code_byte_limit(chunk: CodeChunk, max_search_text_bytes: int | None) -> int | None:
     """Return how many UTF-8 bytes of code fit next to the chunk's header line, or None."""
     if max_search_text_bytes is None:

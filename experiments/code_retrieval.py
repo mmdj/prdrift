@@ -141,6 +141,7 @@ from prdrift.adapters.retrieval.voyage_embedder import (
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Ledger
 from prdrift.application.embedder import Embedder, TextRole, rank_by_similarity
 from prdrift.application.llm_client import LLMClient
+from prdrift.application.search_queries import make_search_query
 from prdrift.domain.code_chunks import CodeChunk
 from prdrift.domain.snapshot import compute_sha256
 
@@ -698,13 +699,6 @@ def collect_code_words_by_item(
     return code_words_by_item
 
 
-def make_keyword_query(english: str, keywords: Sequence[str]) -> str:
-    """Return the English text with the keywords on a second line, or alone when none is left."""
-    if not keywords:
-        return english
-    return f"{english}\n{' '.join(keywords)}"
-
-
 def make_cache_variant(variant: str) -> str:
     """Return the variant whose vector cache file a query variant uses."""
     if variant in FILTERED_KEYWORD_VARIANTS:
@@ -755,7 +749,7 @@ def build_query_set(
             kept_keyword_count += len(keywords)
             if not keywords:
                 queries_without_keywords += 1
-            texts[item.item_id] = make_keyword_query(english, keywords)
+            texts[item.item_id] = make_search_query(english, keywords)
         else:
             raise ValueError(
                 f"unknown query variant {variant!r}; known: {', '.join(QUERY_VARIANTS)}"

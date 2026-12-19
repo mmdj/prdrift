@@ -41,7 +41,7 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
     SentenceTransformersEmbedder,
 )
 from prdrift.adapters.retrieval.tree_sitter_chunker import chunk_source_file
-from prdrift.adapters.vcs.local_git import GitCommandError, get_code_change, run_git
+from prdrift.adapters.vcs.local_git import get_code_change, read_file_at_commit, run_git
 from prdrift.application.embedder import Embedder, cosine_similarity
 from prdrift.application.pull_request_chunks import (
     PullRequestCodeIndex,
@@ -99,14 +99,6 @@ def read_pull_request_range(text: str) -> PullRequestRange:
     return PullRequestRange(label, base_ref, head_ref)
 
 
-def read_file_at_commit(repo_path: Path, commit_sha: str, path: str) -> str | None:
-    """Return the file's text at the commit, or None when it is not there."""
-    try:
-        return run_git(repo_path, "show", f"{commit_sha}:{path}")
-    except GitCommandError:
-        return None
-
-
 def collect_pull_request_code(
     repo_path: Path, pull_request: PullRequestRange, skipped_patterns: Sequence[str]
 ) -> PullRequestCode:
@@ -125,7 +117,7 @@ def collect_pull_request_code(
         kept_files,
         lambda path: read_file_at_commit(repo_path, head_sha, path),
         chunk_source_file,
-    )
+    ).pull_request_chunks
     chunked_paths = {chunk.chunk.path for chunk in chunks}
     commit_message = run_git(repo_path, "log", "-1", "--format=%s", head_sha).strip()
     return PullRequestCode(

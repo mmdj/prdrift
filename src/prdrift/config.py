@@ -125,6 +125,13 @@ CODE_SEARCH_MODE_VARIABLE = "PRDRIFT_CODE_SEARCH_MODE"
 CODE_SEARCH_MODES = ("free", "paid")
 DEFAULT_CODE_SEARCH_MODE = "free"
 
+# How many chunks of a PR's code each requirement gets when the PR is over the size cap (ADR-0025,
+# decision 5): 20 in both modes, as the judge measured it. The cap keeps one call under the 200,000
+# characters of a check: a chunk is at most 4,000 characters, and 50 of them are 200,000.
+CHUNKS_PER_REQUIREMENT_VARIABLE = "PRDRIFT_CHUNKS_PER_REQUIREMENT"
+DEFAULT_CHUNKS_PER_REQUIREMENT = 20
+MAX_CHUNKS_PER_REQUIREMENT = 50
+
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
 # Generated data (snapshots, requirements, the LLM ledger), git-ignored. It lives here, not in a
@@ -153,6 +160,23 @@ def read_code_search_mode() -> str:
             f"{CODE_SEARCH_MODE_VARIABLE} must be {allowed_modes}, got {code_search_mode!r}"
         )
     return code_search_mode
+
+
+def read_chunks_per_requirement() -> int:
+    """Return PRDRIFT_CHUNKS_PER_REQUIREMENT, 20 when unset; fail fast on anything but 1 to 50."""
+    # Read at call time, not at import, as read_embedder_kind() does.
+    chunk_count_text = os.environ.get(CHUNKS_PER_REQUIREMENT_VARIABLE) or str(
+        DEFAULT_CHUNKS_PER_REQUIREMENT
+    )
+    # Plain ASCII digits only: int() alone also reads " 20", "+20" and "2_0", and isdigit() alone
+    # takes "²", which int() then refuses with an unclear error.
+    is_whole_number = chunk_count_text.isascii() and chunk_count_text.isdigit()
+    if not is_whole_number or not 1 <= int(chunk_count_text) <= MAX_CHUNKS_PER_REQUIREMENT:
+        raise ValueError(
+            f"{CHUNKS_PER_REQUIREMENT_VARIABLE} must be a whole number from 1 to "
+            f"{MAX_CHUNKS_PER_REQUIREMENT}, got {chunk_count_text!r}"
+        )
+    return int(chunk_count_text)
 
 
 def read_llm_timeout_seconds() -> float:

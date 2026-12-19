@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from experiments.query_rewrite import (
-    PROMPT_VERSION,
+    REWRITE_PROMPT_VERSION,
     QueryRewrite,
     make_rewrite_key,
     read_saved_rewrites,
@@ -92,7 +92,7 @@ def test_without_a_client_only_saved_rewrites_are_used(tmp_path: Path) -> None:
     path = tmp_path / "rewrites.jsonl"
     save_rewrite(
         path,
-        make_rewrite_key("model", PROMPT_VERSION, "saved"),
+        make_rewrite_key("model", REWRITE_PROMPT_VERSION, "saved"),
         QueryRewrite(english_text="Saved.", keywords=["saved"]),
     )
 
@@ -106,7 +106,7 @@ def test_a_cut_saved_rewrite_is_asked_again(tmp_path: Path) -> None:
     path = tmp_path / "rewrites.jsonl"
     save_rewrite(
         path,
-        make_rewrite_key("model", PROMPT_VERSION, "saved"),
+        make_rewrite_key("model", REWRITE_PROMPT_VERSION, "saved"),
         QueryRewrite(english_text="Saved.", keywords=["saved"]),
     )
     with path.open("a", encoding="utf-8") as rewrites_file:
@@ -122,7 +122,7 @@ def test_a_rewrite_of_another_model_or_prompt_is_not_reused(tmp_path: Path) -> N
     path = tmp_path / "rewrites.jsonl"
     save_rewrite(
         path,
-        make_rewrite_key("other-model", PROMPT_VERSION, "text"),
+        make_rewrite_key("other-model", REWRITE_PROMPT_VERSION, "text"),
         QueryRewrite(english_text="Other.", keywords=[]),
     )
 

@@ -588,6 +588,26 @@ class CheckCacheRow(Base):
     last_used_at: Mapped[datetime]
 
 
+class SearchQueryRow(Base):
+    """The search query of one requirement text under its cache key (ADR-0025, upsert)."""
+
+    __tablename__ = "search_queries"
+    __table_args__ = (CheckConstraint(make_sha256_check("query_key"), name="query_key_sha256"),)
+
+    # Primary key (tenant_id, query_key) - query: a cache hit.
+    tenant_id: Mapped[str] = mapped_column(primary_key=True)
+    # make_search_query_key(): sha256 of the requirement text, prompt version, provider and model.
+    query_key: Mapped[str] = mapped_column(primary_key=True)
+    # The parts of the key as columns: "drop every entry of rewrite prompt v1" is one DELETE.
+    prompt_version: Mapped[str]
+    provider: Mapped[str]
+    model: Mapped[str]
+    english_text: Mapped[str]
+    # The LLM's code keywords as a JSON list of strings.
+    keywords: Mapped[list[str]] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime]
+
+
 class PullRequestCommentRow(Base):
     """Our visible comment on one pull request (§2.14, mutable: upsert, ADR-0020).
 

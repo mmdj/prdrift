@@ -13,6 +13,7 @@ from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FileDeliveryLog,
     FilePullRequestCommentStore,
+    FileSearchQueryCache,
     LocalFileStore,
     find_snapshot_by_source_hash,
     finish_delivery,
@@ -35,6 +36,7 @@ from prdrift.adapters.storage.local_files import (
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.check_cache import make_check_cache_key
 from prdrift.application.publisher import PullRequestComment
+from prdrift.application.search_queries import QueryRewrite, make_search_query_key
 from prdrift.application.snapshot_store import (
     DocumentKey,
     ExtractionKey,
@@ -587,3 +589,54 @@ def test_a_comment_that_cannot_be_written_raises_the_storage_error(tmp_path):
 
     with pytest.raises(StorageWriteError):
         store.save_comment(LOCAL_TENANT_ID, SANDBOX_REPOSITORY, 7, STORED_COMMENT)
+
+
+# --- FileSearchQueryCache ---
+
+
+def make_search_query_key_for_test(text: str = "A rule."):
+    return make_search_query_key(text, "v1", "groq", "llama")
+
+
+def test_file_search_query_cache_gives_back_what_it_saved(tmp_path):
+    cache = FileSearchQueryCache(tmp_path)
+    key = make_search_query_key_for_test()
+    rewrite = QueryRewrite(english_text="A rule.", keywords=["rule", "check_rule"])
+
+    cache.save_query_rewrite("local", key, rewrite)
+
+    assert cache.load_query_rewrite("local", key) == rewrite
+    assert (tmp_path / "search_queries" / f"{key.query_key}.json").is_file()
+
+
+def test_file_search_query_cache_misses_an_unknown_key(tmp_path):
+    cache = FileSearchQueryCache(tmp_path)
+
+    assert cache.load_query_rewrite("local", make_search_query_key_for_test()) is None
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"english_text": "", "keywords": []}'])
+def test_file_search_query_cache_ignores_a_damaged_file(tmp_path, caplog, content):
+    key = make_search_query_key_for_test()
+    path = tmp_path / "search_queries" / f"{key.query_key}.json"
+    path.parent.mkdir()
+    path.write_text(content, encoding="utf-8")
+
+    assert FileSearchQueryCache(tmp_path).load_query_rewrite("local", key) is None
+    assert "ignored a damaged search query file" in caplog.text
+
+
+def test_file_search_query_cache_refuses_another_tenant(tmp_path):
+    with pytest.raises(ValueError, match="file storage keeps only the tenant 'local'"):
+        FileSearchQueryCache(tmp_path).load_query_rewrite("other", make_search_query_key_for_test())
+
+
+def test_file_search_query_cache_turns_a_failed_write_into_the_storage_error(tmp_path):
+    # A file where the cache folder should be: creating the folder fails with an OSError.
+    (tmp_path / "search_queries").write_text("not a folder", encoding="utf-8")
+    rewrite = QueryRewrite(english_text="A rule.", keywords=[])
+
+    with pytest.raises(StorageWriteError, match="cannot write the search query"):
+        FileSearchQueryCache(tmp_path).save_query_rewrite(
+            "local", make_search_query_key_for_test(), rewrite
+        )

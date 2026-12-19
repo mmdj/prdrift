@@ -712,3 +712,29 @@ def test_all_jira_settings_give_the_settings(monkeypatch):
 
     assert jira_settings is not None
     assert jira_settings.email == "a@b.c"
+
+
+# --- PRDRIFT_CHUNKS_PER_REQUIREMENT ---
+
+
+def test_chunks_per_requirement_defaults_to_20(monkeypatch):
+    monkeypatch.delenv("PRDRIFT_CHUNKS_PER_REQUIREMENT", raising=False)
+
+    assert config.read_chunks_per_requirement() == 20
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("5", 5), ("50", 50)])
+def test_chunks_per_requirement_reads_a_whole_number(monkeypatch, value, expected):
+    monkeypatch.setenv("PRDRIFT_CHUNKS_PER_REQUIREMENT", value)
+
+    assert config.read_chunks_per_requirement() == expected
+
+
+@pytest.mark.parametrize(
+    "bad_value", ["0", "51", "-5", "twenty", "2.5", " 20", "+20", "2_0", "\u00b2"]
+)
+def test_bad_chunks_per_requirement_raises_naming_the_variable(monkeypatch, bad_value):
+    monkeypatch.setenv("PRDRIFT_CHUNKS_PER_REQUIREMENT", bad_value)
+
+    with pytest.raises(ValueError, match="PRDRIFT_CHUNKS_PER_REQUIREMENT must be a whole number"):
+        config.read_chunks_per_requirement()

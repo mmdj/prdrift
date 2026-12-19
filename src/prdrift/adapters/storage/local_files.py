@@ -7,11 +7,13 @@ Layout:
                                                      one extraction result
     data/sources/<sha256 of the text>/<file name>    a PRD read from a repository
     data/check_cache/<cache_key>.json                one CheckResult (exact cache, AP-7)
+    data/search_queries/<query_key>.json             one requirement's search query (ADR-0025)
     data/webhook_deliveries.jsonl                    the deliveries seen last and their state (AP-7)
     data/pull_request_comments/<host>_<id>_<n>.json  our comment of one PR (ADR-0020)
 
 LocalFileStore implements the SnapshotStore port (application/snapshot_store.py), FileCheckCache
-the CheckCache port (application/check_cache.py), FilePullRequestCommentStore the
+the CheckCache port (application/check_cache.py), FileSearchQueryCache the SearchQueryCache port
+(application/search_queries.py), FilePullRequestCommentStore the
 PullRequestCommentStore port (application/publisher.py), and FileDeliveryLog keeps the webhook
 delivery ids for the entry point; they sit on top of the plain functions below. The Postgres versions
 are in postgres.py and postgres_records.py. The copies of repository PRDs stay a plain function:
@@ -41,6 +43,7 @@ from prdrift.adapters.storage.delivery_status import (
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.publisher import PullRequestComment
+from prdrift.application.search_queries import QueryRewrite, SearchQueryKey
 from prdrift.application.snapshot_store import (
     DecisionSource,
     DocumentKey,
@@ -479,6 +482,43 @@ class FileCheckCache:
             raise StorageWriteError(
                 f"cannot write the check cache entry {key.cache_key}"
             ) from error
+
+
+class FileSearchQueryCache:
+    """The search queries as one JSON file per key under data/search_queries/ (SearchQueryCache)."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+
+    def get_path(self, key: SearchQueryKey) -> Path:
+        """Return the file of one entry: <data_dir>/search_queries/<query_key>.json."""
+        return self.data_dir / "search_queries" / f"{key.query_key}.json"
+
+    def load_query_rewrite(self, tenant_id: str, key: SearchQueryKey) -> QueryRewrite | None:
+        """Return the stored rewrite for this key, or None when there is none or it is damaged."""
+        refuse_other_tenant(tenant_id)
+        path = self.get_path(key)
+        if not path.is_file():
+            return None
+        try:
+            return QueryRewrite.model_validate_json(path.read_text(encoding="utf-8"))
+        # pydantic's ValidationError and UnicodeDecodeError are both a ValueError.
+        except ValueError:
+            # Not an error for the run: the rewrite is made again and overwrites the file.
+            logger.warning("ignored a damaged search query file: %s", path)
+            return None
+
+    def save_query_rewrite(
+        self, tenant_id: str, key: SearchQueryKey, query_rewrite: QueryRewrite
+    ) -> None:
+        """Store one rewrite under its key; a full disk raises StorageWriteError."""
+        refuse_other_tenant(tenant_id)
+        path = self.get_path(key)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomically(path, query_rewrite.model_dump_json(indent=2))
+        except OSError as error:
+            raise StorageWriteError(f"cannot write the search query {key.query_key}") from error
 
 
 class FileDeliveryLog:

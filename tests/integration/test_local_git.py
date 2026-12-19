@@ -10,6 +10,7 @@ from prdrift.adapters.vcs.local_git import (
     GitCommandError,
     get_code_change,
     get_git_environment,
+    read_file_at_commit,
 )
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -182,3 +183,17 @@ def test_main_works_when_stdout_is_not_a_real_file(
     local_git.main()
 
     assert "pricing.py" in output.getvalue()
+
+
+def test_a_file_is_read_as_it_was_at_the_commit(repo):
+    first_sha = git(repo, "rev-list", "--max-parents=0", "HEAD")
+
+    text = read_file_at_commit(repo, first_sha, "pricing.py")
+
+    assert text == "def total(prices):\n    return sum(prices)\n"
+
+
+def test_a_file_missing_at_the_commit_reads_as_none(repo):
+    head_sha = git(repo, "rev-parse", "HEAD")
+
+    assert read_file_at_commit(repo, head_sha, "no_such_file.py") is None

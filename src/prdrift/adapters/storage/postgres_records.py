@@ -3,6 +3,7 @@
 Records that a run writes beside the documents (docs/db_schema_draft.md §2.7-§2.12, §2.14,
 §2.16); the tables are in postgres.py. PostgresLedger implements the Ledger port
 (application/accounting.py), PostgresCheckCache the CheckCache port (application/check_cache.py),
+PostgresSearchQueryCache the SearchQueryCache port (application/search_queries.py),
 PostgresPullRequestCommentStore the PullRequestCommentStore port (application/publisher.py),
 PostgresRunHistory the RunHistory port (application/run_history.py), and PostgresDeliveryLog is
 used by the webhook entry point only. The file versions are in
@@ -54,6 +55,7 @@ from prdrift.adapters.storage.postgres import (
     RequirementSetRow,
     RequirementStatusRow,
     RunDocumentCheckRow,
+    SearchQueryRow,
     SnapshotRow,
     WebhookDeliveryRow,
     make_document_id_query,
@@ -63,6 +65,7 @@ from prdrift.application.accounting import CallKind, LedgerEntry, LedgerTotals, 
 from prdrift.application.check_cache import CheckCacheKey
 from prdrift.application.publisher import PullRequestComment
 from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
+from prdrift.application.search_queries import QueryRewrite, SearchQueryKey
 from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.checklist import DECISIVE_STATUSES, JudgedStatus
@@ -335,6 +338,57 @@ class PostgresCheckCache:
                 session.execute(statement)
         except SQLAlchemyError as error:
             raise StorageWriteError(f"cannot save the check cache entry {key.cache_key}") from error
+
+
+class PostgresSearchQueryCache:
+    """The search queries of requirement texts in the table search_queries (SearchQueryCache)."""
+
+    def __init__(self, bind: Engine | Connection) -> None:
+        self.bind = bind
+
+    def load_query_rewrite(self, tenant_id: str, key: SearchQueryKey) -> QueryRewrite | None:
+        """Return the stored rewrite for this key, or None when there is none or it is damaged."""
+        statement = select(SearchQueryRow.english_text, SearchQueryRow.keywords).where(
+            SearchQueryRow.tenant_id == tenant_id, SearchQueryRow.query_key == key.query_key
+        )
+        with open_session(self.bind) as session:
+            stored_row = session.execute(statement).one_or_none()
+        if stored_row is None:
+            return None
+        try:
+            return QueryRewrite(english_text=stored_row.english_text, keywords=stored_row.keywords)
+        except ValidationError:
+            # Not an error for the run: the rewrite is made again and the upsert overwrites it.
+            logger.warning("ignored a damaged search query entry: %s", key.query_key)
+            return None
+
+    def save_query_rewrite(
+        self, tenant_id: str, key: SearchQueryKey, query_rewrite: QueryRewrite
+    ) -> None:
+        """Insert the entry, or overwrite the one with the same key (a damaged one, say)."""
+        statement = insert(SearchQueryRow).values(
+            tenant_id=tenant_id,
+            query_key=key.query_key,
+            prompt_version=key.prompt_version,
+            provider=key.provider,
+            model=key.model,
+            english_text=query_rewrite.english_text,
+            keywords=query_rewrite.keywords,
+            created_at=datetime.now(UTC),
+        )
+        # An upsert, as for the check cache: two runs that rewrite one text at once end with one row.
+        statement = statement.on_conflict_do_update(
+            index_elements=["tenant_id", "query_key"],
+            set_={
+                "english_text": statement.excluded.english_text,
+                "keywords": statement.excluded.keywords,
+            },
+        )
+        try:
+            with open_session(self.bind) as session, session.begin():
+                session.execute(statement)
+        except SQLAlchemyError as error:
+            raise StorageWriteError(f"cannot save the search query {key.query_key}") from error
 
 
 class PostgresDeliveryLog:

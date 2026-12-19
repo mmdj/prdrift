@@ -22,7 +22,7 @@ from prdrift.application.embedder import (
     cosine_similarity,
     rank_by_similarity,
 )
-from prdrift.domain.code_chunks import PullRequestChunk, mark_changed_chunks
+from prdrift.domain.code_chunks import PullRequestChunk, make_search_text, mark_changed_chunks
 from prdrift.domain.diff import ChangedFile
 from prdrift.domain.secret_filter import SecretKind, is_secret_store_change, mask_secrets
 
@@ -40,6 +40,15 @@ DEFAULT_EMBEDDING_BATCH_SIZE = 32
 NUL_CHARACTER = "\x00"
 
 
+class ChunkedPullRequest(BaseModel, frozen=True):
+    """The chunks of a PR's changed files and how many secret values were masked in them."""
+
+    pull_request_chunks: list[PullRequestChunk]
+    # Per kind, for the run history and the comment's "N secrets were masked" note; never a value
+    # or a position (PRD NFR-6).
+    masked_secret_counts: dict[SecretKind, int]
+
+
 class FoundChunk(BaseModel, frozen=True):
     """One chunk a search returned, with its similarity to the question."""
 
@@ -52,7 +61,7 @@ def chunk_pull_request(
     changed_files: Sequence[ChangedFile],
     read_head_file: HeadFileReader,
     chunk_file: CodeChunker,
-) -> list[PullRequestChunk]:
+) -> ChunkedPullRequest:
     """Return the chunks of the changed files that are text at the head commit, in file order.
 
     The caller passes the files left after ignored_paths and the noise filter (ADR-0015), so only
@@ -60,7 +69,8 @@ def chunk_pull_request(
     give no chunks; that is logged, never an error, because the rest of the PR can still be checked.
     The secret filter runs before the cut (PRD NFR-6): a secret-store file is never read, and the
     secret values of the others are masked line for line, so no chunk holds a secret and the
-    changed-line ranges still point to the right lines.
+    changed-line ranges still point to the right lines. The masked values are counted in the
+    whole file, also on lines the PR did not change: they are masked in every chunk all the same.
     """
     pull_request_chunks: list[PullRequestChunk] = []
     chunked_file_count = 0
@@ -88,7 +98,9 @@ def chunk_pull_request(
     if masked_counts:
         # Counts only: a secret value is never logged.
         logger.info("PR code: secret values masked before chunking: %s", dict(masked_counts))
-    return pull_request_chunks
+    return ChunkedPullRequest(
+        pull_request_chunks=pull_request_chunks, masked_secret_counts=dict(masked_counts)
+    )
 
 
 def read_text_to_chunk(changed_file: ChangedFile, read_head_file: HeadFileReader) -> str | None:
@@ -176,14 +188,17 @@ def embed_pull_request_chunks(
 ) -> PullRequestCodeIndex:
     """Return the chunks with their vectors in an index; every distinct text is embedded once.
 
-    The same text in two places (a copied function, two equal windows) costs one embedding. A PR
-    with no chunks calls the embedder not at all. The embedder should embed in its "passage" role
-    where the model has roles: a chunk is what a question is matched against.
+    A chunk is embedded as its search text: a "path :: symbol" line, then its code, the format the
+    retrieval gate measured (ADR-0025, decision 3). The same search text twice (two equal windows
+    of one file) costs one embedding. A PR with no chunks calls the embedder not at all. The
+    embedder should embed in its "passage" role where the model has roles: a chunk is what a
+    question is matched against.
     """
     if batch_size < 1:
         raise ValueError(f"batch_size must be at least 1, got {batch_size}")
+    search_texts = [make_search_text(chunk.chunk) for chunk in pull_request_chunks]
     # dict.fromkeys keeps the first position of every text and drops repeats.
-    distinct_texts = list(dict.fromkeys(chunk.chunk.text for chunk in pull_request_chunks))
+    distinct_texts = list(dict.fromkeys(search_texts))
     vector_by_text: dict[str, list[float]] = {}
     for batch in batched(distinct_texts, batch_size):
         vectors = embedder.embed(batch)
@@ -199,6 +214,6 @@ def embed_pull_request_chunks(
         )
     return PullRequestCodeIndex(
         pull_request_chunks,
-        [vector_by_text[chunk.chunk.text] for chunk in pull_request_chunks],
+        [vector_by_text[search_text] for search_text in search_texts],
         embedder.model_name,
     )
