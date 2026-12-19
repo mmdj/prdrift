@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
-from prdrift.adapters.retrieval.in_memory_section_index import InMemorySectionIndex
+from prdrift.adapters.retrieval.tree_sitter_chunker import chunk_source_file
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FilePullRequestCommentStore,
@@ -25,7 +25,6 @@ from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
     JsonLinesLedger,
-    choose_entries_of_kind,
     read_ledger,
 )
 from prdrift.application.check_cache import make_check_cache_key
@@ -36,15 +35,15 @@ from prdrift.application.diff_source import (
     DiffTooLargeError,
     UnusableFileError,
 )
-from prdrift.application.embed_sections import SectionStorage
-from prdrift.application.embedder import EmbeddingServiceError
+from prdrift.application.embedder import EmbeddingServiceError, SearchEmbedders
 from prdrift.application.ingest_webhook import (
     WebhookStorage,
     process_pull_request_event,
 )
-from prdrift.application.llm_client import LLMAnswer
+from prdrift.application.llm_client import LLMAnswer, LLMProviderError
 from prdrift.application.publisher import PullRequestComment, PullRequestCommentStore
 from prdrift.application.pull_request_lock import PullRequestLockKey
+from prdrift.application.retrieved_code import CodeSearchTools
 from prdrift.application.run_history import PullRequestMerge, RunRecord
 from prdrift.application.snapshot_store import (
     DecisionSource,
@@ -69,6 +68,7 @@ from tests.fakes import (
     FakeEmbedder,
     FakeGitHubClient,
     FakeLLMClient,
+    InMemorySearchQueryCache,
     UnusedRunHistory,
     make_requirement,
 )
@@ -175,6 +175,23 @@ def make_github(config_text=CONFIG_TEXT, **fields):
     return FakeGitHubClient(files=files, **fields)
 
 
+def make_search_embedders():
+    return SearchEmbedders(query_embedder=FakeEmbedder(), passage_embedder=FakeEmbedder())
+
+
+def chunk_file_for_search(path, text, max_search_text_bytes):
+    return chunk_source_file(path, text, max_search_text_bytes=max_search_text_bytes)
+
+
+def make_code_search_tools(make_embedders=make_search_embedders, cache=None):
+    return CodeSearchTools(
+        search_query_cache=cache if cache is not None else InMemorySearchQueryCache(),
+        make_search_embedders=make_embedders,
+        chunk_file=chunk_file_for_search,
+        chunks_per_requirement=20,
+    )
+
+
 def make_file_storage(data_dir):
     local_store = LocalFileStore(data_dir)
     return WebhookStorage(
@@ -187,7 +204,7 @@ def make_file_storage(data_dir):
         pull_request_lock=InProcessPullRequestLock(),
         # File storage keeps no run history.
         run_history=None,
-        section_storage=None,
+        code_search=make_code_search_tools(),
     )
 
 
@@ -196,7 +213,7 @@ def run_event(github, llm_client, data_dir, event=None, run_id=RUN_ID, storage=N
         event = make_pull_request_event()
     if storage is None:
         storage = make_file_storage(data_dir)
-    process_pull_request_event(
+    return process_pull_request_event(
         event,
         github,
         github,
@@ -1058,17 +1075,166 @@ def test_comment_command_on_a_pull_request_too_large_for_one_diff_is_checked(tmp
     assert "| REQ-001 | DONE |" in github.published[0][2]
 
 
-def test_diff_over_the_limit_gives_a_comment_and_no_llm_call(tmp_path, llm_client):
-    long_diff = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF) + 1)
-    github = make_github(code_change=make_code_change(diff=long_diff))
+# --- a PR over the size cap: each requirement on its retrieved code (ADR-0025) ---
+
+# The extraction, the rewrite and the check each read their own fields from this one answer.
+RETRIEVAL_ANSWER = json.dumps(
+    EXTRACTION_ANSWER | CHECK_ANSWER | {"english_text": "A price rule.", "keywords": ["price"]}
+)
+HEAD_PRICING_TEXT = "def price(total):\n    return total * 0.9\n"
+OVER_CAP_DIFF = DIFF + "+" * (MAX_DIFF_CHARACTERS - len(DIFF) + 1)
+
+
+def make_over_cap_github(diff=OVER_CAP_DIFF, changed_files=("src/pricing.py",), **fields):
+    github = make_github(
+        code_change=make_code_change(diff=diff, changed_files=changed_files), **fields
+    )
+    github.files[("src/pricing.py", HEAD_SHA)] = HEAD_PRICING_TEXT
+    return github
+
+
+class FailingPassageEmbedder(FakeEmbedder):
+    """Fails every call, as Cloudflare does when its daily allowance is used up."""
+
+    def embed(self, texts):
+        raise EmbeddingServiceError(
+            "Cloudflare: daily allowance used up (code 4006); it is renewed at 00:00 UTC"
+        )
+
+
+class FailingOnCallLLMClient(FakeLLMClient):
+    """Answers like FakeLLMClient, but raises a provider error on one call number."""
+
+    def __init__(self, answer_text, failing_call):
+        super().__init__(answer_text)
+        self.failing_call = failing_call
+
+    def ask_for_json(self, prompt, json_schema):
+        if self.call_count + 1 == self.failing_call:
+            self.call_count += 1
+            raise LLMProviderError("provider down", 503)
+        return super().ask_for_json(prompt, json_schema)
+
+
+def make_failing_search_embedders():
+    return SearchEmbedders(query_embedder=FakeEmbedder(), passage_embedder=FailingPassageEmbedder())
+
+
+def test_diff_over_the_limit_is_checked_on_retrieved_code_one_call_per_requirement(tmp_path):
+    llm_client = FakeLLMClient(RETRIEVAL_ANSWER)
+    github = make_over_cap_github()
 
     run_event(github, llm_client, tmp_path)
 
-    assert len(github.published) == 1
+    # The head file is read, never the whole diff sent: one extraction, two rewrites, two checks.
+    assert (REPOSITORY, "src/pricing.py", HEAD_SHA) in github.file_requests
+    check_prompts = [prompt for prompt in llm_client.prompts if "<diff>" in prompt]
+    assert len(check_prompts) == 2
+    assert all(len(prompt) < MAX_DIFF_CHARACTERS for prompt in check_prompts)
+    body = github.published[0][2]
+    # The diff is joined again after the noise filter, which ends its last line: one more character.
+    assert "This diff has 200002 characters, more than the 200000 one check reads" in body
+    assert (
+        "on the 20 parts of the changed files nearest to it, found by `fake-embedding-model`"
+        in body
+    )
+    assert "| REQ-001 | DONE |" in body
+    assert "- REQ-002: No cap in the changed code." in body
+    assert "Not judged for this pull request" in body
+    # The search embedders close before the comment is rendered, so their cost is in the footer.
+    assert "embeddings local/fake-embedding-model cost $0.0000" in body
+    assert "2 check calls, 0 answers from the cache</sub>" in body
+
+
+def test_the_cost_of_a_run_over_the_limit_is_the_sum_of_all_its_calls(tmp_path):
+    paid_client = FakeLLMClient(
+        RETRIEVAL_ANSWER,
+        provider="anthropic",
+        model="claude-opus-5-5",
+        input_tokens=1000,
+        output_tokens=100,
+    )
+
+    run_history = run_with_history(make_over_cap_github(), paid_client, tmp_path)
+
+    # One extraction, two search query rewrites and two checks, each the same price.
+    [(_, run)] = run_history.runs
+    assert paid_client.call_count == 5
+    assert run.cost_usd == pytest.approx(5 * compute_one_paid_call_cost())
+
+
+def test_a_second_run_over_the_limit_takes_every_answer_from_the_cache(tmp_path):
+    storage = make_file_storage(tmp_path)
+    github = make_over_cap_github()
+    run_event(github, FakeLLMClient(RETRIEVAL_ANSWER), tmp_path, storage=storage)
+    second_client = FakeLLMClient(RETRIEVAL_ANSWER)
+
+    run_event(github, second_client, tmp_path, storage=storage)
+
+    assert second_client.call_count == 0
+    assert "0 check calls, 2 answers from the cache</sub>" in github.published[1][2]
+    # The counts sit after the cost, so the same result keeps its fingerprint: updated in place.
+    assert github.created_comment_count == 1
+
+
+def test_a_failed_code_search_fails_the_run_and_says_so_in_one_line(tmp_path):
+    llm_client = FakeLLMClient(RETRIEVAL_ANSWER)
+    github = make_over_cap_github()
+    storage = replace(
+        make_file_storage(tmp_path),
+        code_search=make_code_search_tools(make_embedders=make_failing_search_embedders),
+        run_history=RecordingRunHistory(),
+    )
+
+    outcome = run_event(github, llm_client, tmp_path, storage=storage)
+
+    assert outcome == "failed"
     body = github.published[0][2]
     assert "check not run" in body
-    assert f"more than the limit of {MAX_DIFF_CHARACTERS}" in body
-    assert llm_client.call_count == 0
+    assert "the code search for it failed" in body
+    assert "code 4006" in body
+    assert "renewed at 00:00 UTC" in body
+    assert "/drift check" in body
+    assert [prompt for prompt in llm_client.prompts if "<diff>" in prompt] == []
+    [(_, run)] = storage.run_history.runs
+    assert (run.outcome, run.error_type) == ("failed", "CodeSearchError")
+
+
+def test_a_failed_check_call_over_the_limit_publishes_nothing(tmp_path):
+    # Calls 1-3 are the extraction and the two rewrites; the first check call fails.
+    llm_client = FailingOnCallLLMClient(RETRIEVAL_ANSWER, failing_call=4)
+    github = make_over_cap_github()
+
+    outcome = run_event(github, llm_client, tmp_path)
+
+    assert outcome == "failed"
+    assert github.published == []
+
+
+def test_a_run_over_the_limit_records_the_selection_the_prompt_and_the_secret_counts(tmp_path):
+    _, storage = make_registered_storage(tmp_path)
+    run_history = RecordingRunHistory()
+    storage = replace(storage, run_history=run_history)
+    aws_key_id = "AKIA" + "Z7QX" + "PLMN" * 3
+    github = make_over_cap_github(config_text=REGISTERED_CONFIG_TEXT)
+    github.files[("src/pricing.py", HEAD_SHA)] = (
+        f'def price(total):\n    key = "{aws_key_id}"\n    return total * 0.9\n'
+    )
+    llm_client = FakeLLMClient(RETRIEVAL_ANSWER)
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    [(_, run)] = run_history.runs
+    assert run.outcome == "published"
+    assert run.check_prompt_version == "v5"
+    assert sum(run.masked_secret_counts.values()) == 1
+    [document_check] = run.document_checks
+    assert document_check.code_selection is not None
+    assert set(document_check.code_selection) == {"REQ-001", "REQ-002"}
+    [chunk_record] = document_check.code_selection["REQ-001"]
+    assert chunk_record.path == "src/pricing.py"
+    assert aws_key_id not in repr(run)
+    assert all(aws_key_id not in prompt for prompt in llm_client.prompts)
 
 
 def test_diff_of_exactly_the_limit_is_checked(tmp_path, llm_client):
@@ -1655,10 +1821,19 @@ def test_a_decision_on_a_pr_with_no_linked_prd_still_answers(tmp_path, llm_clien
 
 
 def test_a_problem_after_a_decision_still_says_that_it_counts(tmp_path, llm_client):
-    # Review of DRIFT-15: the decision is stored before the diff size is known.
-    long_diff = "+x\n" * (MAX_DIFF_CHARACTERS // 3 + 10)
+    # Review of DRIFT-15: the decision is stored before the diff is read. A PR that changes only a
+    # lock file has nothing to check, a problem found after the decision.
+    lock_diff = (
+        "diff --git a/src/package-lock.json b/src/package-lock.json\n"
+        "--- a/src/package-lock.json\n"
+        "+++ b/src/package-lock.json\n"
+        "@@ -1 +1 @@\n"
+        "-{}\n"
+        "+{ }\n"
+    )
     github = make_github(
-        config_text=REGISTERED_CONFIG_TEXT, code_change=make_code_change(diff=long_diff)
+        config_text=REGISTERED_CONFIG_TEXT,
+        code_change=make_code_change(diff=lock_diff, changed_files=("src/package-lock.json",)),
     )
     store, storage = make_registered_storage(tmp_path, accepted=[])
     event = make_comment_event(body="/drift approve pricing")
@@ -2009,18 +2184,34 @@ def test_a_pull_request_of_only_a_secret_store_sends_nothing(tmp_path, llm_clien
     assert AWS_KEY_ID not in body
 
 
-def test_the_size_limit_reads_the_raw_diff_before_the_secret_filter(tmp_path, llm_client):
+def test_the_size_limit_reads_the_raw_diff_and_a_secret_store_is_never_read(tmp_path):
     # Filtered, this diff would fit: the large .env section is dropped. The limit is checked
-    # first, so the filter's regular expressions never read more than the limit.
+    # first, so the filter's regular expressions never read more than the limit; the PR is then
+    # read file by file, and the secret store is neither read nor sent.
     large_env_line = "X=" + "a" * MAX_DIFF_CHARACTERS
     diff = DIFF + make_added_file_section("src/.env", large_env_line)
-    github = make_github(
-        code_change=make_code_change(diff=diff, changed_files=("src/pricing.py", "src/.env"))
-    )
+    github = make_over_cap_github(diff=diff, changed_files=("src/pricing.py", "src/.env"))
+    llm_client = FakeLLMClient(RETRIEVAL_ANSWER)
 
     run_event(github, llm_client, tmp_path)
 
-    assert f"more than the limit of {MAX_DIFF_CHARACTERS}" in github.published[0][2]
+    body = github.published[0][2]
+    assert "This diff has" in body
+    assert "Skipped as secret stores, never sent for analysis: src/.env." in body
+    assert (REPOSITORY, "src/.env", HEAD_SHA) not in github.file_requests
+    assert all("a" * 1000 not in prompt for prompt in llm_client.prompts)
+
+
+def test_a_pull_request_over_the_limit_of_only_secret_stores_checks_nothing(tmp_path, llm_client):
+    diff = make_added_file_section("src/.env", "X=" + "a" * MAX_DIFF_CHARACTERS)
+    github = make_over_cap_github(diff=diff, changed_files=("src/.env",))
+
+    run_event(github, llm_client, tmp_path)
+
+    assert (
+        "every file this pull request changed is a secret store (src/.env)"
+        in (github.published[0][2])
+    )
     assert llm_client.call_count == 0
 
 
@@ -2047,47 +2238,3 @@ def test_a_run_with_no_secret_records_empty_counts(tmp_path, llm_client):
 
     [(_, run)] = run_history.runs
     assert run.masked_secret_counts == {}
-
-
-# --- The sections of a linked document are embedded ---------------------------------------------
-
-
-class NumberedDecisionStore(DecisionStore):
-    """A DecisionStore that numbers its documents: every one has only version 1."""
-
-    def find_latest_version_number(self, tenant_id: str, document: DocumentKey) -> int | None:
-        return 1
-
-
-def make_embedding_storage(data_dir, embedder):
-    section_storage = SectionStorage(InMemorySectionIndex(vector_size=8), embedder)
-    return replace(
-        make_file_storage(data_dir),
-        snapshot_store=NumberedDecisionStore(data_dir),
-        section_storage=section_storage,
-    )
-
-
-def test_a_prd_file_is_embedded_once_for_two_runs(tmp_path):
-    embedder = FakeEmbedder()
-    storage = make_embedding_storage(tmp_path, embedder)
-
-    for _ in range(2):
-        run_event(make_github(), FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
-
-    assert len(embedder.calls) == 1
-    entries = choose_entries_of_kind(read_ledger(tmp_path / LEDGER_FILE_NAME), "embedding")
-    assert [entry.run_id for entry in entries] == [RUN_ID]
-
-
-def test_an_embedder_that_is_down_does_not_stop_the_check(tmp_path):
-    class BrokenEmbedder(FakeEmbedder):
-        def embed(self, texts):
-            raise EmbeddingServiceError("busy")
-
-    github = make_github()
-    storage = make_embedding_storage(tmp_path, BrokenEmbedder())
-
-    run_event(github, FakeLLMClient(FULL_ANSWER), tmp_path, storage=storage)
-
-    assert len(github.published) == 1

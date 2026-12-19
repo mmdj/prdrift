@@ -110,27 +110,22 @@ JIRA_API_TOKEN = os.environ.get("PRDRIFT_JIRA_API_TOKEN") or None
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-m3"
 EMBEDDING_MODEL = os.environ.get("PRDRIFT_EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
 
-# Where texts are embedded (ADR-0023): "local" runs EMBEDDING_MODEL on this CPU (development,
-# evals, zero egress); "cloudflare" sends them to bge-m3 on Cloudflare Workers AI (the cloud
-# worker). The two never mix: vectors of one are never compared with vectors of the other.
-EMBEDDER_VARIABLE = "PRDRIFT_EMBEDDER"
-EMBEDDER_KINDS = ("local", "cloudflare")
-DEFAULT_EMBEDDER = "local"
-
 # Which model searches a PR's code for the code of each requirement (ADR-0025). "free" sends texts
 # to Qwen3-Embedding-0.6B on Cloudflare Workers AI (the PRDRIFT_CLOUDFLARE_* keys); "paid" sends them
 # to voyage-4 at Voyage AI (PRDRIFT_VOYAGE_API_KEY), a new third party that receives the code, so it
-# is off by default. PRD sections keep PRDRIFT_EMBEDDER: the two settings choose different models.
+# is off by default.
 CODE_SEARCH_MODE_VARIABLE = "PRDRIFT_CODE_SEARCH_MODE"
 CODE_SEARCH_MODES = ("free", "paid")
 DEFAULT_CODE_SEARCH_MODE = "free"
 
 # How many chunks of a PR's code each requirement gets when the PR is over the size cap (ADR-0025,
 # decision 5): 20 in both modes, as the judge measured it. The cap keeps one call under the 200,000
-# characters of a check: a chunk is at most 4,000 characters, and 50 of them are 200,000.
+# characters of a check: a chunk is at most 4,000 characters, and shown as a diff of new files (a
+# "+" on every line, file headers) about 4,220; 45 of them and the prompt are about 195,000, while
+# 50 were measured at 215,465.
 CHUNKS_PER_REQUIREMENT_VARIABLE = "PRDRIFT_CHUNKS_PER_REQUIREMENT"
 DEFAULT_CHUNKS_PER_REQUIREMENT = 20
-MAX_CHUNKS_PER_REQUIREMENT = 50
+MAX_CHUNKS_PER_REQUIREMENT = 45
 
 # Repo root: this file is src/prdrift/, so go up 2 more folders.
 REPO_ROOT = Path(__file__).parents[2]
@@ -140,19 +135,9 @@ REPO_ROOT = Path(__file__).parents[2]
 DATA_DIR = REPO_ROOT / "data"
 
 
-def read_embedder_kind() -> str:
-    """Return PRDRIFT_EMBEDDER, "local" when unset; fail fast on any other value."""
-    # Read at call time, not at import: tests and the server start set it after config is loaded.
-    embedder_kind = os.environ.get(EMBEDDER_VARIABLE) or DEFAULT_EMBEDDER
-    if embedder_kind not in EMBEDDER_KINDS:
-        allowed_kinds = " or ".join(EMBEDDER_KINDS)
-        raise ValueError(f"{EMBEDDER_VARIABLE} must be {allowed_kinds}, got {embedder_kind!r}")
-    return embedder_kind
-
-
 def read_code_search_mode() -> str:
     """Return PRDRIFT_CODE_SEARCH_MODE, "free" when unset; fail fast on any other value."""
-    # Read at call time, not at import, as read_embedder_kind() does.
+    # Read at call time, not at import: tests and the server start set it after config is loaded.
     code_search_mode = os.environ.get(CODE_SEARCH_MODE_VARIABLE) or DEFAULT_CODE_SEARCH_MODE
     if code_search_mode not in CODE_SEARCH_MODES:
         allowed_modes = " or ".join(CODE_SEARCH_MODES)
@@ -163,8 +148,8 @@ def read_code_search_mode() -> str:
 
 
 def read_chunks_per_requirement() -> int:
-    """Return PRDRIFT_CHUNKS_PER_REQUIREMENT, 20 when unset; fail fast on anything but 1 to 50."""
-    # Read at call time, not at import, as read_embedder_kind() does.
+    """Return PRDRIFT_CHUNKS_PER_REQUIREMENT, 20 when unset; fail fast on anything but 1 to 45."""
+    # Read at call time, not at import, as read_code_search_mode() does.
     chunk_count_text = os.environ.get(CHUNKS_PER_REQUIREMENT_VARIABLE) or str(
         DEFAULT_CHUNKS_PER_REQUIREMENT
     )

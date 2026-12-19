@@ -344,17 +344,6 @@ def test_server_does_not_start_with_an_unknown_default_provider(monkeypatch):
         pass
 
 
-def test_server_does_not_start_with_an_unknown_embedder(monkeypatch):
-    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
-    monkeypatch.setenv("PRDRIFT_EMBEDDER", "loacl")
-
-    with (
-        pytest.raises(ValueError, match="PRDRIFT_EMBEDDER must be local or cloudflare"),
-        TestClient(app),
-    ):
-        pass
-
-
 def test_server_does_not_start_with_a_bad_timeout(monkeypatch):
     monkeypatch.setattr(config, "LLM_TIMEOUT_SECONDS_TEXT", "fast")
 

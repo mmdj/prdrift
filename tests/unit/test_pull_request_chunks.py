@@ -482,7 +482,6 @@ def test_the_module_imports_no_store():
             imported_modules.update(alias.name for alias in node.names)
 
     store_modules = {
-        "prdrift.application.section_index",
         "prdrift.application.snapshot_store",
         "prdrift.application.run_history",
         "prdrift.application.check_cache",

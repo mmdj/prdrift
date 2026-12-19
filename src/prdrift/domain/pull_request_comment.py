@@ -70,6 +70,19 @@ SKIPPED_DOCUMENTS_NOTE = (
 MASKED_SECRETS_NOTE = "{count} {secrets} masked in the diff before analysis."
 # Under the heading when the secret filter left whole files out; their paths are in the PR anyway.
 SECRET_STORES_NOTE = "Skipped as secret stores, never sent for analysis: {paths}."
+# Under the heading when the PR is over the size cap (ADR-0025): each requirement had its own call on
+# the code the search found for it. The model name goes in backticks: "cloudflare:@cf/..." would
+# otherwise be read by GitHub as a mention of "@cf".
+RETRIEVED_CODE_NOTE = (
+    "This diff has {diff_characters} characters, more than the {max_diff_characters} one check "
+    "reads, so each requirement was checked in its own call on the {chunk_count} parts of the "
+    "changed files nearest to it, found by `{search_model}`."
+)
+# Under "Undocumented behaviour" of a section checked that way: no call saw the whole change.
+UNDOCUMENTED_NOT_JUDGED_NOTE = (
+    "Not judged for this pull request: each requirement was checked on its own code, and no call "
+    "saw the whole change."
+)
 # Under the heading of a Jira card's section (PRD F-05): a person reads the list before it counts.
 TASK_SOURCE_NOTE = (
     "Requirements AI-extracted from the 'Done when' section of the card, not written by a human."
@@ -92,8 +105,9 @@ RUN_ID_PATTERN = re.compile(r"run `[^`\n]*`")
 COST_PATTERN = re.compile(r" · cost [^\n]*</sub>")
 # Room kept free for the run ids and the cost words when a long comment is cut. The cut point is
 # found without them, so the same result is cut at the same place on every run and keeps its
-# fingerprint. Two run ids of 32 characters and the longest cost words take about 90.
-RUN_DETAILS_RESERVE = 200
+# fingerprint. Two run ids of 32 characters, the longest cost words, two embedding models and the
+# check calls of a PR over the size cap take about 320.
+RUN_DETAILS_RESERVE = 400
 # Hidden around the checklist sections, so the fingerprint can leave them out. Untrusted text can
 # never hold them: its "<" becomes "&lt;". Neither contains PULL_REQUEST_COMMENT_MARKER.
 CHECKLIST_START_MARKER = "<!-- prdrift-checklist -->"
@@ -105,6 +119,20 @@ CHECKLIST_PATTERN = re.compile(
     re.escape(f"\n\n{CHECKLIST_START_MARKER}") + ".*?" + re.escape(CHECKLIST_END_MARKER),
     re.DOTALL,
 )
+
+
+@dataclass(frozen=True)
+class RetrievedCodeSummary:
+    """How a PR over the size cap was checked, for its comment (ADR-0025, decision 5)."""
+
+    diff_characters: int
+    max_diff_characters: int
+    chunks_per_requirement: int
+    search_model: str
+    # The check calls this run made and the answers the exact cache gave instead. They change from
+    # run to run for the same result, so they go into the footer after the cost.
+    made_call_count: int
+    cached_answer_count: int
 
 
 @dataclass(frozen=True)
@@ -397,10 +425,12 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
         lines.append("No requirements were checked.")
 
     lines.extend(["", "##### Undocumented behaviour", ""])
-    if check_result.undocumented_behaviour:
-        for behaviour in check_result.undocumented_behaviour:
-            lines.append(f"- {make_list_item(behaviour)}")
-    else:
+    # On retrieved code the list holds only reports of text addressed to an AI reviewer.
+    for behaviour in check_result.undocumented_behaviour:
+        lines.append(f"- {make_list_item(behaviour)}")
+    if document_check.is_checked_on_retrieved_code:
+        lines.append(UNDOCUMENTED_NOT_JUDGED_NOTE)
+    elif not check_result.undocumented_behaviour:
         lines.append("None found.")
 
     if missing_statuses:
@@ -455,22 +485,24 @@ def render_pull_request_comment(
     provider: str,
     model: str,
     cost_usd: float | None,
-    embedding_cost: EmbeddingCost | None = None,
+    embedding_costs: Sequence[EmbeddingCost] = (),
     decision_message: str | None = None,
     task_key: str | None = None,
     skipped_document_names: Sequence[str] = (),
     checklist_sections: Sequence[ChecklistSection] = (),
     masked_secret_count: int = 0,
     secret_store_paths: Sequence[str] = (),
+    retrieved_code_summary: RetrievedCodeSummary | None = None,
 ) -> str:
     """Return the Markdown body of the PR comment: marker, one section per PRD, footer.
 
     decision_message is the answer to /drift approve or /drift reject, shown above the sections.
     skipped_document_names are the documents linked by paths that the Jira card task_key replaced.
     checklist_sections come after the sections, one per document with an approved list.
-    cost_usd is the cost of the LLM calls; embedding_cost, when the run embedded texts, is shown
-    after it on its own (ADR-0023 point 8). masked_secret_count and secret_store_paths say what
-    the secret filter kept from the model.
+    cost_usd is the cost of the LLM calls; embedding_costs, one per embedding model the run used,
+    are shown after it on their own (ADR-0023 point 8). masked_secret_count and secret_store_paths
+    say what the secret filter kept from the model. retrieved_code_summary, for a PR over the size
+    cap, says how it was checked under the heading and how many calls it took in the footer.
     """
     sections = "\n\n".join(render_document_section(check) for check in document_checks)
     heading = f"{PULL_REQUEST_COMMENT_MARKER}\n### PRDrift: PRD check\n\n"
@@ -484,6 +516,8 @@ def render_pull_request_comment(
         )
         heading += f"{make_list_item(skipped_note)}\n\n"
     heading += render_secret_filter_notes(masked_secret_count, secret_store_paths)
+    if retrieved_code_summary is not None:
+        heading += f"{render_retrieved_code_note(retrieved_code_summary)}\n\n"
     main_part = f"{heading}{sections}"
     # The commit tells a reader when a newer push has made this comment out of date. head_sha,
     # run_id, provider and model are ours, not the model's, so they go in as they are.
@@ -491,8 +525,10 @@ def render_pull_request_comment(
         f"<sub>PRDrift · commit `{head_sha[:SHORT_COMMIT_SHA_CHARACTERS]}` · run `{run_id}` · "
         f"{provider}/{model} · {format_cost(cost_usd, provider, model)}"
     )
-    if embedding_cost is not None:
+    for embedding_cost in embedding_costs:
         footer += f" · {format_embedding_cost(embedding_cost)}"
+    if retrieved_code_summary is not None:
+        footer += f" · {describe_check_calls(retrieved_code_summary)}"
     footer += "</sub>"
     if checklist_sections:
         full_checklists = render_checklist_sections(checklist_sections, is_cut=False)
@@ -507,6 +543,31 @@ def render_pull_request_comment(
         # Otherwise not even the notes fit, and they are left out: cut_to_comment_limit() would
         # cut into them, and half a "<!--" marker hides the rest of the comment on GitHub.
     return cut_to_comment_limit(main_part, footer, run_id)
+
+
+def render_retrieved_code_note(summary: RetrievedCodeSummary) -> str:
+    """Return the line that says the PR was checked on retrieved code, one call per requirement."""
+    # Our own numbers and model name, not the model's text: no escaping is needed.
+    note = RETRIEVED_CODE_NOTE.format(
+        diff_characters=summary.diff_characters,
+        max_diff_characters=summary.max_diff_characters,
+        chunk_count=summary.chunks_per_requirement,
+        search_model=summary.search_model,
+    )
+    return f"- {note}"
+
+
+def describe_check_calls(summary: RetrievedCodeSummary) -> str:
+    """Return "3 check calls, 2 answers from the cache" for the footer of a PR over the size cap."""
+    if summary.made_call_count == 1:
+        calls = "1 check call"
+    else:
+        calls = f"{summary.made_call_count} check calls"
+    if summary.cached_answer_count == 1:
+        answers = "1 answer from the cache"
+    else:
+        answers = f"{summary.cached_answer_count} answers from the cache"
+    return f"{calls}, {answers}"
 
 
 def render_secret_filter_notes(masked_secret_count: int, secret_store_paths: Sequence[str]) -> str:

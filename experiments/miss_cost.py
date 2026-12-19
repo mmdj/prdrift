@@ -70,7 +70,7 @@ from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger, Le
 from prdrift.application.check_pr import GATE_REASON_PREFIX, PROMPT_VERSION, check_pr
 from prdrift.application.llm_client import LLMClient, LLMProviderError
 from prdrift.application.prompt_loader import get_prompt_path
-from prdrift.domain.code_chunks import CodeChunk
+from prdrift.domain.code_chunks import CodeChunk, format_chunks_as_diff
 from prdrift.domain.diff import parse_unified_diff
 from prdrift.domain.models import Requirement
 from prdrift.domain.requirements import validate_stored_requirement
@@ -607,23 +607,6 @@ def build_ranked_call_inputs(
                 )
             )
     return call_inputs, search_misses
-
-
-def format_chunks_as_diff(chunks: tuple[CodeChunk, ...]) -> str:
-    """Return the chunks as a diff of new files: each with its path and its line range."""
-    sections = []
-    for chunk in chunks:
-        lines = chunk.text.splitlines()
-        added_lines = "\n".join(f"+{line}" for line in lines)
-        sections.append(
-            f"diff --git a/{chunk.path} b/{chunk.path}\n"
-            "new file mode 100644\n"
-            "--- /dev/null\n"
-            f"+++ b/{chunk.path}\n"
-            f"@@ -0,0 +{chunk.start_line},{len(lines)} @@\n"
-            f"{added_lines}\n"
-        )
-    return "".join(sections)
 
 
 def make_requirement(text: str) -> Requirement:

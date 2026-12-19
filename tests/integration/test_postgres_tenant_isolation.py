@@ -40,7 +40,6 @@ from prdrift.adapters.storage.postgres import (
     RequirementSetRow,
     RequirementStatusRow,
     RunDocumentCheckRow,
-    SnapshotSectionRow,
     TenantRow,
     WebhookDeliveryRow,
 )
@@ -51,7 +50,6 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresPullRequestCommentStore,
     PostgresRunHistory,
 )
-from prdrift.adapters.storage.postgres_section_index import PostgresSectionIndex
 from prdrift.adapters.storage.pull_request_locks import PostgresPullRequestLock
 from prdrift.application.accounting import LOCAL_TENANT_ID, LedgerEntry
 from prdrift.application.check_cache import make_check_cache_key
@@ -61,11 +59,6 @@ from prdrift.application.run_history import (
     DocumentCheckRecord,
     PullRequestMerge,
     RunRecord,
-)
-from prdrift.application.section_index import (
-    DocumentVersion,
-    EmbeddedSection,
-    EmbeddingModelKey,
 )
 from prdrift.application.snapshot_store import (
     DocumentKey,
@@ -113,21 +106,6 @@ CACHE_KEY = make_check_cache_key(
     provider="ollama",
     model="fake-model",
 )
-
-
-DOCUMENT_VERSION = DocumentVersion(document=DOCUMENT, version_number=1)
-EMBEDDING_MODEL = EmbeddingModelKey(name="fake-model", revision="revision-1")
-SECTION_VECTOR = [1.0] + [0.0] * 7
-
-
-def save_section(connection: Connection, tenant_id: str) -> None:
-    """Store one section of the document; only its text tells the tenants apart."""
-    section = EmbeddedSection(
-        anchor_id="p-0000", text=f"Section of {tenant_id}.", vector=SECTION_VECTOR
-    )
-    PostgresSectionIndex(connection).save_sections(
-        tenant_id, DOCUMENT_VERSION, EMBEDDING_MODEL, [section]
-    )
 
 
 def make_snapshot() -> Snapshot:
@@ -227,7 +205,6 @@ def save_everything(connection: Connection, tenant_id: str, repository: Reposito
         decided_by=f"pm-{tenant_id}",
         source="pr_command",
     )
-    save_section(connection, tenant_id)
     PostgresLedger(connection).append_entry(make_ledger_entry(tenant_id, f"{tenant_id}-model"))
     PostgresCheckCache(connection).save_check_result(
         tenant_id, CACHE_KEY, make_check_result(f"checked for {tenant_id}")
@@ -316,25 +293,6 @@ def test_a_decision_on_a_set_of_another_tenant_is_refused(connection, other_tena
         select(RequirementDecisionRow.id).where(RequirementDecisionRow.tenant_id == LOCAL_TENANT_ID)
     )
     assert local_decision_id is None
-
-
-def test_a_search_finds_only_the_sections_of_its_own_tenant(connection, other_tenant_set_id):
-    index = PostgresSectionIndex(connection)
-
-    def find_texts(tenant_id: str) -> list[str]:
-        found = index.find_nearest(
-            tenant_id, DOCUMENT_VERSION, EMBEDDING_MODEL, SECTION_VECTOR, limit=10
-        )
-        return [section.text for section in found]
-
-    # "other" has stored the document and its section, "local" nothing yet.
-    assert find_texts(LOCAL_TENANT_ID) == []
-
-    save_document(PostgresSnapshotStore(connection), LOCAL_TENANT_ID, DOCUMENT)
-    save_section(connection, LOCAL_TENANT_ID)
-
-    assert find_texts(LOCAL_TENANT_ID) == ["Section of local."]
-    assert find_texts(OTHER_TENANT_ID) == ["Section of other."]
 
 
 def test_the_ledger_totals_count_only_the_tenants_own_calls(connection, other_tenant_set_id):
@@ -537,19 +495,6 @@ def make_child_row(child_kind: str, parents: dict[str, object]) -> tuple[type, d
             "decided_at": now,
             "decision_source": "pr_command",
         }
-    if child_kind == "section":
-        return SnapshotSectionRow, {
-            "tenant_id": OTHER_TENANT_ID,
-            "snapshot_id": parents["snapshot_id"],
-            "cutter_version": 1,
-            "anchor_id": "p-0000",
-            "part_number": 1,
-            "text": "x",
-            "model_name": "fake-model",
-            "model_revision": "revision-1",
-            "embedding": SECTION_VECTOR,
-            "created_at": now,
-        }
     if child_kind == "run":
         return AnalysisRunRow, {
             "run_id": uuid.uuid4(),
@@ -617,7 +562,6 @@ def make_child_row(child_kind: str, parents: dict[str, object]) -> tuple[type, d
     ("child_kind", "key_name"),
     [
         ("decision", "fk_requirement_decisions"),
-        ("section", "fk_snapshot_sections_tenant_id_snapshot_id_snapshots"),
         ("run", "fk_analysis_runs_tenant_id_repository_id_repositories"),
         ("document_check", "fk_run_document_checks"),
         ("status", "fk_requirement_statuses"),

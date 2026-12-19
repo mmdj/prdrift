@@ -1,11 +1,11 @@
-"""Build the embedders of PRDrift: PRD sections (PRDRIFT_EMBEDDER) and code search (its mode).
+"""Build the embedders of the code search: Qwen3 on Cloudflare (free mode) or voyage-4 (paid mode).
 
-The one place that picks the local model, Cloudflare or Voyage.
+The one place that picks Cloudflare or Voyage for the code search.
 
-A run gets one embedder and keeps it to the end: when Cloudflare is down, the run fails and can be
-sent again; it never switches to the local model halfway, because its question and its chunks would
-then come from two models whose vectors cannot be compared (ADR-0023 point 4). So nothing here
-falls back to the other embedder.
+A run gets one pair of embedders and keeps it to the end: when Cloudflare is down, the run fails and
+can be sent again; it never switches to another model halfway, because its question and its chunks
+would then come from two models whose vectors cannot be compared (ADR-0023 point 4). So nothing here
+falls back to another embedder.
 """
 
 from pydantic import SecretStr
@@ -17,7 +17,6 @@ from prdrift.adapters.llm.factory import (
     read_api_key,
 )
 from prdrift.adapters.retrieval.cloudflare_embedder import QWEN3_ON_CLOUDFLARE, CloudflareEmbedder
-from prdrift.adapters.retrieval.sentence_transformers_embedder import SentenceTransformersEmbedder
 from prdrift.adapters.retrieval.voyage_embedder import (
     VOYAGE_4_MODEL_NAME,
     VOYAGE_API_KEY_VARIABLE,
@@ -25,25 +24,7 @@ from prdrift.adapters.retrieval.voyage_embedder import (
     VoyageEmbedder,
     get_shared_pacer,
 )
-from prdrift.adapters.storage.factory import make_section_index
-from prdrift.application.embed_sections import SectionStorage
-from prdrift.application.embedder import Embedder, SearchEmbedders, TextRole
-
-
-def check_embedder_settings() -> str:
-    """Return the embedder kind; fail fast on an unknown kind or Cloudflare without its two keys.
-
-    Builds nothing and calls nothing, so the server can run it at start: a typo in .env stops the
-    server there, not the first check that embeds.
-    """
-    embedder_kind = config.read_embedder_kind()
-    if embedder_kind == "cloudflare":
-        try:
-            read_cloudflare_keys()
-        except ValueError as error:
-            # The key's own message, with the setting that asked for it in front.
-            raise ValueError(f"{config.EMBEDDER_VARIABLE}=cloudflare: {error}") from None
-    return embedder_kind
+from prdrift.application.embedder import SearchEmbedders
 
 
 def read_cloudflare_keys() -> tuple[SecretStr, str]:
@@ -112,29 +93,3 @@ def make_search_embedders() -> SearchEmbedders:
             text_role="passage",
         ),
     )
-
-
-def make_embedder(text_role: TextRole = "passage") -> Embedder:
-    """Return the embedder PRDRIFT_EMBEDDER names, ready to use; call close() when done with it.
-
-    text_role matters for the local E5 models only, which put "query: " or "passage: " before a
-    text; bge-m3 on Cloudflare needs no prefix.
-    """
-    embedder_kind = check_embedder_settings()
-    if embedder_kind == "cloudflare":
-        api_token, account_id = read_cloudflare_keys()
-        return CloudflareEmbedder(api_token=api_token, account_id=account_id)
-    # embedder_kind == "local"
-    return SentenceTransformersEmbedder(text_role=text_role)
-
-
-def make_section_storage(storage: str) -> SectionStorage | None:
-    """Return where PRD sections are embedded and kept, or None with file storage.
-
-    The caller closes its embedder when done with it.
-    """
-    section_index = make_section_index(storage)
-    if section_index is None:
-        return None
-    # A section is a text that is searched in, not the question.
-    return SectionStorage(section_index=section_index, embedder=make_embedder("passage"))

@@ -326,20 +326,20 @@ def choose_entries_of_kind(entries: list[LedgerEntry], call_kind: CallKind) -> l
     return [entry for entry in entries if entry.call_kind == call_kind]
 
 
-def summarize_embedding_cost(run_entries: list[LedgerEntry]) -> EmbeddingCost | None:
-    """Return the cost of the run's embeddings, or None when the run embedded nothing.
+def summarize_embedding_costs(run_entries: list[LedgerEntry]) -> list[EmbeddingCost]:
+    """Return the cost of the run's embeddings per model, in the order first used; [] for none.
 
-    A run uses one embedder (ADR-0023 point 4), so its first embedding entry names it.
+    One run may use two embedders: the PRD section model when a new version is ingested, and the
+    code search model when the PR is over the size cap. Each gets its own cost, so a paid search
+    model is never shown under the name of a free section model.
     """
-    embedding_entries = choose_entries_of_kind(run_entries, "embedding")
-    if not embedding_entries:
-        return None
-    first_entry = embedding_entries[0]
-    return EmbeddingCost(
-        provider=first_entry.provider,
-        model=first_entry.model,
-        cost_usd=sum_ledger_entries(embedding_entries).cost_usd,
-    )
+    entries_by_model: dict[tuple[str, str], list[LedgerEntry]] = {}
+    for entry in choose_entries_of_kind(run_entries, "embedding"):
+        entries_by_model.setdefault((entry.provider, entry.model), []).append(entry)
+    return [
+        EmbeddingCost(provider=provider, model=model, cost_usd=sum_ledger_entries(entries).cost_usd)
+        for (provider, model), entries in entries_by_model.items()
+    ]
 
 
 class AccountedEmbedder(Embedder):
@@ -371,7 +371,7 @@ class AccountedEmbedder(Embedder):
 
         The wrapper lives for one run, the embedder it wraps is shared by many runs. Closing it
         here would close the HTTP client of the Cloudflare embedder for every later run, so the
-        code that made the embedder with make_embedder() calls its close().
+        code that made the embedder calls its close().
         """
         # An explicit return: an empty body would make the method abstract for mypy.
         return

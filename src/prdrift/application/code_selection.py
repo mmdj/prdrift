@@ -90,43 +90,84 @@ def select_code_for_requirements(
     Each chunk and each distinct search query is embedded once, so two requirements that share a
     chunk or a text cost nothing extra. A failed rewrite call or embedder raises CodeSearchError.
     """
-    if chunks_per_requirement < 1:
-        raise ValueError(f"chunks_per_requirement must be at least 1, got {chunks_per_requirement}")
-    model_name = search_embedders.query_embedder.model_name
-    if not requirements or not pull_request_chunks:
-        logger.info(
-            "Code selection: %d requirements, %d chunks: nothing to search",
-            len(requirements),
-            len(pull_request_chunks),
-        )
-        return CodeSelection(
-            found_chunks_by_requirement={requirement.req_id: [] for requirement in requirements},
-            model_name=model_name,
-        )
-
-    search_queries = search_query_maker.make_search_queries(
-        [requirement.text for requirement in requirements]
+    code_search = PullRequestCodeSearch(
+        pull_request_chunks, search_embedders, search_query_maker, chunks_per_requirement
     )
-    code_index = embed_chunks_for_search(pull_request_chunks, search_embedders)
-    query_vectors = embed_search_queries(list(search_queries.values()), search_embedders)
-    found_chunks_by_requirement = {
-        requirement.req_id: code_index.find_nearest(
-            query_vectors[search_queries[requirement.text]],
-            chunks_per_requirement,
+    return code_search.select_code(requirements)
+
+
+class PullRequestCodeSearch:
+    """The code of one PR, searched for one list of requirements or several.
+
+    The webhook checks a PR against every linked document, each with its own list, and the PR's
+    code is the same for all of them: it is embedded once, when the first list needs it, and kept
+    in memory for the rest of the run only (PRD OQ-11).
+    """
+
+    def __init__(
+        self,
+        pull_request_chunks: Sequence[PullRequestChunk],
+        search_embedders: SearchEmbedders,
+        search_query_maker: SearchQueryMaker,
+        chunks_per_requirement: int,
+    ) -> None:
+        if chunks_per_requirement < 1:
+            raise ValueError(
+                f"chunks_per_requirement must be at least 1, got {chunks_per_requirement}"
+            )
+        self.pull_request_chunks = list(pull_request_chunks)
+        self.search_embedders = search_embedders
+        self.search_query_maker = search_query_maker
+        self.chunks_per_requirement = chunks_per_requirement
+        # None until the first list of requirements needs the code.
+        self.code_index: PullRequestCodeIndex | None = None
+
+    def select_code(self, requirements: Sequence[Requirement]) -> CodeSelection:
+        """Return the nearest chunks for each requirement; a failure raises CodeSearchError.
+
+        The search queries come first: a failed rewrite call or query embedder then costs no
+        embedding of the PR's code, which is the larger part of the free daily allowance.
+        """
+        model_name = self.search_embedders.query_embedder.model_name
+        if not requirements or not self.pull_request_chunks:
+            logger.info(
+                "Code selection: %d requirements, %d chunks: nothing to search",
+                len(requirements),
+                len(self.pull_request_chunks),
+            )
+            return CodeSelection(
+                found_chunks_by_requirement={
+                    requirement.req_id: [] for requirement in requirements
+                },
+                model_name=model_name,
+            )
+
+        search_queries = self.search_query_maker.make_search_queries(
+            [requirement.text for requirement in requirements]
+        )
+        query_vectors = embed_search_queries(list(search_queries.values()), self.search_embedders)
+        if self.code_index is None:
+            self.code_index = embed_chunks_for_search(
+                self.pull_request_chunks, self.search_embedders
+            )
+        found_chunks_by_requirement = {
+            requirement.req_id: self.code_index.find_nearest(
+                query_vectors[search_queries[requirement.text]],
+                self.chunks_per_requirement,
+                model_name,
+            )
+            for requirement in requirements
+        }
+        logger.info(
+            "Code selection: up to %d of %d chunks for each of %d requirements with %s",
+            self.chunks_per_requirement,
+            len(self.pull_request_chunks),
+            len(requirements),
             model_name,
         )
-        for requirement in requirements
-    }
-    logger.info(
-        "Code selection: up to %d of %d chunks for each of %d requirements with %s",
-        chunks_per_requirement,
-        len(pull_request_chunks),
-        len(requirements),
-        model_name,
-    )
-    return CodeSelection(
-        found_chunks_by_requirement=found_chunks_by_requirement, model_name=model_name
-    )
+        return CodeSelection(
+            found_chunks_by_requirement=found_chunks_by_requirement, model_name=model_name
+        )
 
 
 def embed_chunks_for_search(

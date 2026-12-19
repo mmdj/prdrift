@@ -162,6 +162,28 @@ def make_search_text(chunk: CodeChunk) -> str:
     return f"{make_search_header(chunk)}\n{chunk.text}"
 
 
+def format_chunks_as_diff(chunks: Sequence[CodeChunk]) -> str:
+    """Return the chunks as a diff of new files: each with its path and its line range.
+
+    The retrieval gate's judge showed the check prompt the selected code in this form (ADR-0025,
+    experiments/miss_cost.py), so the check of a PR over the size cap gets it the same way: every
+    line is an added line, and the hunk header says where the chunk starts in its file.
+    """
+    sections = []
+    for chunk in chunks:
+        lines = chunk.text.splitlines()
+        added_lines = "\n".join(f"+{line}" for line in lines)
+        sections.append(
+            f"diff --git a/{chunk.path} b/{chunk.path}\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            f"+++ b/{chunk.path}\n"
+            f"@@ -0,0 +{chunk.start_line},{len(lines)} @@\n"
+            f"{added_lines}\n"
+        )
+    return "".join(sections)
+
+
 def cut_line(line: str, max_characters: int, max_bytes: int | None) -> list[str]:
     """Return one line cut into parts of at most max_characters characters and max_bytes bytes.
 

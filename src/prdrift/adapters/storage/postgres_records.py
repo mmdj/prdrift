@@ -63,6 +63,7 @@ from prdrift.adapters.storage.postgres import (
 )
 from prdrift.application.accounting import CallKind, LedgerEntry, LedgerTotals, TotalsByModel
 from prdrift.application.check_cache import CheckCacheKey
+from prdrift.application.code_selection import SelectedChunkRecord
 from prdrift.application.publisher import PullRequestComment
 from prdrift.application.run_history import DocumentCheckRecord, PullRequestMerge, RunRecord
 from prdrift.application.search_queries import QueryRewrite, SearchQueryKey
@@ -758,6 +759,18 @@ def make_latest_statuses_query(
     )
 
 
+def make_code_selection_json(
+    code_selection: dict[str, list[SelectedChunkRecord]] | None,
+) -> dict[str, list[dict[str, Any]]] | None:
+    """Return the selection of a check on retrieved code as JSON values, or None for none."""
+    if code_selection is None:
+        return None
+    return {
+        req_id: [chunk_record.model_dump(mode="json") for chunk_record in chunk_records]
+        for req_id, chunk_records in code_selection.items()
+    }
+
+
 def insert_document_check(
     session: Session, tenant_id: str, run_id: uuid.UUID, document_check: DocumentCheckRecord
 ) -> None:
@@ -772,6 +785,7 @@ def insert_document_check(
             cache_key=document_check.cache_key,
             from_cache=document_check.from_cache,
             undocumented_behaviour=check_result.undocumented_behaviour,
+            code_selection=make_code_selection_json(document_check.code_selection),
         )
         .returning(RunDocumentCheckRow.id)
     )

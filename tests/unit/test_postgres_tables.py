@@ -55,7 +55,7 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
     statements are read in order, so a constraint that a later revision drops and adds again ends
     up as the later revision wrote it, and a dropped column is gone. A column added as nullable
     and then set NOT NULL ends up with the same line as in a CREATE TABLE. A new type replaces the
-    old one in the column's line (one word, such as VECTOR(1024)).
+    old one in the column's line (one word, such as VECTOR(1024)). A dropped table is gone.
     """
     tables: dict[str, set[str]] = {}
     for table_name, body in CREATE_TABLE_PATTERN.findall(sql):
@@ -96,6 +96,9 @@ def read_table_lines(sql: str) -> dict[str, set[str]]:
             )
             table_lines.remove(column_line)
             table_lines.add(f"{column_line} NOT NULL")
+    # A table a later revision drops is gone (0015 dropped snapshot_sections).
+    for dropped_table in DROP_TABLE_PATTERN.findall(sql):
+        tables.pop(dropped_table, None)
     return tables
 
 
@@ -214,8 +217,11 @@ def test_downgrade_drops_every_table_children_first(monkeypatch):
     migration_sql = render_migration_sql(monkeypatch, upgrade=False)
 
     dropped_tables = DROP_TABLE_PATTERN.findall(migration_sql)
+    # A table that a later revision dropped is created again on the way down, then dropped by the
+    # revision that made it (snapshot_sections: 0015 down, then 0008 down).
+    recreated_tables = {table_name for table_name, _ in CREATE_TABLE_PATTERN.findall(migration_sql)}
 
-    assert sorted(dropped_tables) == sorted(Base.metadata.tables)
+    assert sorted(dropped_tables) == sorted(set(Base.metadata.tables) | recreated_tables)
     # Every table goes before each table it points to; the order among others does not matter.
     position = {table_name: index for index, table_name in enumerate(dropped_tables)}
     parents_dropped_first = [

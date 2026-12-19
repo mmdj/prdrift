@@ -21,6 +21,7 @@ from prdrift.adapters.storage.postgres_records import (
     PostgresLedger,
     PostgresPullRequestCommentStore,
     PostgresRunHistory,
+    PostgresSearchQueryCache,
 )
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.ingest_webhook import WebhookStorage
@@ -35,10 +36,13 @@ from tests.unit.test_process_pull_request_event import (
     IGNORED_CAP_SECTION,
     PRD_PATH,
     REPOSITORY_KEY,
+    RETRIEVAL_ANSWER,
     make_code_change,
+    make_code_search_tools,
     make_comment_event,
     make_file_storage,
     make_github,
+    make_over_cap_github,
     run_event,
 )
 
@@ -377,3 +381,54 @@ def test_the_comment_checklist_shows_the_run_itself_and_other_prs_in_place(
     assert "| DONE | min( | PR #9 (not merged)," in second_body
     # Only the checklist changed, so the comment is updated in place, not posted anew (ADR-0020).
     assert github.created_comment_count == created_before
+
+
+def test_a_run_over_the_size_cap_keeps_its_selection_and_reuses_each_answer(connection, tmp_path):
+    # The whole path on Postgres: the search queries, the answers per requirement, the run with
+    # the v5 prompt and the selection of each requirement's code, without the code.
+    github = make_over_cap_github()
+    storage = replace(
+        make_postgres_storage(connection, tmp_path),
+        code_search=make_code_search_tools(cache=PostgresSearchQueryCache(connection)),
+    )
+    run_and_return_id(github, make_paid_client(RETRIEVAL_ANSWER), tmp_path, storage)
+    approve_event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+
+    checked_run_id = run_and_return_id(
+        github, make_paid_client(RETRIEVAL_ANSWER), tmp_path, storage, event=approve_event
+    )
+
+    assert read_run(connection, checked_run_id)["check_prompt_version"] == "v5"
+    assert read_statuses(connection, checked_run_id) == [
+        ("REQ-001", "DONE", "return total * 0.9", False),
+        ("REQ-002", "MISSING", None, False),
+    ]
+    code_selection = connection.execute(
+        text("SELECT code_selection FROM run_document_checks WHERE run_id = :run_id"),
+        {"run_id": checked_run_id},
+    ).scalar_one()
+    assert set(code_selection) == {"REQ-001", "REQ-002"}
+    [chunk_record] = code_selection["REQ-001"]
+    assert (chunk_record["path"], chunk_record["start_line"]) == ("src/pricing.py", 1)
+    assert "total * 0.9" not in json.dumps(code_selection)
+    query_count = connection.execute(text("SELECT count(*) FROM search_queries")).scalar_one()
+    assert query_count == 2
+
+    second_client = make_paid_client(RETRIEVAL_ANSWER)
+    second_run_id = run_and_return_id(
+        github, second_client, tmp_path, storage, event=make_comment_event()
+    )
+
+    assert second_client.call_count == 0
+    assert [status[3] for status in read_statuses(connection, second_run_id)] == [True, True]
+
+
+def test_a_whole_diff_check_keeps_no_selection(connection, approved_storage):
+    _, _, run_id = approved_storage
+
+    code_selection = connection.execute(
+        text("SELECT code_selection FROM run_document_checks WHERE run_id = :run_id"),
+        {"run_id": run_id},
+    ).scalar_one()
+
+    assert code_selection is None

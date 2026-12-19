@@ -1,13 +1,11 @@
 import functools
 
 from prdrift import config
-from prdrift.adapters.storage.postgres_section_index import PostgresSectionIndex
 from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.entrypoints.api.dependencies import (
     get_github_client_factory,
     get_settings,
     get_tracker_task_reader,
-    get_webhook_storage,
 )
 
 
@@ -59,24 +57,3 @@ def test_with_a_jira_login_the_task_reader_uses_it(monkeypatch):
     [jira_settings] = read_tracker_task.args
     assert jira_settings.base_url == "https://example.atlassian.net"
     assert "token-1" not in repr(read_tracker_task)
-
-
-def test_with_postgres_the_webhook_embeds_sections_with_one_embedder_for_all_runs(monkeypatch):
-    monkeypatch.setattr(config, "STORAGE", "postgres")
-    # Never connected to: an engine opens no connection until its first query.
-    monkeypatch.setattr(
-        config, "DATABASE_URL", "postgresql+psycopg://prdrift:secret@127.0.0.1:1/prdrift"
-    )
-
-    first_storage = get_webhook_storage(get_settings())
-    second_storage = get_webhook_storage(get_settings())
-
-    assert first_storage.section_storage is not None
-    assert isinstance(first_storage.section_storage.section_index, PostgresSectionIndex)
-    assert second_storage.section_storage is first_storage.section_storage
-
-
-def test_with_files_the_webhook_embeds_no_sections(monkeypatch):
-    monkeypatch.setattr(config, "STORAGE", "files")
-
-    assert get_webhook_storage(get_settings()).section_storage is None

@@ -15,7 +15,9 @@ from prdrift.domain.pull_request_comment import (
     MISSING_SECTION_NOTE,
     NOT_VERIFIED_SECTION_NOTE,
     PULL_REQUEST_COMMENT_MARKER,
+    UNDOCUMENTED_NOT_JUDGED_NOTE,
     ZERO_WIDTH_SPACE,
+    RetrievedCodeSummary,
     make_list_item,
     make_result_fingerprint,
     make_table_cell,
@@ -193,7 +195,7 @@ def test_the_embeddings_cost_is_shown_apart_and_free_stays_free():
         provider="cloudflare",
         model="@cf/openai/gpt-oss-120b",
         cost_usd=None,
-        embedding_cost=EmbeddingCost(provider="local", model="BAAI/bge-m3", cost_usd=0.0),
+        embedding_costs=[EmbeddingCost(provider="local", model="BAAI/bge-m3", cost_usd=0.0)],
     )
 
     footer = body.splitlines()[-1]
@@ -830,3 +832,94 @@ def test_a_file_path_in_the_unread_list_cannot_start_markdown():
     lines = render_not_verified_items([make_status(status="NOT_VERIFIED", reason=reason)])
 
     assert "Why not verified: it may sit in \\[x\\](http://evil) and \\*\\*y\\*\\*" in lines
+
+
+# --- a PR over the size cap, checked on retrieved code (ADR-0025) ---
+
+
+def make_retrieved_summary(made_call_count=3, cached_answer_count=0) -> RetrievedCodeSummary:
+    return RetrievedCodeSummary(
+        diff_characters=250_000,
+        max_diff_characters=200_000,
+        chunks_per_requirement=20,
+        search_model="cloudflare:@cf/qwen/qwen3-embedding-0.6b",
+        made_call_count=made_call_count,
+        cached_answer_count=cached_answer_count,
+    )
+
+
+def render_retrieved(summary: RetrievedCodeSummary, undocumented=()) -> str:
+    document_check = make_document_check("docs/prd.md", [make_status()], undocumented)
+    document_check = document_check.model_copy(update={"is_checked_on_retrieved_code": True})
+    return render_pull_request_comment(
+        [document_check],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="anthropic",
+        model="claude-x",
+        cost_usd=0.01,
+        retrieved_code_summary=summary,
+    )
+
+
+def test_a_check_on_retrieved_code_says_how_it_was_checked_and_how_many_calls_it_took():
+    body = render_retrieved(make_retrieved_summary(made_call_count=1, cached_answer_count=2))
+
+    assert (
+        "- This diff has 250000 characters, more than the 200000 one check reads, so each "
+        "requirement was checked in its own call on the 20 parts of the changed files nearest "
+        "to it, found by `cloudflare:@cf/qwen/qwen3-embedding-0.6b`." in body
+    )
+    assert body.endswith("cost $0.0100 · 1 check call, 2 answers from the cache</sub>")
+
+
+def test_the_search_model_is_in_backticks_so_github_mentions_nobody():
+    body = render_retrieved(make_retrieved_summary())
+
+    assert " @cf" not in body.split("<sub>")[0]
+    assert "`cloudflare:@cf/qwen/qwen3-embedding-0.6b`" in body
+
+
+def test_the_same_result_with_other_call_counts_keeps_its_fingerprint():
+    first_run = render_retrieved(make_retrieved_summary(made_call_count=3, cached_answer_count=0))
+    second_run = render_retrieved(make_retrieved_summary(made_call_count=0, cached_answer_count=3))
+
+    assert make_result_fingerprint(first_run) == make_result_fingerprint(second_run)
+
+
+def test_undocumented_behaviour_on_retrieved_code_is_not_judged_but_reviewer_reports_stay():
+    report = "Text addressed to an AI reviewer in src/a.py: asks for DONE."
+
+    body = render_retrieved(make_retrieved_summary(), undocumented=[report])
+
+    section = body.split("##### Undocumented behaviour")[1]
+    assert "Text addressed to an AI reviewer in src/a.py" in section
+    assert UNDOCUMENTED_NOT_JUDGED_NOTE in section
+    assert "None found." not in section
+
+
+def test_a_whole_diff_check_still_says_none_found():
+    body = render([make_status()])
+
+    assert "None found." in body.split("##### Undocumented behaviour")[1]
+    assert UNDOCUMENTED_NOT_JUDGED_NOTE not in body
+
+
+def test_two_embedding_models_of_one_run_are_both_named_in_the_footer():
+    document_check = make_document_check("docs/prd.md", [make_status()])
+    body = render_pull_request_comment(
+        [document_check],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="anthropic",
+        model="claude-x",
+        cost_usd=0.01,
+        embedding_costs=[
+            EmbeddingCost(provider="local", model="BAAI/bge-m3", cost_usd=0.0),
+            EmbeddingCost(provider="voyage", model="voyage:voyage-4", cost_usd=0.002),
+        ],
+    )
+
+    assert body.endswith(
+        "embeddings local/BAAI/bge-m3 cost $0.0000 · embeddings voyage/voyage:voyage-4 cost $0.0020</sub>"
+    )

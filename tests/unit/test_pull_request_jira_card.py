@@ -11,7 +11,7 @@ import pytest
 from prdrift.application.snapshot_store import DocumentKey
 from prdrift.application.task_documents import TaskNotFoundError, TrackerError, TrackerTask
 from prdrift.domain.pull_request_comment import TASK_SOURCE_NOTE
-from tests.fakes import FakeEmbedder, FakeLLMClient
+from tests.fakes import FakeLLMClient
 from tests.unit.test_process_pull_request_event import (
     CONFIG_PATH,
     FULL_ANSWER,
@@ -20,7 +20,6 @@ from tests.unit.test_process_pull_request_event import (
     RecordingRunHistory,
     make_code_change,
     make_comment_event,
-    make_embedding_storage,
     make_file_storage,
     make_github,
     run_event,
@@ -386,19 +385,3 @@ def test_unchanged_card_is_not_extracted_again_on_the_next_push(tmp_path, llm_cl
 
     # Only the check of the new diff: the card's requirements are reused.
     assert llm_client.call_count == calls_after_first_run + 1
-
-
-def test_a_jira_card_is_embedded_too(tmp_path):
-    embedder = FakeEmbedder()
-    storage = make_embedding_storage(tmp_path, embedder)
-
-    run_event(
-        make_branch_github(),
-        FakeLLMClient(FULL_ANSWER),
-        tmp_path,
-        storage=storage,
-        read_tracker_task=FakeTaskReader(),
-    )
-
-    [[section_text]] = embedder.calls
-    assert section_text.startswith("Done when\n\n")

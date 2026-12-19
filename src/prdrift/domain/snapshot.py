@@ -8,11 +8,8 @@ import hashlib
 from prdrift.domain.grounding import is_quote_in_source
 from prdrift.domain.models import Anchor, Snapshot, SnapshotSection
 
-# Goes up by one with every change of cut_into_sections() that changes its result: sections cut by
-# an older version are then embedded again and never searched together with the new ones.
-SECTION_CUTTER_VERSION = 1
-# The longest body of one section, the same size as a code chunk: one vector stands for one topic,
-# and the text stays far below the limits of the embedding model.
+# The longest body of one section, the same size as a code chunk: one section stays one topic, and
+# a section sent to a model on its own stays far below its limits.
 MAX_SECTION_CHARACTERS = 4000
 # The headings above a section are repeated in front of each of its parts. Real ones are far
 # shorter; the limit stops a whole paragraph styled as a heading in Word. The end of a longer path
@@ -136,6 +133,8 @@ def cut_into_sections(snapshot: Snapshot) -> list[SnapshotSection]:
     understood alone. A long section is cut between paragraphs. A heading with no text at all is a
     section of its own, because the heading can be the requirement; a heading followed only by
     deeper headings is not, because they repeat it. Text without any heading is one section.
+    No caller yet: it is kept for re-extracting only the changed sections of a new version
+    (DRIFT-75); the embedding of sections that used it had no reader and was removed.
     """
     markdown_lines = snapshot.markdown.splitlines()
     heading_groups = group_anchors_by_heading(snapshot.anchors, markdown_lines)

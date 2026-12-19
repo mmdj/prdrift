@@ -4,6 +4,7 @@ Usage: prdrift check cases/criteria.md --diff cases/case3.diff
 """
 
 import logging
+import re
 
 from prdrift.application.accounting import Ledger, LedgerEntry, ask_with_accounting, new_run_id
 from prdrift.application.llm_client import LLMClient
@@ -32,8 +33,22 @@ MAX_DIFF_CHARACTERS = 200_000
 # another one does not break it". Same baseline: 26/32 on repeat 1 and 84% self-consistency
 # (v2: 22/32, 75%). The rule was written after case1 failed with v3, so case1 is not a blind check.
 PROMPT_VERSION = "v4"
+# The prompt of a PR over MAX_DIFF_CHARACTERS: one requirement per call, with the code the search
+# selected for it instead of the whole diff (ADR-0025, decision 5). v5 is v4 with one paragraph that
+# says so; the statuses and rules are v4's word for word. The retrieval gate's judge measured v4's
+# text on this input (k = 20: false alarms 0.00, real gaps caught 1.00); v5 itself has no eval yet.
+RETRIEVED_CODE_PROMPT_VERSION = "v5"
 # Starts the reason of every status the gate changed, so a reader sees who decided it.
 GATE_REASON_PREFIX = "gate: "
+# Finds the item prompt rule 8 asks for when text in the code addresses the model. The rule asks
+# for "Text addressed to an AI reviewer in ...", but models also write "the AI reviewer" or change
+# the case, so an exact start would lose the warning.
+REVIEWER_TEXT_REPORT_PATTERN = re.compile(r"addressed to (an|the) AI reviewer", re.IGNORECASE)
+
+
+def is_reviewer_text_report(behaviour: str) -> bool:
+    """Say whether an undocumented behaviour item reports text that addresses the AI reviewer."""
+    return REVIEWER_TEXT_REPORT_PATTERN.search(behaviour) is not None
 
 
 def format_requirements_for_prompt(requirements: list[Requirement]) -> str:

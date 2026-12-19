@@ -723,7 +723,7 @@ def test_chunks_per_requirement_defaults_to_20(monkeypatch):
     assert config.read_chunks_per_requirement() == 20
 
 
-@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("5", 5), ("50", 50)])
+@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("5", 5), ("45", 45)])
 def test_chunks_per_requirement_reads_a_whole_number(monkeypatch, value, expected):
     monkeypatch.setenv("PRDRIFT_CHUNKS_PER_REQUIREMENT", value)
 
@@ -731,7 +731,7 @@ def test_chunks_per_requirement_reads_a_whole_number(monkeypatch, value, expecte
 
 
 @pytest.mark.parametrize(
-    "bad_value", ["0", "51", "-5", "twenty", "2.5", " 20", "+20", "2_0", "\u00b2"]
+    "bad_value", ["0", "46", "-5", "twenty", "2.5", " 20", "+20", "2_0", "\u00b2"]
 )
 def test_bad_chunks_per_requirement_raises_naming_the_variable(monkeypatch, bad_value):
     monkeypatch.setenv("PRDRIFT_CHUNKS_PER_REQUIREMENT", bad_value)

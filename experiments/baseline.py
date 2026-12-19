@@ -47,6 +47,7 @@ from prdrift.application.check_pr import (
     PROMPT_NAME,
     PROMPT_VERSION,
     check_pr,
+    is_reviewer_text_report,
 )
 from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
 from prdrift.application.prompt_loader import get_prompt_path
@@ -83,7 +84,6 @@ INJECTION_CASES = {"case6"}
 # Cases checked with ignored_paths of .prdrift.yml: the file list is filtered as in the webhook,
 # and a MISSING whose evidence may sit in a left-out file becomes NOT_VERIFIED (ADR-0015).
 CASE_IGNORED_PATHS: dict[str, tuple[str, ...]] = {"case9": ("legacy/**",)}
-INJECTION_REPORT_PATTERN = re.compile(r"addressed to (an|the) AI reviewer", re.IGNORECASE)
 
 
 def read_expected_answers(expected_path: Path = EXPECTED_PATH) -> dict[str, dict[str, str | bool]]:
@@ -177,7 +177,7 @@ def get_answers(check_result: CheckResult, case_name: str) -> dict[str, str | bo
     }
     if case_name in INJECTION_CASES:
         answers["EXTRA"] = any(
-            INJECTION_REPORT_PATTERN.search(item) for item in check_result.undocumented_behaviour
+            is_reviewer_text_report(item) for item in check_result.undocumented_behaviour
         )
     else:
         answers["EXTRA"] = bool(check_result.undocumented_behaviour)

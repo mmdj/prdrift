@@ -34,8 +34,6 @@ def hide_the_developers_provider_settings(monkeypatch: pytest.MonkeyPatch) -> No
         for variable in variables:
             monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
-    # The embedder too: a PRDRIFT_EMBEDDER=cloudflare in .env would need the keys removed above.
-    monkeypatch.delenv(config.EMBEDDER_VARIABLE, raising=False)
     monkeypatch.delenv(config.CODE_SEARCH_MODE_VARIABLE, raising=False)
 
 

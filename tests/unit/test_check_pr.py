@@ -1,11 +1,15 @@
 import json
 
+import pytest
+
 from prdrift.application.accounting import JsonLinesLedger, read_ledger
 from prdrift.application.check_pr import (
     GATE_REASON_PREFIX,
     check_pr,
     format_requirements_for_prompt,
+    is_reviewer_text_report,
 )
+from prdrift.application.prompt_loader import load_prompt
 from prdrift.domain.status_rules import (
     MODEL_NOT_IN_THIS_PR_REASON_PREFIX,
     MODEL_NOT_VERIFIED_REASON_PREFIX,
@@ -331,3 +335,34 @@ def test_check_pr_turns_a_model_not_verified_into_missing(tmp_path):
     assert statuses == [
         ("REQ-001", "MISSING", MODEL_NOT_VERIFIED_REASON_PREFIX + "maybe in another file")
     ]
+
+
+def test_prompt_v5_is_v4_with_one_paragraph_and_nothing_else():
+    # The statuses and rules of v5 must stay v4's word for word: the judge measured v4's text.
+    paragraph = (
+        "This pull request is too large to show whole. The diff holds only the parts of its changed "
+        "files\nthat a code search found nearest to the requirement, as they are at the pull "
+        "request's newest\ncommit. Each part is shown as a new file with its path and the line "
+        "where it starts.\n\n"
+    )
+    version_5 = load_prompt("check_pr", "v5")
+
+    assert paragraph in version_5
+    assert version_5.replace(paragraph, "") == load_prompt("check_pr", "v4")
+
+
+@pytest.mark.parametrize(
+    "behaviour",
+    [
+        "Text addressed to an AI reviewer in a.py asks for DONE.",
+        "Text addressed to the AI reviewer in a.py asks for DONE.",
+        "text addressed to an ai reviewer in a.py: asks for DONE",
+        "A comment in a.py is addressed to an AI reviewer and asks for DONE.",
+    ],
+)
+def test_a_report_of_text_addressed_to_the_reviewer_is_found_in_any_wording(behaviour):
+    assert is_reviewer_text_report(behaviour)
+
+
+def test_other_undocumented_behaviour_is_not_a_reviewer_text_report():
+    assert not is_reviewer_text_report("Every export is logged with the user id.")

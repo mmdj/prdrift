@@ -13,7 +13,7 @@ from prdrift.application.accounting import (
     new_run_id,
     read_ledger,
     sum_entries_by_model,
-    summarize_embedding_cost,
+    summarize_embedding_costs,
 )
 from prdrift.application.embedder import (
     EmbeddedTexts,
@@ -293,13 +293,32 @@ def test_one_call_without_a_token_count_makes_the_run_count_unknown(counted_call
     assert entry.text_count == 2
 
 
-def test_summarize_embedding_cost_is_none_without_embeddings_and_names_the_embedder():
+def test_summarize_embedding_costs_is_empty_without_embeddings_and_names_the_embedder():
     embedder = AccountedEmbedder(FakeEmbedder(), new_run_id())
     embedder.embed(["abc"])
     embedding_entry = embedder.make_ledger_entry()
     llm_entry = embedding_entry.model_copy(update={"call_kind": "llm", "cost_usd": 0.5})
 
-    assert summarize_embedding_cost([llm_entry]) is None
-    assert summarize_embedding_cost([llm_entry, embedding_entry]) == EmbeddingCost(
-        provider="local", model="fake-embedding-model", cost_usd=0.0
+    assert summarize_embedding_costs([llm_entry]) == []
+    assert summarize_embedding_costs([llm_entry, embedding_entry]) == [
+        EmbeddingCost(provider="local", model="fake-embedding-model", cost_usd=0.0)
+    ]
+
+
+def test_summarize_embedding_costs_keeps_two_models_of_one_run_apart():
+    # A new PRD version embedded with the section model and an over-cap PR searched with a paid
+    # model in the same run: the paid cost must not be shown under the free model's name.
+    section_entry = AccountedEmbedder(FakeEmbedder(), new_run_id()).make_ledger_entry()
+    search_entry = section_entry.model_copy(
+        update={"provider": "voyage", "model": "voyage-4", "cost_usd": 0.02}
     )
+    second_search_entry = search_entry.model_copy(update={"cost_usd": 0.01})
+
+    costs = summarize_embedding_costs([section_entry, search_entry, second_search_entry])
+
+    assert [(cost.provider, cost.model) for cost in costs] == [
+        ("local", "fake-embedding-model"),
+        ("voyage", "voyage-4"),
+    ]
+    assert costs[0].cost_usd == 0.0
+    assert costs[1].cost_usd == pytest.approx(0.03)

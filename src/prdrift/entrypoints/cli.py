@@ -25,8 +25,6 @@ import getpass
 import io
 import logging
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
@@ -36,7 +34,6 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, list_ready_providers, make_llm_client
-from prdrift.adapters.retrieval.factory import make_section_storage
 from prdrift.adapters.storage.factory import (
     connect_to_database,
     make_ledger,
@@ -59,7 +56,6 @@ from prdrift.application.accounting import (
     sum_ledger_entries,
 )
 from prdrift.application.check_pr import check_pr
-from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.ingest_document import IngestResult, ingest_document, ingest_snapshot
 from prdrift.application.living_checklist import ChecklistError, load_checklist
 from prdrift.application.llm_client import (
@@ -368,40 +364,27 @@ def format_embedding_summary(embedding_entries: list[LedgerEntry]) -> str:
     )
 
 
-@contextmanager
-def open_section_storage() -> Iterator[SectionStorage | None]:
-    """Give one command the storage of embedded sections and close its embedder at the end."""
-    section_storage = make_section_storage(config.STORAGE)
-    try:
-        yield section_storage
-    finally:
-        if section_storage is not None:
-            section_storage.embedder.close()
-
-
 def ingest_prd(prd_path: Path, llm_client: LLMClient, document_name: str) -> IngestResult:
     """Ingest one PRD as a version of the named document, in the storage PRDRIFT_STORAGE names."""
     # Built on every call, not at import: tests replace config.DATA_DIR before they run a command.
     snapshot_store = make_snapshot_store(config.STORAGE, config.DATA_DIR)
     # No run_entries kept: a new extraction's cost is in the ledger under its own run id.
-    with open_section_storage() as section_storage:
-        return ingest_document(
-            prd_path,
-            llm_client,
-            ledger=make_ledger(config.STORAGE, config.DATA_DIR),
-            # A document of the CLI belongs to no repository (ADR-0017).
-            document=DocumentKey(name=document_name),
-            snapshot_store=snapshot_store,
-            snapshot_readers=SNAPSHOT_READERS,
-            tenant_id=LOCAL_TENANT_ID,
-            run_entries=[],
-            # With PRDRIFT_STORAGE=postgres an advisory lock: two commands that ingest one document
-            # name (an "ingest" and a "check" in two terminals) wait for each other. A server run
-            # never takes this key: a prd: file of a repository is another document. The file storage
-            # gets a lock of this process only.
-            ingest_lock=make_pull_request_lock(config.STORAGE),
-            section_storage=section_storage,
-        )
+    return ingest_document(
+        prd_path,
+        llm_client,
+        ledger=make_ledger(config.STORAGE, config.DATA_DIR),
+        # A document of the CLI belongs to no repository (ADR-0017).
+        document=DocumentKey(name=document_name),
+        snapshot_store=snapshot_store,
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+        # With PRDRIFT_STORAGE=postgres an advisory lock: two commands that ingest one document
+        # name (an "ingest" and a "check" in two terminals) wait for each other. A server run
+        # never takes this key: a prd: file of a repository is another document. The file storage
+        # gets a lock of this process only.
+        ingest_lock=make_pull_request_lock(config.STORAGE),
+    )
 
 
 def ingest_jira_card(key: str, llm_client: LLMClient) -> IngestResult:
@@ -410,18 +393,16 @@ def ingest_jira_card(key: str, llm_client: LLMClient) -> IngestResult:
     # Raises before the lock and before any LLM call when the card has no "Done when" section.
     snapshot = build_task_snapshot(task)
     # The same storage and lock as ingest_prd(): a card is one more kind of document.
-    with open_section_storage() as section_storage:
-        return ingest_snapshot(
-            snapshot,
-            llm_client,
-            ledger=make_ledger(config.STORAGE, config.DATA_DIR),
-            document=DocumentKey(name=make_jira_document_name(key)),
-            snapshot_store=make_snapshot_store(config.STORAGE, config.DATA_DIR),
-            tenant_id=LOCAL_TENANT_ID,
-            run_entries=[],
-            ingest_lock=make_pull_request_lock(config.STORAGE),
-            section_storage=section_storage,
-        )
+    return ingest_snapshot(
+        snapshot,
+        llm_client,
+        ledger=make_ledger(config.STORAGE, config.DATA_DIR),
+        document=DocumentKey(name=make_jira_document_name(key)),
+        snapshot_store=make_snapshot_store(config.STORAGE, config.DATA_DIR),
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+        ingest_lock=make_pull_request_lock(config.STORAGE),
+    )
 
 
 def run_ingest(arguments: argparse.Namespace) -> None:

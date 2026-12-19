@@ -3,8 +3,8 @@
 A manual check of the code selection (ADR-0025) on a real branch of a local git repository, such
 as the PRDrift sandbox: the changed files at the head commit are cut into chunks, each requirement
 gets its English search query (one LLM call per new text, then the cache), and the k nearest chunks
-are printed with their places and scores, never their code. The webhook does not use the selection
-yet; the prompt that reads it comes next.
+are printed with their places and scores, never their code. The webhook makes the same selection for
+a PR over the size cap and checks each requirement on it (application/retrieved_code.py).
 
 Run from the repo root; it sends the code to the code search model of PRDRIFT_CODE_SEARCH_MODE
 (Cloudflare in the free mode) and the requirement texts to PRDRIFT_LLM_PROVIDER:

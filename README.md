@@ -181,6 +181,15 @@ image counts for a `ui` requirement and never for a limit, an archive only for `
 program for none, a config or a file of an unknown type for all. So a PR that adds a logo still reports a
 forgotten limit as `MISSING`.
 
+A PR whose diff is still over 200 000 characters after that is checked on retrieved code (ADR-0025):
+its kept files are read at the head commit, and each requirement is checked in its own LLM call on
+the 20 parts of that code nearest to it (`PRDRIFT_CHUNKS_PER_REQUIREMENT`), found by the code search
+model of `PRDRIFT_CODE_SEARCH_MODE` (Qwen3 on Cloudflare by default, so the code goes to Cloudflare).
+The comment says so, its footer names the check calls and the answers taken from the cache, and it
+does not judge undocumented behaviour, because no call saw the whole change. If the search fails
+(Cloudflare down or its free daily allowance used up), the comment says so in one line and
+`/drift check` tries again; the answers already paid for are reused.
+
 These problems give a short "check not run" comment instead, with no LLM call (every linked PRD
 is read before the first one is checked, so a bad last PRD costs nothing either):
 
@@ -188,7 +197,6 @@ is read before the first one is checked, so a bad last PRD costs nothing either)
 - a linked PRD file that is missing, empty or not Markdown, over 1 MB, not UTF-8 text, a folder,
   or a symlink that does not point to a file in the repository;
 - a `document:` name that nobody registered;
-- a diff over 200 000 characters after the files above are left out;
 - a PR whose every changed file is left out, so nothing is left to check.
 
 A decision command that cannot be done (a name that no `documents` entry has, an id the newest
@@ -599,36 +607,27 @@ CI downloads the tree-sitter grammars, then runs the two ruff checks, mypy, the 
 
 ### Embeddings (optional)
 
-With `PRDRIFT_STORAGE=postgres`, every new version of a PRD or Jira card is also cut into sections by
-its headings, and each section is embedded once and stored; no check reads these vectors yet. File
-storage embeds nothing.
-
-Search over code and PRD sections turns texts into vectors with a local Hugging Face model
-(`src/prdrift/adapters/retrieval/`). Its libraries, sentence-transformers and PyTorch for the CPU,
-take about 0.7 GB, so they are an optional group that CI does not install:
+The product embeds only the code of a PR over the size cap, with the code search model of
+`PRDRIFT_CODE_SEARCH_MODE` (see "Large PRs" above); PRD text is not embedded. The local Hugging Face
+model (`src/prdrift/adapters/retrieval/`) serves the retrieval experiments in `experiments/`. Its
+libraries, sentence-transformers and PyTorch for the CPU, take about 0.7 GB, so they are an optional
+group that CI does not install:
 
 ```bash
 uv sync --extra embeddings
 ```
 
-Without it, or when the embedder fails for another reason (Cloudflare does not answer, see below), an
-ingest goes on and logs a warning; the next ingest of the document embeds its sections. The model
-comes from `PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`) and is
-downloaded on first use into the Hugging Face cache.
-
-`uv run pytest` leaves out the test that loads this model. Run it by hand after a change of the model
-or its adapter; it takes about 40 seconds (and a download of about 2.3 GB the first time):
+The model comes from `PRDRIFT_EMBEDDING_MODEL` (default `BAAI/bge-m3`, ADR-0022; see `.env.example`)
+and is downloaded on first use into the Hugging Face cache. `uv run pytest` leaves out the test that
+loads this model. Run it by hand after a change of the model or its adapter; it takes about 40
+seconds (and a download of about 2.3 GB the first time):
 
 ```bash
 uv run pytest -m real_model
 ```
 
-A plain `uv sync` removes the group again.
-
-The same model also runs on Cloudflare Workers AI, without the group and without a model on disk:
-set `PRDRIFT_EMBEDDER=cloudflare` and the two `PRDRIFT_CLOUDFLARE_*` settings (ADR-0023). The
-default is `local`. One test sends a real request there; run it by hand after a change of that
-embedder:
+A plain `uv sync` removes the group again. One test sends a real request to Cloudflare Workers AI;
+run it by hand after a change of that embedder:
 
 ```bash
 uv run --env-file .env pytest -m real_cloud

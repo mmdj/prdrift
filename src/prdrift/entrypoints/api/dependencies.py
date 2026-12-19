@@ -15,7 +15,8 @@ from fastapi import Depends
 from prdrift import config
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.llm.factory import make_llm_client
-from prdrift.adapters.retrieval.factory import make_section_storage
+from prdrift.adapters.retrieval.factory import make_search_embedders
+from prdrift.adapters.retrieval.tree_sitter_chunker import chunk_source_file
 from prdrift.adapters.storage.factory import (
     DeliveryLog,
     make_check_cache,
@@ -24,18 +25,20 @@ from prdrift.adapters.storage.factory import (
     make_pull_request_comment_store,
     make_pull_request_lock,
     make_run_history,
+    make_search_query_cache,
     make_snapshot_store,
 )
 from prdrift.adapters.storage.local_files import LocalFileStore
 from prdrift.adapters.trackers.jira import read_jira_task
 from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.application.accounting import Ledger
-from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.ingest_webhook import WebhookStorage
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.pull_request_lock import PullRequestLock
+from prdrift.application.retrieved_code import CodeSearchTools
 from prdrift.application.snapshot_store import SnapshotStore
 from prdrift.application.task_documents import TaskReader
+from prdrift.domain.code_chunks import CodeChunk
 
 # The shape of make_llm_client(): a provider name and an optional model give a ready client.
 LLMClientFactory = Callable[[str, str | None], LLMClient]
@@ -130,12 +133,23 @@ def get_pull_request_lock(storage: str) -> PullRequestLock:
     return make_pull_request_lock(storage)
 
 
-# One embedder for the whole server run: the local model takes seconds and gigabytes to load, and the
-# Cloudflare one keeps its connections open. Nothing is loaded before the first text.
-@lru_cache
-def get_section_storage(storage: str) -> SectionStorage | None:
-    """Return where PRD sections are embedded and kept, built once; None with file storage."""
-    return make_section_storage(storage)
+def chunk_file_for_search(
+    path: str, text: str, max_search_text_bytes: int | None
+) -> list[CodeChunk]:
+    """Cut one file into chunks that fit the code search embedder's byte limit with their header."""
+    return chunk_source_file(path, text, max_search_text_bytes=max_search_text_bytes)
+
+
+def get_code_search_tools(storage: str, data_dir: Path) -> CodeSearchTools:
+    """Return what a run needs to check a PR over the size cap; no embedder is made here."""
+    return CodeSearchTools(
+        search_query_cache=make_search_query_cache(storage, data_dir),
+        # Made per run that needs it: a server without the search keys still checks smaller PRs,
+        # and the app's start has already refused an unknown mode or a paid mode without its key.
+        make_search_embedders=make_search_embedders,
+        chunk_file=chunk_file_for_search,
+        chunks_per_requirement=config.read_chunks_per_requirement(),
+    )
 
 
 def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)]) -> WebhookStorage:
@@ -153,5 +167,5 @@ def get_webhook_storage(settings: Annotated[ApiSettings, Depends(get_settings)])
         pull_request_comments=make_pull_request_comment_store(settings.storage, settings.data_dir),
         pull_request_lock=get_pull_request_lock(settings.storage),
         run_history=make_run_history(settings.storage),
-        section_storage=get_section_storage(settings.storage),
+        code_search=get_code_search_tools(settings.storage, settings.data_dir),
     )

@@ -65,7 +65,7 @@ def make_requirements_hash(requirements: list[Requirement]) -> str:
 
 
 def make_check_cache_key(
-    # "*": all eight are passed by name, so two of them cannot swap places unnoticed.
+    # "*": all of them are passed by name, so two of them cannot swap places unnoticed.
     *,
     tenant_id: str,
     content_hash: str,
@@ -75,8 +75,13 @@ def make_check_cache_key(
     check_prompt_version: str,
     provider: str,
     model: str,
+    code_search_model: str | None = None,
 ) -> CheckCacheKey:
-    """Return the exact-cache key: any change in the PRD, code, prompts or model gives a new key."""
+    """Return the exact-cache key: any change in the PRD, code, prompts or model gives a new key.
+
+    code_search_model is the embedding model that selected the code of a PR over the size cap; None
+    for a check of the whole diff, whose keys stay what they were before code search existed.
+    """
     diff_hash = compute_sha256(diff.encode("utf-8"))
     key_parts = [
         # The tenant is inside the key too, so two tenants never share an entry even in a store
@@ -95,6 +100,11 @@ def make_check_cache_key(
         provider,
         model,
     ]
+    if code_search_model is not None:
+        # The selected chunks are inside the diff, so their hashes are in diff_hash already. The
+        # model is added too: another search model may select the same chunks and still must not
+        # share their answer, as ADR-0025 keeps the two modes apart everywhere.
+        key_parts.append(code_search_model)
     return CheckCacheKey(
         # A JSON list, not joined text: ("a", "bc") and ("ab", "c") must stay two different keys.
         cache_key=compute_sha256(json.dumps(key_parts).encode("utf-8")),

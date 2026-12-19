@@ -169,6 +169,9 @@ class DocumentCheckResult(BaseModel):
     is_approval_kept: bool = True
     # The Jira key when the document is the PR's card ("jira:DRIFT-41"); None for a PRD.
     task_key: str | None = None
+    # True when the PR was over the size cap and each requirement was checked on its own on the
+    # code the search found for it (ADR-0025): then undocumented behaviour is not judged.
+    is_checked_on_retrieved_code: bool = False
 
 
 class PullRequestRefs(BaseModel):
@@ -214,7 +217,7 @@ class Anchor(BaseModel):
 
 
 class SnapshotSection(BaseModel):
-    """One piece of a snapshot that is searched by meaning: its headings and the text under them."""
+    """One piece of a snapshot cut at its headings: the headings above it and the text under them."""
 
     model_config = ConfigDict(frozen=True)
 

@@ -28,6 +28,11 @@ minimizes it as outdated and adds a new comment at the bottom of the conversatio
 Every run that reaches a check writes one record when it ends (application/run_history.py): its
 outcome, commits, cost, and for a published check the status of every requirement. A merged PR
 is recorded too, and starts no check (ADR-0016).
+
+A PR whose filtered diff is over MAX_DIFF_CHARACTERS is checked on retrieved code at once
+(application/retrieved_code.py, ADR-0025): each requirement in its own call on the code the search
+found for it. A failed code search fails the run and says so in the PR comment; there is no other
+way of checking it.
 """
 
 import hashlib
@@ -46,12 +51,16 @@ from prdrift.application.accounting import (
     choose_entries_of_kind,
     new_run_id,
     sum_ledger_entries,
-    summarize_embedding_cost,
+    summarize_embedding_costs,
 )
 from prdrift.application.check_cache import CheckCache, make_check_cache_key
-from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, PROMPT_VERSION, check_pr
+from prdrift.application.check_pr import (
+    MAX_DIFF_CHARACTERS,
+    PROMPT_VERSION,
+    RETRIEVED_CODE_PROMPT_VERSION,
+    check_pr,
+)
 from prdrift.application.diff_source import DiffSource, UnusableFileError
-from prdrift.application.embed_sections import SectionStorage
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
 from prdrift.application.ingest_document import (
     IngestResult,
@@ -74,6 +83,7 @@ from prdrift.application.requirement_decisions import (
     decide_from_comment,
     review_newest_version,
 )
+from prdrift.application.retrieved_code import CodeSearchTools, RetrievedCodeCheck
 from prdrift.application.run_history import (
     DocumentCheckRecord,
     PullRequestMerge,
@@ -83,6 +93,7 @@ from prdrift.application.run_history import (
     RunRecord,
     RunTrigger,
 )
+from prdrift.application.search_queries import CodeSearchError
 from prdrift.application.snapshot_store import (
     DocumentKey,
     DocumentReviewState,
@@ -120,6 +131,7 @@ from prdrift.domain.models import (
 from prdrift.domain.pull_request_comment import (
     SHORT_COMMIT_SHA_CHARACTERS,
     ChecklistSection,
+    RetrievedCodeSummary,
     make_result_fingerprint,
     render_decision_comment,
     render_problem_comment,
@@ -161,8 +173,8 @@ class WebhookStorage:
     pull_request_lock: PullRequestLock
     # Finished runs and merged PRs; None with file storage, which keeps no history.
     run_history: RunHistory | None
-    # The embedded sections of PRDs and cards; None with file storage, which keeps no versions.
-    section_storage: SectionStorage | None
+    # The search cache, embedders and chunker for a PR over the size cap (ADR-0025).
+    code_search: CodeSearchTools
 
 
 @dataclass(frozen=True)
@@ -202,14 +214,13 @@ class PlannedComment:
     head_sha: str | None
     # True when the comment says why nothing was checked (a broken config, a missing PRD).
     is_problem: bool = False
+    # True when the run failed but still says why in the comment (a failed code search): the run
+    # is recorded as failed, so its delivery can be sent again.
+    is_failure: bool = False
 
 
 class LinkedDocumentError(Exception):
     """A PRD named in .prdrift.yml cannot be used; the message goes into the PR comment."""
-
-
-class DiffOverLimitError(Exception):
-    """The diff is too long for one paid check; the message goes into the PR comment."""
 
 
 class OnlySecretStoresError(Exception):
@@ -417,7 +428,6 @@ def ingest_repository_document(
         # extract it once. The PR lock stays held meanwhile; a run holds at most one document at a
         # time, so two runs never wait for each other in a circle.
         ingest_lock=storage.pull_request_lock,
-        section_storage=storage.section_storage,
     )
     return choose_ingested_requirements(
         repository_path, document, ingest_result, storage.snapshot_store, tenant_id
@@ -453,7 +463,6 @@ def ingest_task_document(
         tenant_id=tenant_id,
         run_entries=progress.ledger_entries,
         ingest_lock=storage.pull_request_lock,
-        section_storage=storage.section_storage,
     )
     document_requirements = choose_ingested_requirements(
         document_name, document, ingest_result, storage.snapshot_store, tenant_id
@@ -483,10 +492,15 @@ def choose_ingested_requirements(
     return choose_requirements_for_check(document, review_state, keeps_approvals=True)
 
 
+# What a run checks: the whole filtered diff, or the code retrieved per requirement for a PR over
+# the size cap (ADR-0025).
+CodeToCheck = FilteredDiff | RetrievedCodeCheck
+
+
 def check_document(
     *,
     document_requirements: DocumentRequirements,
-    diff: str,
+    code_to_check: CodeToCheck,
     llm_client: LLMClient,
     storage: WebhookStorage,
     tenant_id: str,
@@ -495,7 +509,7 @@ def check_document(
     progress: RunProgress,
     unread_files: UnreadFiles,
 ) -> DocumentCheckResult:
-    """Check the diff against one PRD's requirements, or take the same check from the exact cache.
+    """Check the PR against one PRD's requirements, or take the same check from the exact cache.
 
     Every LLM call made here adds its ledger entry to progress.ledger_entries; a cached step adds
     none. A check against a stored set adds a record to progress.document_checks for the history.
@@ -513,40 +527,26 @@ def check_document(
         empty_result = CheckResult(statuses=[], undocumented_behaviour=[])
         return make_document_check_result(document_requirements, check_result=empty_result)
 
-    cache_key = make_check_cache_key(
-        tenant_id=tenant_id,
-        content_hash=document_requirements.content_hash,
-        requirements=requirements,
-        diff=diff,
-        extraction_prompt_version=EXTRACTION_PROMPT_VERSION,
-        check_prompt_version=check_prompt_version,
-        provider=llm_client.provider,
-        model=llm_client.model,
-    )
-    check_result = storage.check_cache.load_check_result(tenant_id, cache_key)
-    is_from_cache = check_result is not None
-    if check_result is None:
-        check_result = check_pr(
-            requirements,
-            diff,
-            llm_client,
-            prompt_version=check_prompt_version,
-            run_id=run_id,
-            run_entries=progress.ledger_entries,
-            ledger=storage.ledger,
+    code_selection = None
+    if isinstance(code_to_check, RetrievedCodeCheck):
+        retrieved_result = code_to_check.check_requirements(
+            requirements, document_requirements.content_hash, storage.check_cache
         )
-        try:
-            storage.check_cache.save_check_result(tenant_id, cache_key, check_result)
-        except StorageWriteError:
-            # The check is already paid: a full disk or a lost database connection must not lose
-            # its comment. The next run on this diff only pays once more.
-            logger.warning("run %s: could not save the check cache entry", run_id, exc_info=True)
+        check_result = retrieved_result.check_result
+        cache_key = retrieved_result.cache_key
+        is_from_cache = retrieved_result.from_cache
+        code_selection = retrieved_result.code_selection
     else:
-        logger.info("run %s: %s taken from the check cache: 0 LLM calls", run_id, document_name)
-        # A defence: the key holds the check prompt version, so entries saved with prompt v2
-        # (which offered NOT_IN_THIS_PR) are no longer found, but no cached NOT_IN_THIS_PR from
-        # a model may reach the comment. The rule changes nothing in a newer entry.
-        check_result = replace_model_not_in_this_pr(check_result)
+        check_result, cache_key, is_from_cache = check_whole_diff(
+            document_requirements=document_requirements,
+            filtered_diff=code_to_check,
+            llm_client=llm_client,
+            storage=storage,
+            tenant_id=tenant_id,
+            check_prompt_version=check_prompt_version,
+            run_id=run_id,
+            progress=progress,
+        )
     check_result = mark_not_verified(check_result, unread_files, requirements)
 
     # File storage has no set ids, and it keeps no history either.
@@ -554,16 +554,75 @@ def check_document(
         progress.add_document_check(
             DocumentCheckRecord(
                 requirement_set_id=document_requirements.requirement_set_id,
-                cache_key=cache_key.cache_key,
+                cache_key=cache_key,
                 from_cache=is_from_cache,
                 check_result=check_result,
+                code_selection=code_selection,
             )
         )
-    return make_document_check_result(document_requirements, check_result=check_result)
+    return make_document_check_result(
+        document_requirements,
+        check_result=check_result,
+        is_checked_on_retrieved_code=isinstance(code_to_check, RetrievedCodeCheck),
+    )
+
+
+def check_whole_diff(
+    *,
+    document_requirements: DocumentRequirements,
+    filtered_diff: FilteredDiff,
+    llm_client: LLMClient,
+    storage: WebhookStorage,
+    tenant_id: str,
+    check_prompt_version: str,
+    run_id: str,
+    progress: RunProgress,
+) -> tuple[CheckResult, str, bool]:
+    """Check the whole diff in one call, or take it from the cache; return it, its key, cached."""
+    requirements = document_requirements.requirements
+    cache_key = make_check_cache_key(
+        tenant_id=tenant_id,
+        content_hash=document_requirements.content_hash,
+        requirements=requirements,
+        diff=filtered_diff.text,
+        extraction_prompt_version=EXTRACTION_PROMPT_VERSION,
+        check_prompt_version=check_prompt_version,
+        provider=llm_client.provider,
+        model=llm_client.model,
+    )
+    check_result = storage.check_cache.load_check_result(tenant_id, cache_key)
+    if check_result is not None:
+        logger.info(
+            "run %s: %s taken from the check cache: 0 LLM calls",
+            run_id,
+            document_requirements.document_name,
+        )
+        # A defence: the key holds the check prompt version, so entries saved with prompt v2
+        # (which offered NOT_IN_THIS_PR) are no longer found, but no cached NOT_IN_THIS_PR from
+        # a model may reach the comment. The rule changes nothing in a newer entry.
+        return replace_model_not_in_this_pr(check_result), cache_key.cache_key, True
+    check_result = check_pr(
+        requirements,
+        filtered_diff.text,
+        llm_client,
+        prompt_version=check_prompt_version,
+        run_id=run_id,
+        run_entries=progress.ledger_entries,
+        ledger=storage.ledger,
+    )
+    try:
+        storage.check_cache.save_check_result(tenant_id, cache_key, check_result)
+    except StorageWriteError:
+        # The check is already paid: a full disk or a lost database connection must not lose
+        # its comment. The next run on this diff only pays once more.
+        logger.warning("run %s: could not save the check cache entry", run_id, exc_info=True)
+    return check_result, cache_key.cache_key, False
 
 
 def make_document_check_result(
-    document_requirements: DocumentRequirements, check_result: CheckResult | None
+    document_requirements: DocumentRequirements,
+    check_result: CheckResult | None,
+    is_checked_on_retrieved_code: bool = False,
 ) -> DocumentCheckResult:
     """Return the comment section data of one PRD: the check and what its approval says."""
     return DocumentCheckResult(
@@ -573,6 +632,7 @@ def make_document_check_result(
         review=document_requirements.review,
         is_approval_kept=document_requirements.is_approval_kept,
         task_key=document_requirements.task_key,
+        is_checked_on_retrieved_code=is_checked_on_retrieved_code,
     )
 
 
@@ -604,17 +664,18 @@ def build_checks_comment(
     run_id: str,
     progress: RunProgress,
     pull_request_number: int,
-    filtered_diff: FilteredDiff,
+    code_to_check: CodeToCheck,
     unread_files: UnreadFiles,
     decision_message: str | None = None,
     task_key: str | None = None,
     read_tracker_task: TaskReader | None = None,
     skipped_document_names: Sequence[str] = (),
 ) -> str:
-    """Check the diff against the PR's card and every linked PRD; one comment, a section each.
+    """Check the PR against its card and every linked PRD; one comment, a section each.
 
-    filtered_diff is the PR's diff after the secret filter: the only diff text that is checked,
-    cached by key and counted in the comment. unread_files are the changed files the noise filter
+    code_to_check is the PR's diff after the secret filter, the only diff text that is checked,
+    cached by key and counted in the comment; or, for a PR over the size cap, the check on
+    retrieved code. unread_files are the changed files the noise filter
     left out that may hold a requirement: a requirement not found gets NOT_VERIFIED, not MISSING.
     skipped_document_names are the documents linked by paths that the card replaced; the comment
     names them, so a reviewer sees what this PR was not checked against.
@@ -671,7 +732,7 @@ def build_checks_comment(
     document_checks = [
         check_document(
             document_requirements=document_requirements,
-            diff=filtered_diff.text,
+            code_to_check=code_to_check,
             llm_client=llm_client,
             storage=storage,
             tenant_id=tenant_id,
@@ -690,6 +751,20 @@ def build_checks_comment(
         run_id=run_id,
         pull_request_number=pull_request_number,
     )
+    retrieved_code_summary = None
+    if isinstance(code_to_check, RetrievedCodeCheck):
+        # The search embedders write their ledger entries when they close, and the footer must
+        # show their cost: so they close here, before the comment is rendered.
+        code_to_check.close()
+        progress.masked_secret_counts = code_to_check.masked_secret_counts
+        masked_secret_count = sum(code_to_check.masked_secret_counts.values())
+        secret_store_paths = code_to_check.secret_store_paths
+        retrieved_code_summary = summarize_retrieved_code_check(
+            code_to_check, diff_characters=len(code_change.diff)
+        )
+    else:
+        masked_secret_count = code_to_check.masked_total
+        secret_store_paths = list(code_to_check.secret_store_paths)
     return render_pull_request_comment(
         document_checks,
         head_sha=code_change.head_sha,
@@ -699,13 +774,35 @@ def build_checks_comment(
         # The LLM calls only: the footer names the LLM's provider and model next to this cost,
         # so "free provider" must not turn into "$0.0000" because of a local embedder.
         cost_usd=compute_run_cost(choose_entries_of_kind(progress.ledger_entries, "llm")),
-        embedding_cost=summarize_embedding_cost(progress.ledger_entries),
+        embedding_costs=summarize_embedding_costs(progress.ledger_entries),
         decision_message=decision_message,
         task_key=task_key,
         skipped_document_names=skipped_document_names,
         checklist_sections=checklist_sections,
-        masked_secret_count=filtered_diff.masked_total,
-        secret_store_paths=filtered_diff.secret_store_paths,
+        masked_secret_count=masked_secret_count,
+        secret_store_paths=secret_store_paths,
+        retrieved_code_summary=retrieved_code_summary,
+    )
+
+
+def summarize_retrieved_code_check(
+    retrieved_code_check: RetrievedCodeCheck, diff_characters: int
+) -> RetrievedCodeSummary | None:
+    """Return what the comment says about a check on retrieved code; None when nothing was searched.
+
+    No search happens when no document had an accepted requirement: then the comment has no
+    requirement checked on retrieved code to speak of.
+    """
+    search_model = retrieved_code_check.search_model
+    if search_model is None:
+        return None
+    return RetrievedCodeSummary(
+        diff_characters=diff_characters,
+        max_diff_characters=MAX_DIFF_CHARACTERS,
+        chunks_per_requirement=retrieved_code_check.tools.chunks_per_requirement,
+        search_model=search_model,
+        made_call_count=retrieved_code_check.made_call_count,
+        cached_answer_count=retrieved_code_check.cached_answer_count,
     )
 
 
@@ -918,49 +1015,98 @@ def build_comment_for_event(
             return None
 
         # Both checks below come after the linking, so a PR that no PRD covers stays silent.
-        if not pull_request_diff.filtered_files.kept_files:
+        kept_files = pull_request_diff.filtered_files.kept_files
+        if not kept_files:
             raise NothingToCheckError(describe_nothing_to_check(pull_request_diff.filtered_files))
-        # Measured on the noise-filtered diff, so a large PR whose code part fits is checked.
-        # Before any LLM call: the PR author decides the size of this paid prompt (rule 4). Before
-        # the secret filter too, so that its regular expressions never read more than the limit.
+        # Measured on the noise-filtered diff, so a large PR whose code part fits is checked whole.
+        # Before the secret filter, so that its regular expressions never read more than the
+        # limit: a larger PR is read file by file at its head commit instead (ADR-0025).
         diff_characters = len(code_change.diff)
+        code_to_check: CodeToCheck
         if diff_characters > MAX_DIFF_CHARACTERS:
-            raise DiffOverLimitError(
-                f"the diff has {diff_characters} characters, more than the limit of "
-                f"{MAX_DIFF_CHARACTERS} for one check; the PR is not checked"
+            logger.info(
+                "run %s: %s#%d: the diff has %d characters, over %d: checked on retrieved code",
+                run_id,
+                repository,
+                number,
+                diff_characters,
+                MAX_DIFF_CHARACTERS,
             )
-        # Once per run and before any LLM call (PRD NFR-6): from here on only the filtered diff
-        # is used, so the exact-cache key, the prompt and the comment never need the raw one.
-        filtered_diff = filter_diff(code_change.diff)
-        progress.note_secret_filter(filtered_diff)
-        if filtered_diff.kept_file_count == 0 and filtered_diff.secret_store_paths:
+            code_to_check = RetrievedCodeCheck(
+                tools=storage.code_search,
+                changed_files=kept_files,
+                read_head_file=make_head_file_reader(
+                    read_file_text, repository, code_change.head_sha
+                ),
+                llm_client=llm_client,
+                tenant_id=tenant_id,
+                run_id=run_id,
+                ledger=storage.ledger,
+                run_entries=progress.ledger_entries,
+            )
+            secret_store_paths = code_to_check.secret_store_paths
+            has_files_to_send = len(secret_store_paths) < len(kept_files)
+        else:
+            # Once per run and before any LLM call (PRD NFR-6): from here on only the filtered
+            # diff is used, so the exact-cache key, the prompt and the comment never need the raw
+            # one.
+            code_to_check = filter_diff(code_change.diff)
+            progress.note_secret_filter(code_to_check)
+            secret_store_paths = list(code_to_check.secret_store_paths)
+            has_files_to_send = code_to_check.kept_file_count > 0
+        if not has_files_to_send and secret_store_paths:
             raise OnlySecretStoresError(
                 "every file this pull request changed is a secret store ("
-                + ", ".join(filtered_diff.secret_store_paths)
+                + ", ".join(secret_store_paths)
                 + "): such files are never sent for analysis, so nothing is checked"
             )
+        if isinstance(code_to_check, RetrievedCodeCheck):
+            # Only now: a run stopped above checked nothing, so it used no check prompt at all.
+            progress.check_prompt_version = RETRIEVED_CODE_PROMPT_VERSION
 
-        checks_comment = build_checks_comment(
-            code_change=code_change,
-            linked_documents=linked_documents,
-            repository=repository_key,
-            base_sha=base_sha,
-            read_file_text=read_file_text,
-            llm_client=llm_client,
-            storage=storage,
-            tenant_id=tenant_id,
-            check_prompt_version=check_prompt_version,
-            run_id=run_id,
-            progress=progress,
-            pull_request_number=number,
-            filtered_diff=filtered_diff,
-            unread_files=find_unread_files(pull_request_diff.filtered_files),
-            decision_message=decision_message,
-            task_key=task_key,
-            read_tracker_task=read_tracker_task,
-            skipped_document_names=skipped_document_names,
-        )
+        try:
+            checks_comment = build_checks_comment(
+                code_change=code_change,
+                linked_documents=linked_documents,
+                repository=repository_key,
+                base_sha=base_sha,
+                read_file_text=read_file_text,
+                llm_client=llm_client,
+                storage=storage,
+                tenant_id=tenant_id,
+                check_prompt_version=check_prompt_version,
+                run_id=run_id,
+                progress=progress,
+                pull_request_number=number,
+                code_to_check=code_to_check,
+                unread_files=find_unread_files(pull_request_diff.filtered_files),
+                decision_message=decision_message,
+                task_key=task_key,
+                read_tracker_task=read_tracker_task,
+                skipped_document_names=skipped_document_names,
+            )
+        finally:
+            # After an error too: the embeddings already made are in the ledger, and the
+            # embedders' connections are closed. A second close() does nothing.
+            if isinstance(code_to_check, RetrievedCodeCheck):
+                code_to_check.close()
         return PlannedComment(body=checks_comment, head_sha=code_change.head_sha)
+    except CodeSearchError as error:
+        # The search service failed (Cloudflare down or its daily allowance used up, Voyage
+        # refusing, the rewrite call): the run fails, but the PR says so in one line, with the
+        # way to try again. There is no other way of checking a PR this large (ADR-0025).
+        logger.warning("run %s: %s#%d: code search failed: %s", run_id, repository, number, error)
+        progress.error_type = type(error).__name__
+        problem = (
+            f"this pull request is over the size limit for one check, and the code search for "
+            f"it failed: {error}. Nothing was checked; comment /drift check to try again."
+        )
+        return PlannedComment(
+            body=render_problem_comment(problem, run_id, decision_message),
+            head_sha=checked_head_sha,
+            is_problem=True,
+            is_failure=True,
+        )
     # Problems that people in the repository can fix or need to know: said in the PR, no check.
     # Only these code host errors: a wrong token or GitHub being down is not the PR's fault, so
     # it stays in the log (process_pull_request_event()).
@@ -968,7 +1114,6 @@ def build_comment_for_event(
         RepositoryConfigError,
         LinkedDocumentError,
         UnusableFileError,
-        DiffOverLimitError,
         NothingToCheckError,
         OnlySecretStoresError,
         # The card of the branch is not found or has no "Done when" section: the PR's author can
@@ -1002,6 +1147,18 @@ def build_comment_for_event(
             head_sha=checked_head_sha,
             is_problem=True,
         )
+
+
+def make_head_file_reader(
+    read_file_text: FileTextReader, repository: str, head_sha: str
+) -> Callable[[str], str | None]:
+    """Return a reader of the PR's files at its head commit, for chunking a PR over the size cap."""
+
+    def read_head_file(path: str) -> str | None:
+        """Return the file's text at the head commit, or None when it is not there."""
+        return read_file_text(repository, path, head_sha)
+
+    return read_head_file
 
 
 def has_head_moved(
@@ -1100,7 +1257,7 @@ def make_run_record(
         diff_hash=progress.diff_hash,
         diff_characters=progress.diff_characters,
         masked_secret_counts=progress.masked_secret_counts,
-        check_prompt_version=check_prompt_version,
+        check_prompt_version=choose_check_prompt_version(progress, check_prompt_version),
         provider=llm_client.provider,
         model=llm_client.model,
         outcome=outcome,
@@ -1111,6 +1268,14 @@ def make_run_record(
         finished_at=datetime.now(UTC),
         document_checks=document_checks,
     )
+
+
+def choose_check_prompt_version(progress: RunProgress, default_version: str) -> str:
+    """Return the check prompt the run used: the retrieved-code one for a PR over the size cap."""
+    if progress.check_prompt_version is not None:
+        return progress.check_prompt_version
+    else:
+        return default_version
 
 
 def save_run_record(run_history: RunHistory | None, run: RunRecord) -> None:
@@ -1179,6 +1344,8 @@ def check_and_publish(
             planned_comment, publisher, storage.pull_request_comments, event, run_id
         )
     logger.info("run %s: %s#%d: comment published", run_id, repository, number)
+    if planned_comment.is_failure:
+        return "failed"
     if planned_comment.is_problem:
         return "problem_comment"
     return "published"
@@ -1209,7 +1376,9 @@ def process_pull_request_event(
     progress = RunProgress(started_at=datetime.now(UTC))
     error_type = None
     # Everything is built first and published in one step at the end, so a failed run leaves the
-    # old comment as it was: half a result would look like a full one (ARCHITECTURE §8).
+    # old comment as it was: half a result would look like a full one (ARCHITECTURE §8). The one
+    # exception is a failed code search of a PR over the size cap: it publishes one line that says
+    # so, because that PR has no other way to be checked, and the run is still "failed".
     try:
         outcome = check_and_publish(
             event,
@@ -1236,6 +1405,9 @@ def process_pull_request_event(
         error_type = type(error).__name__
     if outcome is None:
         return None
+    if error_type is None:
+        # A run that failed but said why in the PR comment raised nothing: its progress names it.
+        error_type = progress.error_type
     run = make_run_record(
         event=event,
         run_id=run_id,

@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Literal, Protocol
 
 from prdrift.application.accounting import LedgerEntry
+from prdrift.application.code_selection import SelectedChunkRecord
 from prdrift.application.snapshot_store import DocumentKey, RepositoryKey
 from prdrift.domain.checklist import JudgedStatus
 from prdrift.domain.models import CheckResult, CodeChange
@@ -51,6 +52,9 @@ class DocumentCheckRecord:
     # True when the check came from the exact cache and cost no LLM call.
     from_cache: bool
     check_result: CheckResult
+    # For a PR over the size cap: the chunks each requirement was checked on, by req_id, as
+    # hashes, places and scores (no code, NFR-7). None for a check of the whole diff.
+    code_selection: dict[str, list[SelectedChunkRecord]] | None = None
 
 
 @dataclass
@@ -64,8 +68,15 @@ class RunProgress:
     # sha256 and length of the diff: the diff itself is never stored (NFR-7).
     diff_hash: str | None = None
     diff_characters: int | None = None
-    # How many secret values of each kind the secret filter masked in the diff; never the values.
+    # How many secret values of each kind the secret filter masked in the diff, or in the files
+    # chunked for a PR over the size cap; never the values.
     masked_secret_counts: dict[SecretKind, int] = field(default_factory=dict)
+    # The check prompt version, when it is not the run's default: a PR over the size cap is checked
+    # with the retrieved-code prompt.
+    check_prompt_version: str | None = None
+    # The error class of a run that failed but still said why in the PR comment (a failed code
+    # search); None when the run raised, which the caller records itself.
+    error_type: str | None = None
     # The ledger entries of this run, for its cost: every LLM call and, once the run embeds, the
     # entry of its embeddings (LedgerEntry.call_kind tells them apart).
     ledger_entries: list[LedgerEntry] = field(default_factory=list)
