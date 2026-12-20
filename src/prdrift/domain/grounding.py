@@ -1,5 +1,7 @@
 """Grounding check: every quote from the model must exist word for word in the source text.
 
+A quote of code may leave out whole lines in the middle; the lines it keeps must be real.
+
 Pure functions, no I/O. This is the cheap, deterministic check that catches invented quotes.
 """
 
@@ -8,6 +10,8 @@ from prdrift.domain.requirements import normalise_quote
 
 # Statuses that claim something about the code; such a claim needs a quote from the diff.
 STATUSES_THAT_NEED_A_QUOTE = ("DONE", "CONTRADICTED")
+# A quote line that only marks left-out code; normalise_quote() keeps both forms apart.
+ELLIPSIS_LINES = ("...", "…")
 
 
 def is_quote_in_source(quote: str, source_text: str) -> bool:
@@ -54,6 +58,59 @@ def remove_deleted_lines(diff: str) -> str:
     return "\n".join(line for line in diff.splitlines() if not line.startswith("-"))
 
 
+def split_diff_into_files(diff_code: str) -> list[str]:
+    """Return the diff cut into one text per file, at every "diff --git" header line.
+
+    Text before the first header (or a diff with no header at all) is its own part.
+    """
+    files: list[list[str]] = [[]]
+    for line in diff_code.splitlines():
+        if line.startswith("diff --git ") and files[-1]:
+            files.append([])
+        files[-1].append(line)
+    return ["\n".join(file_lines) for file_lines in files]
+
+
+def are_lines_in_order(quote_lines: list[str], code: str) -> bool:
+    """Return True if every quote line is inside a code line, each one below the one before.
+
+    Both sides are compared in normalise_quote() form; quote_lines must already be in it.
+    """
+    code_lines = [normalise_quote(line) for line in code.splitlines()]
+    next_code_index = 0
+    for quote_line in quote_lines:
+        # Look for this quote line only below the code line the previous quote line matched.
+        while next_code_index < len(code_lines) and quote_line not in code_lines[next_code_index]:
+            next_code_index += 1
+        if next_code_index == len(code_lines):
+            return False
+        next_code_index += 1
+    return True
+
+
+def is_code_quote_in_diff(quote: str, diff_code: str) -> bool:
+    """Return True if the quote is in the diff code, whole or with some lines left out.
+
+    Models quoting several lines of code often skip a line in the middle (a log call, a comment,
+    a docstring line) or write "..." for it. The code they quote is still real, so a quote also
+    counts when its lines appear in the same order inside one file of the diff. Every line must
+    still be real code: "Client(...)" inside a line is not found.
+    """
+    if is_quote_in_source(quote, diff_code):
+        return True
+    quote_lines = []
+    for line in quote.splitlines():
+        clean_line = normalise_quote(line)
+        if clean_line and clean_line not in ELLIPSIS_LINES:
+            quote_lines.append(clean_line)
+    # A quote of only "..." lines quotes no code; with no lines, are_lines_in_order() says True.
+    if not quote_lines:
+        return False
+    return any(
+        are_lines_in_order(quote_lines, file_code) for file_code in split_diff_into_files(diff_code)
+    )
+
+
 def find_quote_problem(
     requirement_status: RequirementStatus, whole_diff_code: str, code_after_change: str
 ) -> str | None:
@@ -64,10 +121,10 @@ def find_quote_problem(
         return f"{status} without a diff_quote"
     if status == "DONE":
         # Deleted code cannot prove that something is done.
-        if not is_quote_in_source(requirement_status.diff_quote, code_after_change):
+        if not is_code_quote_in_diff(requirement_status.diff_quote, code_after_change):
             return "DONE quote not found in the code after the change"
         return None
-    if not is_quote_in_source(requirement_status.diff_quote, whole_diff_code):
+    if not is_code_quote_in_diff(requirement_status.diff_quote, whole_diff_code):
         return f"{status} quote not found in the diff"
     return None
 
@@ -81,6 +138,7 @@ def find_status_problems(
     requirement that does not exist, and DONE / CONTRADICTED without a quote found in the diff.
     A DONE quote must come from the code after the change; a CONTRADICTED quote may also be a
     deleted line, because deleting the right code breaks a requirement too.
+    A code quote may leave out lines in the middle (is_code_quote_in_diff).
     Known limit: a very short quote such as "=" is found almost anywhere. Checks of file paths and
     line ranges come in M3 (F-09). Code is compared with the same normalise_quote() as PRD text, so
     paired "_" or "*" around a name are ignored too: "self.rate" is found in "self._rate_".

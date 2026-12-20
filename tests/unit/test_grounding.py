@@ -3,9 +3,11 @@ import pytest
 from prdrift.domain.grounding import (
     find_status_problems,
     find_ungrounded_ids,
+    is_code_quote_in_diff,
     is_quote_in_source,
     remove_deleted_lines,
     remove_diff_markers,
+    split_diff_into_files,
 )
 from prdrift.domain.models import CheckResult, RequirementStatus
 from tests.fakes import make_requirement
@@ -184,3 +186,150 @@ def test_contradicted_may_quote_a_deleted_line():
         )
     )
     assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {}
+
+
+WEBHOOK_DIFF = """diff --git a/api/webhooks.py b/api/webhooks.py
++def read_body(request, limit):
++    \"\"\"Return the body, or None when it grows over the limit.\"\"\"
++    # Read in parts, not all at once.
++    body = bytearray()
++    if not verify(secret, body, header):
++        logger.warning("rejected a delivery")
++        return JSONResponse(status_code=401)
+diff --git a/api/health.py b/api/health.py
++def health():
++    return {"status": "ok"}
+"""
+
+
+def test_split_diff_into_files_cuts_at_every_file_header():
+    files = split_diff_into_files(WEBHOOK_DIFF)
+    assert len(files) == 2
+    assert files[1].startswith("diff --git a/api/health.py")
+
+
+def test_split_diff_without_header_is_one_part():
+    assert split_diff_into_files("+a\n+b") == ["+a\n+b"]
+
+
+def test_quote_that_skips_a_log_line_is_found():
+    quote = "if not verify(secret, body, header):\n    return JSONResponse(status_code=401)"
+    assert is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_quote_that_skips_docstring_and_comment_is_found():
+    quote = "def read_body(request, limit):\n    body = bytearray()"
+    assert is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+@pytest.mark.parametrize("ellipsis", ["...", "\u2026", "    ...  "])
+def test_quote_with_an_ellipsis_line_is_found(ellipsis):
+    quote = f"def read_body(request, limit):\n{ellipsis}\n    return JSONResponse(status_code=401)"
+    assert is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_quote_lines_in_the_wrong_order_are_not_found():
+    quote = "body = bytearray()\ndef read_body(request, limit):"
+    assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_quote_lines_from_two_files_are_not_found():
+    quote = 'body = bytearray()\nreturn {"status": "ok"}'
+    assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_quote_with_one_invented_line_is_not_found():
+    quote = "body = bytearray()\nif len(body) > limit:\n    return JSONResponse(status_code=401)"
+    assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_ellipsis_inside_a_line_is_not_found():
+    quote = "def read_body(request, limit):\n    return JSONResponse(...)"
+    assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+@pytest.mark.parametrize("quote", ["...", "...\n\n...", "", "body = bytearray(1)\n..."])
+def test_quote_without_a_real_code_line_is_not_found(quote):
+    assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_one_quote_line_cannot_match_one_code_line_twice():
+    # Two quote lines need two code lines, even when both lines fit the same code line.
+    quote = "body = bytearray()\nbody = bytearray()"
+    assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_done_quote_skipping_a_deleted_line_is_found_in_code_after_change():
+    diff = "+    if total >= 100:\n-        rate = 0.05\n+        rate = 0.10\n+    return rate\n"
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="DONE",
+            reason="ok",
+            diff_quote="if total >= 100:\n...\n    return rate",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {}
+
+
+def test_done_quote_with_a_deleted_line_in_the_middle_is_a_problem():
+    diff = "+    if total >= 100:\n-        rate = 0.05\n+        rate = 0.10\n+    return rate\n"
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="DONE",
+            reason="ok",
+            diff_quote="if total >= 100:\n    rate = 0.05\n    return rate",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {
+        "REQ-001": "DONE quote not found in the code after the change"
+    }
+
+
+def test_hebrew_comment_skipped_in_a_quote_is_found():
+    diff = "+x = 1\n+# \u05d4\u05e2\u05e8\u05d4\n+y = 2\n"
+    assert is_code_quote_in_diff("x = 1\ny = 2", remove_diff_markers(diff))
+
+
+@pytest.mark.parametrize(
+    "quote", ["def read_body(request, limit):\n    ...", "...\n    body = bytearray()"]
+)
+def test_one_real_line_with_an_ellipsis_line_is_found(quote):
+    # The same line alone passes, so "..." around it must not turn it into a failure.
+    assert is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
+
+
+def test_contradicted_quote_may_skip_lines_and_keep_a_deleted_one():
+    # CONTRADICTED is checked against the whole diff: the deleted cap line is part of the proof.
+    diff = (
+        "+def apply(total, discount):\n"
+        "-    discount = min(discount, 50)\n"
+        "+    logger.info('discount %s', discount)\n"
+        "+    return total - discount\n"
+    )
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="CONTRADICTED",
+            reason="cap removed",
+            diff_quote="def apply(total, discount):\n    discount = min(discount, 50)\n"
+            "    return total - discount",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {}
+
+
+def test_contradicted_quote_with_lines_in_the_wrong_order_is_a_problem():
+    diff = "+def apply(total, discount):\n-    discount = min(discount, 50)\n+    return total\n"
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="CONTRADICTED",
+            reason="cap removed",
+            diff_quote="    return total\ndef apply(total, discount):",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {
+        "REQ-001": "CONTRADICTED quote not found in the diff"
+    }
