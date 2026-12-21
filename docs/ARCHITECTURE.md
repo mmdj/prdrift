@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.17.0 · **Date:** 2026-12-21 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.21.0 (what and why) ·
+**Version:** 2.17.1 · **Date:** 2026-12-21 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.21.1 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, May 2027)**
@@ -24,7 +24,7 @@ structure. Deviations need an ADR (see §12). "Source PRD" = the client's requir
 | AP-8 | **Grounded output only** | Every status and question quotes the source PRD and/or diff verbatim; code verifies the quotes | ADR-0003 §3.2 |
 | AP-9 | **Evals are the regression gate** | Prompt, model, retrieval or policy changes are judged by the eval report | PRD §12 |
 | AP-10 | **Twelve-factor configuration** | Config and secrets from the environment; nothing secret in the repo | 12factor.net |
-| AP-11 | **Humans decide disputed truth** | The system detects and asks; the PM decides; the decision is stored and executed. Writes to documents and trackers are drafts, comments or AI-marked tracked changes | ADR-0004 |
+| AP-11 | **Humans decide disputed truth** | The system detects and asks; the PM decides; the decision is stored and executed. Writes to documents and trackers are drafts, comments or AI-marked tracked changes (tracked changes: Later, PRD F-29) | ADR-0004 |
 | AP-12 | **Canonical snapshot, one-way sync** | Every source PRD is converted to a Markdown snapshot with anchors; all analysis reads the snapshot; re-read the original only on a detected change; writes go to the original, never to the snapshot | ADR-0004 |
 | AP-13 | **Client code runs only in the client's environment** | We never run client code. Applies to any future generated tests (Later, PRD F-31): the developer's machine or the client's CI runs them | ADR-0005 |
 
@@ -130,7 +130,7 @@ prdrift/
 │                                   #   scaling_notes.md, THREAT_MODEL.md (week 17)
 ├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
 │                                   #   detect_conflicts, draft_question, draft_subtask,
-│                                   #   draft_prd_edit, manual_test_cases, generate_tests
+│                                   #   manual_test_cases, generate_tests; Later: draft_prd_edit (F-29)
 ├── src/prdrift/
 │   ├── domain/                     # PURE
 │   │   ├── models.py               #   SourceDocument, Snapshot, Anchor, DocComment,
@@ -205,7 +205,8 @@ prdrift/
 │   │   │                           #   document and source, ADR-0019), delivery_status.py, factory.py (PRDRIFT_STORAGE → stores,
 │   │   │                           #   one engine per URL), s3_files.py
 │   │   ├── queue/                  #   inprocess.py, sqs.py
-│   │   ├── export/                 #   planned: csv_testrail.py, csv_qase.py, report_markdown.py
+│   │   ├── export/                 #   planned: csv_testrail.py, csv_qase.py, report_markdown.py,
+│   │   │                           #   evidence_csv.py, evidence_markdown.py (F-40)
 │   │   └── observability/          #   langfuse.py, otel.py, logging.py
 │   ├── agent/                      # LangGraph: graph.py (flows B+C with interrupts), tools.py (read-only)
 │   ├── entrypoints/                # cli.py, api/, worker.py, lambda_ingress.py, mcp_server.py
