@@ -1,6 +1,6 @@
 # ADR-0009 — Product name: PRDrift
 
-**Date:** 2026-09-25 · **Status:** accepted · **PRD:** 2.5.0
+**Date:** 2026-09-25 · **Status:** accepted · **PRD:** 2.5.0 · **Follow-up:** ADR-0027 (rename at publication)
 
 ## Context
 
