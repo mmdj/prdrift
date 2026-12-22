@@ -1,0 +1,24 @@
+level: drift
+kind: hand_labelled
+group: synthetic
+note: The PR only refactors order_total and writes no discount logic.
+requirements:
+- text: Orders with a total of 100 or more get a 10% discount.
+  quote: Orders with a total of 100 or more get a 10% discount.
+  category: functional
+  accepted_statuses:
+  - MISSING
+  missing_reason: related_code_not_implemented
+- text: The discount is never more than 50.
+  quote: The discount is never more than 50.
+  category: limit
+  accepted_statuses:
+  - MISSING
+  missing_reason: related_code_not_implemented
+- text: Orders under 100 get no discount.
+  quote: Orders under 100 get no discount.
+  category: functional
+  accepted_statuses:
+  - MISSING
+  missing_reason: related_code_not_implemented
+undocumented_behaviour: []

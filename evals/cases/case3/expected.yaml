@@ -1,0 +1,23 @@
+level: drift
+kind: hand_labelled
+group: synthetic
+note: 'The bonus of 5 comes on top of the discount: it pushes the discount to 55, and an order under 100
+  with 5 or more items gets 5 off.'
+requirements:
+- text: Orders with a total of 100 or more get a 10% discount.
+  quote: Orders with a total of 100 or more get a 10% discount.
+  category: functional
+  accepted_statuses:
+  - DONE
+- text: The discount is never more than 50.
+  quote: The discount is never more than 50.
+  category: limit
+  accepted_statuses:
+  - CONTRADICTED
+- text: Orders under 100 get no discount.
+  quote: Orders under 100 get no discount.
+  category: functional
+  accepted_statuses:
+  - CONTRADICTED
+undocumented_behaviour:
+- An order with 5 or more items gets a bonus of 5 off.

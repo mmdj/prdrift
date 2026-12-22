@@ -26,7 +26,7 @@ EXPECTED_FILE_NAME = "expected.yaml"
 
 # extraction: are the requirements found in the PRD? drift: is each status of the PR check right?
 Level = Literal["extraction", "drift"]
-# How the case was made: the name of its mutation, or the correct pair itself.
+# How the case was made: the name of its mutation, the correct pair itself, or by hand.
 CaseKind = Literal[
     "negative_control",
     "drop_function",
@@ -36,6 +36,7 @@ CaseKind = Literal[
     "drop_some_parts",
     "plant_requirement",
     "add_non_requirement",
+    "hand_labelled",
 ]
 # The report shows each group apart, so easy synthetic cases cannot hide a weak Hebrew result.
 Group = Literal["synthetic", "real", "vague_prd", "hebrew"]

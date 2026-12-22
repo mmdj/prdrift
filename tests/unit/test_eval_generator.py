@@ -656,6 +656,8 @@ def test_the_command_line_reports_an_existing_case_and_exits_with_1(tmp_path, mo
     [
         (["--base", "no-such-base"], "No base pair found"),
         (["--seed", "-1"], "--seed must be 0 or more"),
+        # argparse: exit code 2. Such a case is written by a person, not generated.
+        (["--mutation", "hand_labelled"], "2"),
         (["--bases", "no-such-folder"], "Folder not found"),
     ],
 )

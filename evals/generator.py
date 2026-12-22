@@ -15,7 +15,6 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import get_args
 
 from evals.base_pair import BasePair, load_base_pair, make_diff
 from evals.case_format import CaseKind, EvalCase, write_case
@@ -83,7 +82,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--mutation",
         action="append",
-        choices=get_args(CaseKind),
+        choices=list(MUTATIONS),
         help="only this mutation; may be repeated (default: all)",
     )
     parser.add_argument("--seed", type=int, default=1, help="another seed picks other places")
