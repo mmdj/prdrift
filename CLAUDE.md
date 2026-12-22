@@ -42,7 +42,7 @@ Formerly "Drift Detector" (ADR-0009).
    - Clean before every commit: `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy`,
      `uv run lint-imports`, `uv run pytest -q`.
    - When code explained to the owner uses a new idiom, explain it once in the reply.
-9. **Keep `docs/FLOW.md` current.** A file in `src/`, `prompts/`, `experiments/` or `scripts/` added,
+9. **Keep `docs/FLOW.md` current.** A file in `src/`, `prompts/`, `evals/`, `experiments/` or `scripts/` added,
    removed, renamed or rewired (new caller, new entry point, new storage) → update its diagrams and
    the "State" line in the same change.
 
