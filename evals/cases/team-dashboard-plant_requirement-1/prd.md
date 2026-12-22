@@ -1,0 +1,10 @@
+# Team dashboard, first idea
+
+Every Monday the managers ask who has too much work, and we answer from three spreadsheets.
+
+We want one page that shows the open tasks of the whole team.
+Only managers can open the page.
+It has to load quickly, also for big teams.
+Old tasks should disappear from it after a while.
+A task without an owner is shown in red.
+Overloaded people must be easy to notice.

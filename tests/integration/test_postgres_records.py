@@ -331,8 +331,12 @@ def test_stale_delivery_is_claimed_by_exactly_one_of_two_threads(migrated_databa
 
 
 def test_finish_with_the_database_down_raises_the_storage_error():
-    # Nothing listens on port 1, so the connection is refused at once.
-    engine = create_engine("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    # Nothing listens on port 1. Linux refuses the connection at once; psycopg on Windows keeps
+    # waiting, for about two minutes without a timeout.
+    engine = create_engine(
+        "postgresql+psycopg://nobody@127.0.0.1:1/none",
+        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+    )
     try:
         with pytest.raises(StorageWriteError, match="cannot mark the delivery delivery-1 done"):
             PostgresDeliveryLog(engine).finish_delivery(

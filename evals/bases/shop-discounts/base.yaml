@@ -1,0 +1,38 @@
+# The PR of cases/case1.diff (the correct one), grown by the receipt line.
+group: synthetic
+requirements:
+- text: Orders with a total of 100 or more get a 10% discount.
+  quote: Orders with a total of 100 or more get a 10% discount.
+  category: functional
+  parts:
+  - {path: pricing.py, function: order_discount}
+  rule: {path: pricing.py, code: total >= 100}
+- text: The discount is never more than 50.
+  quote: The discount is never more than 50.
+  category: limit
+  parts:
+  - {path: pricing.py, function: order_discount}
+  rule: {path: pricing.py, code: 'min(discount, 50)'}
+- text: Orders under 100 get no discount.
+  quote: Orders under 100 get no discount.
+  category: functional
+  parts:
+  - {path: pricing.py, function: order_discount}
+  rule: {path: pricing.py, code: total >= 100}
+- text: The receipt shows the discount as a separate line.
+  quote: The receipt shows the discount as a separate line.
+  category: ui
+  parts:
+  - {path: receipt.py, function: receipt_lines}
+unrequested_behaviours:
+- path: receipt.py
+  after: 'lines.append(f"Total: {pricing.order_total(prices):.2f}")'
+  lines: |
+    if len(prices) >= 5:
+        lines.append("Show this receipt for a free coffee.")
+  description: The receipt of an order with 5 or more items offers a free coffee.
+unrelated_edits:
+- path: shipping.py
+  after: PRICE_PER_KILOGRAM = 4
+  lines: '# The carrier rounds the weight up to a full kilogram on its side.'
+  description: A comment about the carrier.

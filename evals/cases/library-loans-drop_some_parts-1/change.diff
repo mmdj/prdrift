@@ -1,0 +1,67 @@
+diff --git a/loans.py b/loans.py
+--- a/loans.py
++++ b/loans.py
+@@ -18,10 +18,29 @@
+ 
+ 
+ def lend_book(reader_id, book_id, today):
++    held_books = [loan for loan in LOANS[reader_id] if not loan["is_returned"]]
++    if len(held_books) >= 5:
++        raise LoanError("a reader can hold at most 5 books")
+     loan = {"book_id": book_id, "due": today + LOAN_PERIOD, "is_returned": False}
+     LOANS[reader_id].append(loan)
+     return loan
+ 
+ 
++def renew_loan(loan):
++    if loan.get("is_renewed"):
++        raise LoanError("a loan can be renewed only once")
++    loan["due"] += timedelta(days=14)
++    loan["is_renewed"] = True
++
++
+ def return_book(loan):
+     loan["is_returned"] = True
++
++
++def export_overdue_loans(today):
++    rows = ["reader_id,book_id,due"]
++    for reader_id, loans in LOANS.items():
++        for loan in loans:
++            if loan["due"] < today and not loan["is_returned"]:
++                rows.append(f"{reader_id},{loan['book_id']},{loan['due']}")
++    return "\n".join(rows)
+diff --git a/newsletter.py b/newsletter.py
+--- a/newsletter.py
++++ b/newsletter.py
+@@ -8,3 +8,8 @@
+ @events.on("reader_added")
+ def subscribe(reader_id):
+     SUBSCRIBERS.add(reader_id)
++
++
++@events.on("reader_deleted")
++def unsubscribe_deleted_reader(reader_id):
++    SUBSCRIBERS.discard(reader_id)
+diff --git a/readers.py b/readers.py
+--- a/readers.py
++++ b/readers.py
+@@ -12,3 +12,4 @@
+ 
+ def delete_reader(reader_id):
+     del READERS[reader_id]
++    events.announce("reader_deleted", reader_id)
+diff --git a/reservations.py b/reservations.py
+--- a/reservations.py
++++ b/reservations.py
+@@ -10,5 +10,10 @@
+     RESERVATIONS[reader_id] = []
+ 
+ 
++@events.on("reader_deleted")
++def delete_reservations(reader_id):
++    RESERVATIONS.pop(reader_id, None)
++
++
+ def reserve_book(reader_id, book_id):
+     RESERVATIONS[reader_id].append(book_id)

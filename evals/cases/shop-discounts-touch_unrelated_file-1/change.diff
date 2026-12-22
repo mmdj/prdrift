@@ -1,0 +1,11 @@
+diff --git a/shipping.py b/shipping.py
+--- a/shipping.py
++++ b/shipping.py
+@@ -1,6 +1,7 @@
+ """Shipping prices."""
+ 
+ PRICE_PER_KILOGRAM = 4
++# The carrier rounds the weight up to a full kilogram on its side.
+ 
+ 
+ def shipping_price(weight):

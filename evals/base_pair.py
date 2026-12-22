@@ -7,6 +7,8 @@
         before/     the code before the PR
         after/      the code after the PR, every requirement implemented
 
+A base without before/ and after/ is a PRD only: it serves the extraction mutations.
+
 The PR is kept as two versions of the code, not as a diff: a mutation changes the "after" code and
 the diff is made again, so it always fits the "before" code.
 """
@@ -56,7 +58,8 @@ class BaseRequirement(ExtractedRequirement):
     """A requirement of the base PRD and the code that implements it."""
 
     # Every place that implements it. Without any one of them the requirement is not DONE.
-    parts: tuple[CodePart, ...] = Field(min_length=1)
+    # Empty only in a base that is a PRD without code.
+    parts: tuple[CodePart, ...] = ()
     # None when the requirement has no comparison or number to break. Requirements that rest on the
     # same code must all name it: flip_rule expects CONTRADICTED only where the rule is named.
     rule: RuleCode | None = None
@@ -125,7 +128,13 @@ class BasePair(StrictModel):
 
     @model_validator(mode="after")
     def check_files(self) -> Self:
-        """Refuse a deleted file, a file without a line end and code that does not parse."""
+        """Refuse a requirement without code, a deleted file and code that cannot be compared."""
+        for requirement in self.description.requirements:
+            if bool(requirement.parts) != bool(self.after_files):
+                problem = (
+                    "names no parts" if self.after_files else "names parts, but after/ is empty"
+                )
+                raise ValueError(f"a requirement {problem}: {requirement.text!r}")
         deleted_paths = sorted(self.before_files.keys() - self.after_files.keys())
         if deleted_paths:
             raise ValueError(f"a base PR cannot delete files: {', '.join(deleted_paths)}")

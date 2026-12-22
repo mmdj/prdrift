@@ -1,0 +1,30 @@
+diff --git a/pricing.py b/pricing.py
+--- a/pricing.py
++++ b/pricing.py
+@@ -1,5 +1,13 @@
+ """Order pricing for the shop."""
+ 
+ 
++def order_discount(prices):
++    total = sum(prices)
++    if total >= 100:
++        discount = total * 0.10
++        return min(discount, 100)
++    return 0
++
++
+ def order_total(prices):
+-    return sum(prices)
++    return sum(prices) - order_discount(prices)
+diff --git a/receipt.py b/receipt.py
+--- a/receipt.py
++++ b/receipt.py
+@@ -5,5 +5,8 @@
+ 
+ def receipt_lines(prices):
+     lines = [f"Item: {price:.2f}" for price in prices]
++    discount = pricing.order_discount(prices)
++    if discount > 0:
++        lines.append(f"Discount: -{discount:.2f}")
+     lines.append(f"Total: {pricing.order_total(prices):.2f}")
+     return lines

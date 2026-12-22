@@ -1,0 +1,42 @@
+# The PRD of cases/prd_discount.md, labelled as in cases/prd_discount_expected.md. No code: for the
+# extraction mutations only.
+group: synthetic
+requirements:
+- text: Orders with a total of 100 or more get a 10% discount.
+  quote: Orders with a total of 100 or more get a 10% discount.
+  category: functional
+- text: The discount is never more than 50.
+  quote: The discount is never more than 50.
+  category: limit
+  ambiguous: true
+  ambiguity_reason: 50 can be money or percent.
+- text: Orders under 100 get no discount.
+  quote: Orders under 100 get no discount.
+  category: functional
+- text: The discount is shown as a separate line on the receipt.
+  quote: The discount is shown as a separate line on the receipt.
+  category: ui
+- text: Staff accounts never get the discount.
+  quote: Staff accounts never get the discount.
+  category: security
+- text: The checkout feels fast.
+  quote: The checkout should feel fast.
+  category: other
+  ambiguous: true
+  ambiguity_reason: '"Fast" cannot be tested without a number.'
+- text: Discounts apply only to customers in Israel and Cyprus.
+  quote: For now discounts apply only to customers in Israel and Cyprus.
+  category: functional
+planted_requirements:
+# Under "Notes": a section title never decides (prompt extract_requirements, rule 6).
+- insertion:
+    after: The checkout should feel fast.
+    lines: A discount code works only for the first order of a customer.
+  requirement:
+    text: A discount code works only for the first order of a customer.
+    quote: A discount code works only for the first order of a customer.
+    category: functional
+non_requirements:
+# History with the same numbers as the rules.
+- after: Customers complain that large orders are not rewarded.
+  lines: Last year 300 orders had a total of 100 or more, and none of them got a discount.

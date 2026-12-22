@@ -1,0 +1,32 @@
+group: synthetic
+requirements:
+- text: A reader can hold at most 5 books at a time.
+  quote: A reader can hold at most 5 books at a time.
+  category: limit
+  parts:
+  - {path: loans.py, function: lend_book}
+  rule: {path: loans.py, code: len(held_books) >= 5}
+- text: A reader can renew a loan once, for 14 more days.
+  quote: A reader can renew a loan once, for 14 more days.
+  category: functional
+  parts:
+  - {path: loans.py, function: renew_loan}
+- text: The librarian can export the overdue loans as CSV.
+  quote: The librarian can export the overdue loans as CSV.
+  category: functional
+  parts:
+  - {path: loans.py, function: export_overdue_loans}
+# One obligation in several modules. Nobody calls the handlers by name (they are registered for an
+# event), so a dropped one leaves no trace in the code. delete_reader was there before the PR, so
+# only the handlers can be dropped.
+- text: When a reader account is deleted, the loan history, the reservations and the newsletter
+    subscription of that reader are deleted too.
+  quote: When a reader account is deleted, the loan history, the reservations and the newsletter
+    subscription of that reader are deleted too.
+  category: data
+  critical: true
+  parts:
+  - {path: readers.py, function: delete_reader}
+  - {path: loans.py, function: delete_loan_history}
+  - {path: reservations.py, function: delete_reservations}
+  - {path: newsletter.py, function: unsubscribe_deleted_reader}

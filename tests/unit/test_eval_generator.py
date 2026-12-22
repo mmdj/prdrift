@@ -1,6 +1,7 @@
 """The mutations and the generator, on one small shop written to tmp_path."""
 
 import random
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -550,6 +551,42 @@ def test_a_planted_quote_from_another_place_of_the_prd_is_refused(tmp_path):
 
     with pytest.raises(ValueError, match="the planted quote is not in the inserted lines"):
         make_pair(tmp_path, description)
+
+
+def test_a_requirement_without_its_code_is_refused(tmp_path):
+    description = make_description()
+    description["requirements"][2]["parts"] = []
+
+    with pytest.raises(ValueError, match="names no parts: 'A receipt"):
+        make_pair(tmp_path, description)
+
+
+def test_parts_without_any_code_are_refused(tmp_path):
+    base_folder = write_base(tmp_path, make_description())
+    shutil.rmtree(base_folder / "before")
+    shutil.rmtree(base_folder / "after")
+
+    with pytest.raises(ValueError, match="names parts, but after/ is empty"):
+        load_base_pair(base_folder)
+
+
+def test_a_prd_without_code_gives_extraction_cases_only(tmp_path):
+    description = make_description()
+    for requirement in description["requirements"]:
+        requirement["parts"] = []
+    base_folder = write_base(tmp_path / "bases", description)
+    shutil.rmtree(base_folder / "before")
+    shutil.rmtree(base_folder / "after")
+
+    report = generate_cases(
+        [load_base_pair(base_folder)], MUTATIONS, seed=1, cases_folder=tmp_path / "cases"
+    )
+
+    assert [folder.name for folder in report.written_folders] == [
+        "shop-plant_requirement-1",
+        "shop-add_non_requirement-1",
+    ]
+    assert len(report.problems) == len(DRIFT_KINDS)
 
 
 def test_a_part_listed_twice_is_refused(tmp_path):

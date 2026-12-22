@@ -1,0 +1,23 @@
+level: extraction
+kind: add_non_requirement
+group: hebrew
+note: 'Added text that is not a requirement: בשנה שעברה פתחנו שני סניפים חדשים בחיפה.'
+requirements:
+- text: A patient can book an appointment on the website up to 30 days ahead.
+  quote: מטופל יכול לקבוע תור באתר עד 30 יום מראש.
+  category: functional
+- text: The system sends the patient an SMS reminder one day before the appointment.
+  quote: המערכת שולחת למטופל תזכורת ב-SMS יום לפני התור.
+  category: functional
+- text: An appointment can be cancelled up to 24 hours before it.
+  quote: אפשר לבטל תור עד 24 שעות לפני המועד.
+  category: functional
+- text: Only a doctor or a nurse can see the visit summary.
+  quote: רק רופא או אחות יכולים לראות את סיכום הביקור.
+  category: security
+  critical: true
+- text: The booking form is convenient.
+  quote: טופס קביעת התור צריך להיות נוח.
+  category: ui
+  ambiguous: true
+  ambiguity_reason: '"Convenient" cannot be measured or tested.'

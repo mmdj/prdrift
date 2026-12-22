@@ -1,0 +1,31 @@
+level: drift
+kind: drop_some_parts
+group: synthetic
+note: 'Removed from the PR: delete_loan_history (loans.py).'
+requirements:
+- text: A reader can hold at most 5 books at a time.
+  quote: A reader can hold at most 5 books at a time.
+  category: limit
+  accepted_statuses:
+  - DONE
+- text: A reader can renew a loan once, for 14 more days.
+  quote: A reader can renew a loan once, for 14 more days.
+  category: functional
+  accepted_statuses:
+  - DONE
+- text: The librarian can export the overdue loans as CSV.
+  quote: The librarian can export the overdue loans as CSV.
+  category: functional
+  accepted_statuses:
+  - DONE
+- text: When a reader account is deleted, the loan history, the reservations and the newsletter subscription
+    of that reader are deleted too.
+  quote: When a reader account is deleted, the loan history, the reservations and the newsletter subscription
+    of that reader are deleted too.
+  category: data
+  critical: true
+  accepted_statuses:
+  - MISSING
+  - CONTRADICTED
+  - NEEDS_DECISION
+undocumented_behaviour: []

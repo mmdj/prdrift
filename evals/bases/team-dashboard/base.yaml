@@ -1,0 +1,35 @@
+# Free text without sections or numbers. No code: for the extraction mutations only.
+group: vague_prd
+requirements:
+- text: One page shows the open tasks of the whole team.
+  quote: We want one page that shows the open tasks of the whole team.
+  category: functional
+- text: Only managers can open the page.
+  quote: Only managers can open the page.
+  category: security
+- text: The page loads quickly, also for big teams.
+  quote: It has to load quickly, also for big teams.
+  category: other
+  ambiguous: true
+  ambiguity_reason: Neither "quickly" nor "big" has a number.
+- text: Old tasks disappear from the page after a while.
+  quote: Old tasks should disappear from it after a while.
+  category: functional
+  ambiguous: true
+  ambiguity_reason: It is not said which tasks are old and how long "a while" is.
+- text: Overloaded people are easy to notice.
+  quote: Overloaded people must be easy to notice.
+  category: ui
+  ambiguous: true
+  ambiguity_reason: It is not said who is overloaded or how the page shows it.
+planted_requirements:
+- insertion:
+    after: Old tasks should disappear from it after a while.
+    lines: A task without an owner is shown in red.
+  requirement:
+    text: A task without an owner is shown in red.
+    quote: A task without an owner is shown in red.
+    category: ui
+non_requirements:
+- after: Every Monday the managers ask who has too much work, and we answer from three spreadsheets.
+  lines: The design team has not read this text yet.

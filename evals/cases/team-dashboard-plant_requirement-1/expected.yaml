@@ -1,0 +1,29 @@
+level: extraction
+kind: plant_requirement
+group: vague_prd
+note: 'Planted a requirement: A task without an owner is shown in red.'
+requirements:
+- text: One page shows the open tasks of the whole team.
+  quote: We want one page that shows the open tasks of the whole team.
+  category: functional
+- text: Only managers can open the page.
+  quote: Only managers can open the page.
+  category: security
+- text: The page loads quickly, also for big teams.
+  quote: It has to load quickly, also for big teams.
+  category: other
+  ambiguous: true
+  ambiguity_reason: Neither "quickly" nor "big" has a number.
+- text: Old tasks disappear from the page after a while.
+  quote: Old tasks should disappear from it after a while.
+  category: functional
+  ambiguous: true
+  ambiguity_reason: It is not said which tasks are old and how long "a while" is.
+- text: Overloaded people are easy to notice.
+  quote: Overloaded people must be easy to notice.
+  category: ui
+  ambiguous: true
+  ambiguity_reason: It is not said who is overloaded or how the page shows it.
+- text: A task without an owner is shown in red.
+  quote: A task without an owner is shown in red.
+  category: ui
