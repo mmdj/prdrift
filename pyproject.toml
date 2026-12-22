@@ -170,10 +170,10 @@ forbidden_modules = [
 
 [[tool.importlinter.contracts]]
 id = "no-experiments"
-name = "the product imports no experiments"
+name = "the product imports no experiments and no evals"
 type = "forbidden"
 source_modules = ["prdrift"]
-forbidden_modules = ["experiments"]
+forbidden_modules = ["evals", "experiments"]
 
 # PyTorch for the CPU only. PyPI's Linux wheels bundle the CUDA libraries (several GB); the CPU
 # index keeps the optional "embeddings" install small on every system. explicit = true: only torch

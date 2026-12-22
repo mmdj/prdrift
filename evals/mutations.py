@@ -2,8 +2,8 @@
 
 Each mutation is a pure function: a base pair and a random generator in, changed texts and the
 expected answer out. The generator only chooses between places the base offers, so one seed always
-gives one case. A mutation that cannot be applied raises MutationNotApplicable; it never returns
-an unchanged copy.
+gives one case. A mutation that cannot be applied raises MutationNotApplicable, or its subclass
+MutationNotOffered when the base is simply not made for it; it never returns an unchanged copy.
 """
 
 import ast
@@ -36,7 +36,11 @@ STATUSES_OF_HALF_A_REQUIREMENT: tuple[Status, ...] = ("MISSING", "CONTRADICTED",
 
 
 class MutationNotApplicable(ValueError):
-    """The base pair has no place for this mutation, or its pattern is not in the text."""
+    """The mutation cannot be applied, such as when its pattern is not in the text."""
+
+
+class MutationNotOffered(MutationNotApplicable):
+    """The base pair has no place for this mutation; nothing is broken."""
 
 
 class MutatedPair(NamedTuple):
@@ -67,6 +71,8 @@ type Mutation = Callable[[BasePair, random.Random], MutatedPair]
 
 def keep_correct_pair(pair: BasePair, _chooser: random.Random) -> MutatedPair:
     """Change nothing: the negative control, where any reported problem is a false alarm."""
+    if not pair.after_files:
+        raise MutationNotOffered("the base has no code")
     requirements = expect_done(pair.description.requirements)
     note = "Negative control: the PR implements every requirement and nothing else."
     return make_drift_pair(pair, "negative_control", pair.after_files, requirements, note)
@@ -80,7 +86,7 @@ def drop_function(pair: BasePair, chooser: random.Random) -> MutatedPair:
         if len(requirement.parts) == 1 and find_new_parts(pair, requirement)
     ]
     if not candidates:
-        raise MutationNotApplicable(
+        raise MutationNotOffered(
             "no requirement is implemented by exactly one function that the PR adds"
         )
     target = chooser.choice(candidates)
@@ -95,7 +101,7 @@ def drop_some_parts(pair: BasePair, chooser: random.Random) -> MutatedPair:
         if len(requirement.parts) >= 2 and find_new_parts(pair, requirement)
     ]
     if not candidates:
-        raise MutationNotApplicable(
+        raise MutationNotOffered(
             "no requirement is implemented in two or more places, one of them a function the PR adds"
         )
     target = chooser.choice(candidates)
@@ -113,7 +119,7 @@ def flip_rule(pair: BasePair, chooser: random.Random) -> MutatedPair:
         if requirement.rule is not None
     ]
     if not candidates:
-        raise MutationNotApplicable("no requirement names the code of its rule")
+        raise MutationNotOffered("no requirement names the code of its rule")
     target, rule = chooser.choice(candidates)
     code = pair.after_files.get(rule.path, "")
     rule_span = find_rule_span(code, rule)
@@ -163,7 +169,7 @@ def flip_rule(pair: BasePair, chooser: random.Random) -> MutatedPair:
 def add_unrequested_behaviour(pair: BasePair, chooser: random.Random) -> MutatedPair:
     """Add behaviour no requirement asks for: everything is DONE and the addition is reported."""
     if not pair.description.unrequested_behaviours:
-        raise MutationNotApplicable("the base offers no unrequested behaviour")
+        raise MutationNotOffered("the base offers no unrequested behaviour")
     insertion = chooser.choice(pair.description.unrequested_behaviours)
     after_files = insert_into_file(pair.after_files, insertion.path, insertion)
     requirements = expect_done(pair.description.requirements)
@@ -181,7 +187,7 @@ def add_unrequested_behaviour(pair: BasePair, chooser: random.Random) -> Mutated
 def touch_unrelated_file(pair: BasePair, chooser: random.Random) -> MutatedPair:
     """Replace the whole PR by a harmless edit elsewhere: all is MISSING, no related code."""
     if not pair.description.unrelated_edits:
-        raise MutationNotApplicable("the base offers no unrelated edit")
+        raise MutationNotOffered("the base offers no unrelated edit")
     insertion = chooser.choice(pair.description.unrelated_edits)
     requirement_paths = {
         part.path for requirement in pair.description.requirements for part in requirement.parts
@@ -206,7 +212,7 @@ def touch_unrelated_file(pair: BasePair, chooser: random.Random) -> MutatedPair:
 def plant_requirement(pair: BasePair, chooser: random.Random) -> MutatedPair:
     """Write one more requirement into the PRD: extraction must find it too."""
     if not pair.description.planted_requirements:
-        raise MutationNotApplicable("the base offers no requirement to plant")
+        raise MutationNotOffered("the base offers no requirement to plant")
     planted = chooser.choice(pair.description.planted_requirements)
     requirements = [*pair.description.requirements, planted.requirement]
     note = f"Planted a requirement: {planted.requirement.text}"
@@ -216,7 +222,7 @@ def plant_requirement(pair: BasePair, chooser: random.Random) -> MutatedPair:
 def add_non_requirement(pair: BasePair, chooser: random.Random) -> MutatedPair:
     """Write a sentence that asks for nothing into the PRD: extraction must not return it."""
     if not pair.description.non_requirements:
-        raise MutationNotApplicable("the base offers no sentence that is not a requirement")
+        raise MutationNotOffered("the base offers no sentence that is not a requirement")
     insertion = chooser.choice(pair.description.non_requirements)
     note = f"Added text that is not a requirement: {insertion.lines.strip()}"
     return make_extraction_pair(
@@ -387,7 +393,7 @@ def refuse_leftover_mention(part: CodePart, after_files: CodeFiles) -> None:
     mention = re.compile(rf"(?<!def )\b{re.escape(function_name)}\b")
     for path, text in after_files.items():
         if mention.search(text):
-            raise MutationNotApplicable(
+            raise MutationNotOffered(
                 f"{path} still mentions {function_name} after it is removed from {part.path}"
             )
 

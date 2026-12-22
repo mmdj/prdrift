@@ -19,6 +19,7 @@ from prdrift.config import RepositoryConfigError, refuse_duplicate_keys
 from prdrift.domain.diff import parse_unified_diff
 from prdrift.domain.grounding import is_quote_in_source
 from prdrift.domain.models import ExtractedRequirement, Status
+from prdrift.domain.requirements import make_quote_key
 
 PRD_FILE_NAME = "prd.md"
 DIFF_FILE_NAME = "change.diff"
@@ -89,6 +90,17 @@ class ExpectedAnswer(StrictModel):
     # Behaviour in the diff that no requirement asks for; empty means none. None in an extraction
     # case, which has no diff.
     undocumented_behaviour: tuple[NonBlankText, ...] | None = None
+
+    @model_validator(mode="after")
+    def check_quotes_differ(self) -> Self:
+        """Refuse two requirements with one quote: an answer is matched to them by its quote."""
+        seen_keys: set[str] = set()
+        for requirement in self.requirements:
+            quote_key = make_quote_key(requirement.quote)
+            if quote_key in seen_keys:
+                raise ValueError(f"two requirements have the same quote: {requirement.quote!r}")
+            seen_keys.add(quote_key)
+        return self
 
     @model_validator(mode="after")
     def check_level(self) -> Self:

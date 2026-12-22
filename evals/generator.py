@@ -2,11 +2,12 @@
 
 Run from the repo root:
     uv run python -m evals.generator --seed 1
-    uv run python -m evals.generator --base shop --mutation drop_function --seed 2
+    uv run python -m evals.generator --base library-loans --mutation drop_function --seed 2
 
 No model is called. The same base, mutation and seed always give the same case. An existing case
-is never overwritten: delete its folder to generate it again. Every case that could not be made is
-printed with the reason, and the exit code is then 1.
+is never overwritten: delete its folder to generate it again. Every case that was not made is
+printed with the reason: "skipped" when the base is not made for that mutation, "NOT written" when
+something is wrong. The exit code is 1 after a "NOT written" and when no case was written at all.
 """
 
 import argparse
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from evals.base_pair import BasePair, load_base_pair, make_diff
 from evals.case_format import CaseKind, EvalCase, write_case
-from evals.mutations import MUTATIONS, MutationNotApplicable
+from evals.mutations import MUTATIONS, MutationNotApplicable, MutationNotOffered
 
 EVALS_FOLDER = Path(__file__).resolve().parent
 BASES_FOLDER = EVALS_FOLDER / "bases"
@@ -30,7 +31,8 @@ class GenerationReport:
     """What one run of the generator made and what it could not make."""
 
     written_folders: list[Path] = field(default_factory=list)
-    # "case id: reason", one line per case.
+    # "case id: reason", one line per case. Skipped: the base has no place for the mutation.
+    skipped: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
 
@@ -68,7 +70,10 @@ def generate_cases(
             except FileExistsError:
                 case_id = make_case_id(pair.name, kind, seed)
                 report.problems.append(f"{case_id}: already exists, not overwritten")
-            # MutationNotApplicable, or a case the format refuses (a quote that is not in the PRD).
+            except MutationNotOffered as reason:
+                report.skipped.append(f"{make_case_id(pair.name, kind, seed)}: {reason}")
+            # Another MutationNotApplicable, or a case the format refuses (a quote that is not in
+            # the PRD).
             except ValueError as error:
                 report.problems.append(f"{make_case_id(pair.name, kind, seed)}: {error}")
     return report
@@ -110,9 +115,11 @@ def main() -> None:
     report = generate_cases(pairs, arguments.mutation or MUTATIONS, arguments.seed, arguments.out)
     for case_folder in report.written_folders:
         print(f"written: {case_folder}")
+    for skipped_case in report.skipped:
+        print(f"skipped: {skipped_case}")
     for problem in report.problems:
         print(f"NOT written: {problem}")
-    if report.problems:
+    if report.problems or not report.written_folders:
         sys.exit(1)
 
 

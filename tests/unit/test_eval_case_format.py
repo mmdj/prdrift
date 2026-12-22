@@ -87,6 +87,15 @@ def test_a_wrong_label_is_refused_with_the_case_named(tmp_path, old_text, new_te
     assert str(error.value).startswith("eval case shop-1:")
 
 
+def test_two_requirements_with_the_same_quote_are_refused(tmp_path):
+    # Another letter case does not make another quote.
+    requirement_lines = EXTRACTION_YAML.partition("requirements:\n")[2]
+    repeated = requirement_lines.replace("quote: Orders", "quote: orders")
+
+    with pytest.raises(ValueError, match="two requirements have the same quote"):
+        load_case(write_case_files(tmp_path, EXTRACTION_YAML + repeated, diff=None))
+
+
 @pytest.mark.parametrize("diff", [None, "", "not a diff\n"])
 def test_a_drift_case_without_a_real_diff_is_refused(tmp_path, diff):
     with pytest.raises(ValueError, match="at least one changed file"):

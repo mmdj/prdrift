@@ -8,6 +8,7 @@ from evals.base_pair import load_base_pair
 from evals.case_format import EvalCase, load_cases
 from evals.generator import BASES_FOLDER, CASES_FOLDER, generate_case
 from experiments import baseline
+from prdrift.domain.models import ExtractedRequirement
 
 EVAL_CASES = load_cases(CASES_FOLDER)
 GENERATED_CASES = [case for case in EVAL_CASES if case.expected.kind != "hand_labelled"]
@@ -69,16 +70,15 @@ def test_a_converted_case_expects_what_the_old_table_says(eval_case: EvalCase):
 
 
 @pytest.mark.parametrize("eval_case", HAND_LABELLED_CASES, ids=lambda case: case.case_id)
-def test_a_converted_case_has_the_old_texts(eval_case: EvalCase):
+def test_a_converted_case_has_the_old_texts_and_labels(eval_case: EvalCase):
     old_diff_path = baseline.CASES_DIR / f"{eval_case.case_id}.diff"
     old_requirements = baseline.load_approved_requirements()
+    # Every field of the label, so an edited "critical" or "ambiguous" is noticed too.
+    label_fields = set(ExtractedRequirement.model_fields)
 
     assert eval_case.diff == old_diff_path.read_text(encoding="utf-8")
     assert eval_case.prd_text == (baseline.CASES_DIR / "criteria.md").read_text(encoding="utf-8")
     assert [
-        requirement.model_dump(include={"text", "quote", "category"})
+        requirement.model_dump(include=label_fields)
         for requirement in eval_case.expected.requirements
-    ] == [
-        requirement.model_dump(include={"text", "quote", "category"})
-        for requirement in old_requirements
-    ]
+    ] == [requirement.model_dump(include=label_fields) for requirement in old_requirements]

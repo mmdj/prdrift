@@ -14,7 +14,12 @@ from evals import generator
 from evals.base_pair import BasePair, load_base_pair, make_diff
 from evals.case_format import EvalCase, load_case
 from evals.generator import generate_case, generate_cases
-from evals.mutations import MUTATIONS, MutationNotApplicable, find_rule_replacements
+from evals.mutations import (
+    MUTATIONS,
+    MutationNotApplicable,
+    MutationNotOffered,
+    find_rule_replacements,
+)
 
 PRD_TEXT = """\
 # Shop
@@ -326,7 +331,7 @@ def test_a_base_that_offers_nothing_is_refused(tmp_path, kind, key):
     description = make_description()
     description[key] = []
 
-    with pytest.raises(MutationNotApplicable, match="the base offers no"):
+    with pytest.raises(MutationNotOffered, match="the base offers no"):
         generate_case(make_pair(tmp_path, description), kind, seed=1)
 
 
@@ -415,7 +420,7 @@ def test_a_function_that_is_still_called_is_not_dropped(tmp_path):
     caller = "def send(lines):\n    return export_receipt(lines)\n"
     (base_folder / "after" / "mail.py").write_text(caller, encoding="utf-8")
 
-    with pytest.raises(MutationNotApplicable, match="mail.py still mentions export_receipt"):
+    with pytest.raises(MutationNotOffered, match="mail.py still mentions export_receipt"):
         generate_case(load_base_pair(base_folder), "drop_function", seed=1)
 
 
@@ -574,6 +579,9 @@ def test_a_prd_without_code_gives_extraction_cases_only(tmp_path):
     description = make_description()
     for requirement in description["requirements"]:
         requirement["parts"] = []
+        requirement["rule"] = None
+    description["unrequested_behaviours"] = []
+    description["unrelated_edits"] = []
     base_folder = write_base(tmp_path / "bases", description)
     shutil.rmtree(base_folder / "before")
     shutil.rmtree(base_folder / "after")
@@ -586,7 +594,9 @@ def test_a_prd_without_code_gives_extraction_cases_only(tmp_path):
         "shop-plant_requirement-1",
         "shop-add_non_requirement-1",
     ]
-    assert len(report.problems) == len(DRIFT_KINDS)
+    assert len(report.skipped) == len(DRIFT_KINDS)
+    assert report.skipped[0] == "shop-negative_control-1: the base has no code"
+    assert report.problems == []
 
 
 def test_a_part_listed_twice_is_refused(tmp_path):
@@ -605,11 +615,11 @@ def test_every_mutation_of_a_full_base_is_written_and_loads_again(tmp_path):
 
     report = generate_cases([pair], MUTATIONS, seed=1, cases_folder=tmp_path / "cases")
 
-    assert report.problems == []
+    assert (report.skipped, report.problems) == ([], [])
     assert [load_case(folder).expected.kind for folder in report.written_folders] == list(MUTATIONS)
 
 
-def test_a_refused_mutation_is_reported_and_the_others_are_written(tmp_path):
+def test_a_mutation_the_base_does_not_offer_is_skipped_and_the_others_are_written(tmp_path):
     description = make_description()
     description["non_requirements"] = []
     pair = make_pair(tmp_path, description)
@@ -619,9 +629,10 @@ def test_a_refused_mutation_is_reported_and_the_others_are_written(tmp_path):
         [pair], ["add_non_requirement", "negative_control"], seed=1, cases_folder=cases_folder
     )
 
-    assert report.problems == [
+    assert report.skipped == [
         "shop-add_non_requirement-1: the base offers no sentence that is not a requirement"
     ]
+    assert report.problems == []
     assert [folder.name for folder in cases_folder.iterdir()] == ["shop-negative_control-1"]
 
 
@@ -649,6 +660,48 @@ def test_the_command_line_reports_an_existing_case_and_exits_with_1(tmp_path, mo
     output = capsys.readouterr().out
     assert "written: " in output
     assert "NOT written: shop-flip_rule-1: already exists, not overwritten" in output
+
+
+def test_the_command_line_exits_with_1_for_a_broken_mutation_not_for_a_skipped_one(
+    tmp_path, monkeypatch, capsys
+):
+    description = make_description()
+    description["non_requirements"] = []
+    description["unrelated_edits"][0]["after"] = "no such line"
+    write_base(tmp_path / "bases", description)
+    arguments = ["generator", "--bases", str(tmp_path / "bases"), "--out", str(tmp_path / "cases")]
+    skipped_only = ["--mutation", "negative_control", "--mutation", "add_non_requirement"]
+    monkeypatch.setattr(sys, "argv", [*arguments, *skipped_only])
+
+    generator.main()
+
+    output = capsys.readouterr().out
+    assert "skipped: shop-add_non_requirement-1: the base offers no sentence" in output
+    assert "NOT written" not in output
+
+    broken = ["--mutation", "flip_rule", "--mutation", "touch_unrelated_file"]
+    monkeypatch.setattr(sys, "argv", [*arguments, *broken])
+    with pytest.raises(SystemExit) as stopped:
+        generator.main()
+
+    assert stopped.value.code == 1
+    assert (
+        "NOT written: shop-touch_unrelated_file-1: line 'no such line'" in capsys.readouterr().out
+    )
+
+
+def test_the_command_line_exits_with_1_when_nothing_was_written(tmp_path, monkeypatch, capsys):
+    description = make_description()
+    description["non_requirements"] = []
+    write_base(tmp_path / "bases", description)
+    arguments = ["generator", "--bases", str(tmp_path / "bases"), "--out", str(tmp_path / "cases")]
+    monkeypatch.setattr(sys, "argv", [*arguments, "--mutation", "add_non_requirement"])
+
+    with pytest.raises(SystemExit) as stopped:
+        generator.main()
+
+    assert stopped.value.code == 1
+    assert "skipped: shop-add_non_requirement-1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
