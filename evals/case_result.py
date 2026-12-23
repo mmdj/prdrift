@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from evals.case_format import CaseKind, CodePart, Group, Level
 from prdrift.application.accounting import LedgerEntry
-from prdrift.domain.models import Requirement, Status
+from prdrift.domain.models import Category, Requirement, Status
 
 # answered: PRDrift gave an answer, right or wrong. invalid_answer: the model's answer was cut off or
 # broke the schema, so everything the case expects counts as wrong. error: the case could not be run
@@ -40,6 +40,9 @@ class StatusResult(BaseModel, frozen=True):
 
     req_id: str
     text: str
+    category: Category
+    # The PRD sets a higher target for critical requirements.
+    critical: bool
     accepted_statuses: tuple[Status, ...]
     # None after an invalid answer.
     status: Status | None
@@ -95,6 +98,8 @@ class RetrievalCaseResult(BaseModel, frozen=True):
     search_model: str
     # How many chunks the search chose from.
     chunk_count: int
+    # Requirements of the case without code_parts: they are not searched.
+    unlabelled_count: int
     requirements: list[RequirementSearchResult]
 
 

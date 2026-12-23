@@ -56,14 +56,21 @@ def make_tools(llm_client: FakeLLMClient, tmp_path: Path, **other_fields: Any):
 
 
 def make_code_case(
-    symbol_name: str = "order_total", undocumented_behaviour: str = "Logs every order."
+    symbol_name: str = "order_total",
+    undocumented_behaviour: str = "Logs every order.",
+    head_text: str = HEAD_TEXT,
+    unlabelled_quotes: tuple[str, ...] = (),
 ) -> EvalCase:
     """Return a drift case whose requirement has a labelled code part and a saved search query."""
+    unlabelled_requirements = [
+        {"text": quote, "quote": quote, "category": "data", "accepted_statuses": ["MISSING"]}
+        for quote in unlabelled_quotes
+    ]
     return EvalCase(
         case_id="shop-code",
-        prd_text="The total is the sum of the prices.",
+        prd_text=" ".join(["The total is the sum of the prices.", *unlabelled_quotes]),
         diff=CODE_DIFF,
-        head_files={"shop.py": HEAD_TEXT},
+        head_files={"shop.py": head_text},
         expected=ExpectedAnswer.model_validate(
             {
                 "level": "drift",
@@ -77,7 +84,8 @@ def make_code_case(
                         "accepted_statuses": ["MISSING"],
                         "code_parts": [CodePart(path="shop.py", symbol_name=symbol_name)],
                         "query_rewrite": QueryRewrite(english_text="Order total", keywords=["sum"]),
-                    }
+                    },
+                    *unlabelled_requirements,
                 ],
                 "undocumented_behaviour": [undocumented_behaviour],
             }
@@ -99,6 +107,11 @@ def test_a_drift_case_goes_through_the_real_check(tmp_path):
         "NEEDS_DECISION",
     ]
     assert [status.is_right for status in result.drift.statuses] == [False, True, False]
+    assert [status.category for status in result.drift.statuses] == [
+        "functional",
+        "limit",
+        "functional",
+    ]
     assert result.drift.is_undocumented_behaviour_right is True
     assert [entry.run_id for entry in result.ledger_entries] == [result.run_id]
     # The labels never reach the model.
@@ -133,6 +146,11 @@ def test_undocumented_behaviour_of_the_real_cases(tmp_path, case_id, reported, i
     assert result.drift is not None
     assert result.drift.is_undocumented_behaviour_right is is_right
     assert result.drift.reported_undocumented_behaviour == reported
+    # Kept in the result, so numbers for critical requirements need no second run.
+    eval_case = load_case(CASES_FOLDER / case_id)
+    assert [status.critical for status in result.drift.statuses] == [
+        requirement.critical for requirement in eval_case.expected.requirements
+    ]
 
 
 def test_an_extraction_case_is_matched_by_quote(tmp_path):
@@ -262,13 +280,17 @@ def test_retrieval_only_finds_the_labelled_code_and_calls_no_llm(tmp_path):
     llm_client = FakeLLMClient("{}")
     tools = make_tools(llm_client, tmp_path, is_retrieval_only=True)
 
-    result = run_evals.run_case(make_code_case(), tools)
+    eval_case = make_code_case(unlabelled_quotes=("Totals are logged.",))
+    result = run_evals.run_case(eval_case, tools)
 
     assert result.outcome == "answered"
     assert llm_client.call_count == 0
     assert (result.provider, result.model) == (None, None)
     assert result.retrieval is not None
     assert result.retrieval.chunk_count == 2
+    # The second requirement of the case has no code_parts.
+    assert result.retrieval.unlabelled_count == 1
+    assert [search.req_id for search in result.retrieval.requirements] == ["REQ-001"]
     search = result.retrieval.requirements[0]
     names = [chunk.symbol_name for chunk in search.found_chunks]
     assert sorted(str(name) for name in names) == ["add_tax", "order_total"]
@@ -295,7 +317,11 @@ def test_the_command_runs_one_case_and_saves_it(tmp_path, monkeypatch, capsys):
     assert exit_code == 0
     assert llm_client.call_count == 1
     assert [path.name for path in tmp_path.glob("*_ollama_fake-model/*")] == ["case1.json"]
-    assert "case1: 0 of 3 statuses right" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "case1: 0 of 3 statuses right" in output
+    # The fake model reports no token counts.
+    assert "(0 + 0 tokens, n/a, " in output
+    assert "drift, right statuses: 0 of 3 = 0.00 (90% interval 0.00-0.63)" in output
 
 
 def test_the_exit_code_is_1_when_a_case_could_not_be_run(tmp_path, monkeypatch):
@@ -338,7 +364,8 @@ def test_a_run_with_nothing_to_do_is_refused(capsys, arguments, message):
 
 
 def test_retrieval_only_runs_from_the_command_without_a_provider_key(tmp_path, monkeypatch):
-    write_case(make_code_case(), tmp_path / "cases")
+    more_functions = "".join(f"\n\ndef step_{number}():\n    return 1\n" for number in range(25))
+    write_case(make_code_case(head_text=HEAD_TEXT + more_functions), tmp_path / "cases")
     tools = make_tools(FakeLLMClient("{}"), tmp_path)
     # k = 1, as a small PRDRIFT_CHUNKS_PER_REQUIREMENT gives.
     code_search = replace(tools.code_search, chunks_per_requirement=1)
@@ -353,5 +380,6 @@ def test_retrieval_only_runs_from_the_command_without_a_provider_key(tmp_path, m
     (result_path,) = out_folder.glob("*_retrieval/shop-code.json")
     result = CaseResult.model_validate_json(result_path.read_text(encoding="utf-8"))
     assert result.retrieval is not None
-    # Both chunks of the file, not only k = 1: recall@20 needs the deeper places.
-    assert len(result.retrieval.requirements[0].found_chunks) == 2
+    # Not only k = 1: recall@20 needs the first 20 of the 27 chunks.
+    assert result.retrieval.chunk_count == 27
+    assert len(result.retrieval.requirements[0].found_chunks) == 20

@@ -47,6 +47,13 @@ from evals.matching import (
     is_undocumented_behaviour_right,
     match_quotes,
 )
+from evals.metrics import (
+    RECALL_CUTOFFS,
+    compute_metrics,
+    describe_metrics,
+    format_case_cost,
+    sum_case_cost,
+)
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.adapters.storage.local_files import FileCheckCache, make_safe_file_name
@@ -90,8 +97,6 @@ from prdrift.entrypoints.api.dependencies import get_code_search_tools
 logger = logging.getLogger(__name__)
 
 RESULTS_FOLDER = EVALS_FOLDER / "results"
-# recall@20 is the deepest number of the retrieval level: a shorter search result cannot give it.
-MIN_CHUNKS_FOR_RECALL = 20
 
 
 class NoCheckCache(CheckCache):
@@ -338,6 +343,8 @@ def compare_drift(
             StatusResult(
                 req_id=requirement.req_id,
                 text=requirement.text,
+                category=requirement.category,
+                critical=requirement.critical,
                 accepted_statuses=expected.accepted_statuses,
                 status=found.status,
                 reason=found.reason,
@@ -384,6 +391,8 @@ def make_invalid_drift_result(eval_case: EvalCase) -> DriftCaseResult:
             StatusResult(
                 req_id=requirement.req_id,
                 text=requirement.text,
+                category=requirement.category,
+                critical=requirement.critical,
                 accepted_statuses=expected.accepted_statuses,
                 status=None,
                 is_right=False,
@@ -478,7 +487,10 @@ def search_case_code(case_run: CaseRun) -> RetrievalCaseResult:
             )
         )
     return RetrievalCaseResult(
-        search_model=selection.model_name, chunk_count=len(all_chunks), requirements=searches
+        search_model=selection.model_name,
+        chunk_count=len(all_chunks),
+        unlabelled_count=len(eval_case.expected.requirements) - len(labelled),
+        requirements=searches,
     )
 
 
@@ -516,7 +528,7 @@ def run_cases(
         # Saved now, so a stopped run keeps the answers it paid for.
         result_path = results_folder / f"{result.case_id}.json"
         result_path.write_text(result.model_dump_json(indent=2), encoding="utf-8", newline="\n")
-        print(describe_result(result))
+        print(f"{describe_result(result)} ({format_case_cost(sum_case_cost(result))})")
         results.append(result)
     return results
 
@@ -600,7 +612,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return 1
     if options.retrieval_only:
         # A small k in .env is right for the product, but would hide where the code was found.
-        chunk_count = max(code_search.chunks_per_requirement, MIN_CHUNKS_FOR_RECALL)
+        chunk_count = max(code_search.chunks_per_requirement, *RECALL_CUTOFFS)
         code_search = replace(code_search, chunks_per_requirement=chunk_count)
 
     tools = EvalTools(
@@ -612,6 +624,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
     )
     results_folder = make_results_folder(options.out, llm_client, options.retrieval_only)
     results = run_cases(eval_cases, tools, results_folder)
+    for line in describe_metrics(compute_metrics(results)):
+        print(line)
     error_count = sum(result.outcome == "error" for result in results)
     print(f"{len(results)} cases, {error_count} could not be run. Results: {results_folder}")
     return 1 if error_count else 0

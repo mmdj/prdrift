@@ -70,6 +70,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import SecretStr
 
+from evals.metrics import RECALL_CUTOFFS, compute_exact_interval
 from experiments.embedding_models import (
     LOCAL_MODEL_SETTINGS,
     describe_cached_model,
@@ -105,11 +106,9 @@ from experiments.retrieval_models import (
     rerank_top,
 )
 from experiments.retrieval_search import (
-    RECALL_CUTOFFS,
     CodeWords,
     PlaceSummary,
     collect_words,
-    compute_exact_interval,
     find_generic_words,
     keep_code_keywords,
     summarize_places,

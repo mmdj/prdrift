@@ -11,6 +11,7 @@ import pytest
 from numpy.typing import NDArray
 from pydantic import SecretStr
 
+from evals.metrics import compute_exact_interval
 from experiments.code_retrieval import (
     CHUNKS_PER_PR,
     CacheKey,
@@ -57,7 +58,7 @@ from experiments.miss_cost import (
 )
 from experiments.query_rewrite import QueryRewrite, RewriteResults
 from experiments.retrieval_models import InstructedQueryEmbedder, RerankScores
-from experiments.retrieval_search import CodeWords, compute_exact_interval, summarize_places
+from experiments.retrieval_search import CodeWords, summarize_places
 from prdrift.adapters.retrieval.cloudflare_embedder import (
     CLOUDFLARE_MODEL_NAME,
     QWEN3_CLOUDFLARE_MODEL_NAME,

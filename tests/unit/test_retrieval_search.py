@@ -5,7 +5,6 @@ import pytest
 from experiments.retrieval_search import (
     CodeWords,
     collect_words,
-    compute_exact_interval,
     find_generic_words,
     is_keyword_in_code,
     keep_code_keywords,
@@ -49,56 +48,6 @@ def test_places_must_exist_and_count_from_one() -> None:
         summarize_places([])
     with pytest.raises(ValueError, match="from 1"):
         summarize_places([0, 3])
-
-
-def test_a_perfect_score_still_gets_a_lower_end() -> None:
-    lower, upper = compute_exact_interval(20, 20)
-
-    # 20 of 20 cannot rule out a true share of 0.86: 0.05 ** (1 / 20) = 0.8609.
-    assert lower == pytest.approx(0.05 ** (1 / 20), abs=1e-6)
-    assert upper == 1.0
-
-
-def test_no_hits_still_gets_an_upper_end() -> None:
-    lower, upper = compute_exact_interval(0, 20)
-
-    assert lower == 0.0
-    assert upper == pytest.approx(1 - 0.05 ** (1 / 20), abs=1e-6)
-
-
-@pytest.mark.parametrize(
-    ("hit_count", "total", "expected"),
-    [
-        # Reference values from scipy.stats.beta.ppf, the textbook Clopper-Pearson formula.
-        (16, 21, (0.563024, 0.901156)),
-        (7, 9, (0.450358, 0.958977)),
-        (19, 20, (0.783894, 0.997439)),
-        (1, 1, (0.05, 1.0)),
-    ],
-)
-def test_exact_interval_matches_the_textbook_values(
-    hit_count: int, total: int, expected: tuple[float, float]
-) -> None:
-    assert compute_exact_interval(hit_count, total) == pytest.approx(expected, abs=1e-6)
-
-
-def test_a_wider_confidence_gives_a_wider_interval() -> None:
-    narrow = compute_exact_interval(16, 21, confidence=0.80)
-    wide = compute_exact_interval(16, 21, confidence=0.95)
-
-    assert wide[0] < narrow[0] < 16 / 21 < narrow[1] < wide[1]
-
-
-@pytest.mark.parametrize(("hit_count", "total"), [(0, 0), (3, 2), (-1, 5)])
-def test_impossible_counts_are_refused(hit_count: int, total: int) -> None:
-    with pytest.raises(ValueError, match="need 0 <= hits <= total"):
-        compute_exact_interval(hit_count, total)
-
-
-def test_exact_interval_works_for_a_large_sample() -> None:
-    # math.comb(1200, 600) does not fit a float; the log form must still give the textbook value
-    # (scipy.stats.beta.ppf: 0.475861, 0.524139).
-    assert compute_exact_interval(600, 1200) == pytest.approx((0.475861, 0.524139), abs=1e-6)
 
 
 def make_code_words(words, generic_words=()):
