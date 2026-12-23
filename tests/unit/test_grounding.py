@@ -333,3 +333,40 @@ def test_contradicted_quote_with_lines_in_the_wrong_order_is_a_problem():
     assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {
         "REQ-001": "CONTRADICTED quote not found in the diff"
     }
+
+
+# Characters that end a line for str.splitlines(), but not for git: only "\n" does.
+NOT_LINE_ENDS = ["\f", "\v", "\N{NEXT LINE}", "\N{LINE SEPARATOR}", "\r"]
+
+
+@pytest.mark.parametrize("separator", NOT_LINE_ENDS)
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_done_quoting_the_tail_of_a_deleted_line_is_a_problem(separator, line_end):
+    deleted_line = f"-# old section{separator}discount = min(discount, 50)"
+    diff = line_end.join(["@@ -1,2 +1 @@", deleted_line, " x = 1", ""])
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="DONE",
+            reason="capped",
+            diff_quote="discount = min(discount, 50)",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {
+        "REQ-001": "DONE quote not found in the code after the change"
+    }
+
+
+@pytest.mark.parametrize("separator", NOT_LINE_ENDS)
+def test_done_quoting_an_added_line_with_a_rare_separator_is_found(separator):
+    diff = f"+# new section{separator}cap = 50\n+log(cap)\n+return min(discount, cap)\n"
+    check_result = make_check_result(
+        RequirementStatus(
+            req_id="REQ-001",
+            status="DONE",
+            reason="capped",
+            # The log line is left out, so the quote is compared line by line.
+            diff_quote=f"# new section{separator}cap = 50\nreturn min(discount, cap)",
+        )
+    )
+    assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {}

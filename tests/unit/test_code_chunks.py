@@ -8,7 +8,7 @@ from prdrift.domain.code_chunks import (
     CodeChunk,
     count_utf8_bytes,
     cut_to_utf8_bytes,
-    has_code_text,
+    has_letter_or_digit,
     make_search_header,
     make_search_text,
     split_into_line_windows,
@@ -90,8 +90,8 @@ def test_only_a_plain_line_end_starts_a_new_line():
 
 
 def test_code_text_needs_a_letter_or_a_digit():
-    assert not has_code_text("  }\n  );\n")
-    assert has_code_text("}\n0")
+    assert not has_letter_or_digit("  }\n  );\n")
+    assert has_letter_or_digit("}\n0")
 
 
 def test_a_short_chunk_is_not_cut():

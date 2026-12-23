@@ -418,6 +418,259 @@ def test_a_secret_inside_a_longer_word_is_not_cut_out_of_it():
     assert mask_secrets(text).text == text
 
 
+# --- code that only mentions a private key header ---
+
+CODE_AFTER_A_MENTION = [
+    "",
+    "def apply_discount(total):",
+    "    if not total:",
+    "        return",
+    "    names = ['parseX509CertificateChain and more', \"capped\"]",
+    "    return min(total * 0.1, 50)",
+]
+
+
+@pytest.mark.parametrize(
+    "mention",
+    [
+        f'    return text.startswith("{PRIVATE_KEY_BEGIN}")',
+        f"# A key file starts with {PRIVATE_KEY_BEGIN}",
+        f'BEGIN_MARKER = "{PRIVATE_KEY_BEGIN}"',
+    ],
+)
+@pytest.mark.parametrize("marker", ["", "+", "-", " "])
+def test_code_after_a_mentioned_key_header_stays(mention: str, marker: str):
+    code_lines = [marker + line for line in CODE_AFTER_A_MENTION]
+
+    result = mask_secrets("\n".join([marker + mention, *code_lines]))
+
+    assert result.text.split("\n")[1:] == code_lines
+    assert PRIVATE_KEY_BEGIN not in result.text
+
+
+def test_code_between_and_after_mentioned_begin_and_end_markers_stays():
+    text = "\n".join(
+        [
+            f'is_start = line == "{PRIVATE_KEY_BEGIN}"',
+            "count = 1",
+            f'is_end = line == "{PRIVATE_KEY_END}"',
+            "count = 2",
+        ]
+    )
+
+    assert mask_secrets(text).text.split("\n")[1:] == [
+        "count = 1",
+        'is_end = line == "[REDACTED:private_key]"',
+        "count = 2",
+    ]
+
+
+def test_a_list_of_words_after_a_mentioned_key_header_stays():
+    words = ['    "Authorization",', '    "removeDiffMarkers",', "    PrivateKeyAlgorithm,", "]"]
+
+    result = mask_secrets("\n".join([f'MARKERS = ["{PRIVATE_KEY_BEGIN}",', *words]))
+
+    assert result.text.split("\n")[1:] == words
+
+
+def test_a_hash_after_a_mentioned_key_header_stays():
+    lines = [
+        '    "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",',
+        '    "status": "modified",',
+        "}",
+    ]
+
+    result = mask_secrets("\n".join([f'{{"header": "{PRIVATE_KEY_BEGIN}",', *lines]))
+
+    assert result.text.split("\n")[1:] == lines
+
+
+def test_a_bare_end_line_in_the_next_hunk_does_not_close_a_mentioned_key_header():
+    text = "\n".join(
+        [
+            "@@ -1 +1,2 @@",
+            f'+BEGIN_MARKER = "{PRIVATE_KEY_BEGIN}"',
+            "+cap = 50",
+            "@@ -9 +10 @@",
+            f" {PRIVATE_KEY_END}",
+        ]
+    )
+
+    assert "+cap = 50" in mask_secrets(text).text
+
+
+def test_a_real_key_after_a_mentioned_key_header_is_masked():
+    text = "\n".join(
+        [
+            f'BEGIN_MARKER = "{PRIVATE_KEY_BEGIN}"',
+            "limit = 50",
+            f'KEY = """{PRIVATE_KEY_BEGIN}',
+            KEY_BODY_LINE,
+            f'{PRIVATE_KEY_END}"""',
+        ]
+    )
+
+    result = mask_secrets(text)
+
+    assert result.text.split("\n")[1] == "limit = 50"
+    assert KEY_BODY_LINE not in result.text
+
+
+def test_a_new_key_header_after_a_mentioned_one_starts_its_own_block():
+    short_key = f"{PRIVATE_KEY_BEGIN}\\nabcdef\\n{PRIVATE_KEY_END}"
+    text = (
+        f"BEGIN = '{PRIVATE_KEY_BEGIN}'\nOTHER = '{PRIVATE_KEY_BEGIN}'\nKEY = '{short_key}'\nx = 1"
+    )
+
+    result = mask_secrets(text)
+
+    assert result.text.split("\n")[1:] == [
+        "OTHER = '[REDACTED:private_key]",
+        "KEY = '[REDACTED:private_key]'",
+        "x = 1",
+    ]
+    assert result.masked_counts == {"private_key": 3}
+
+
+# --- shapes of a real private key without its END line ---
+
+# Parts of a made-up key. Each part must be gone from the masked text.
+KEY_PARTS = [
+    "MIIEpAIBAAKCAQEA" + "x9LqT/+w" * 6,
+    "Vb7Kc2Rn" * 8,
+    "QrStUvWx" * 8,  # no digit at all
+    "Zk3Pw0Yd" * 2 + "Hg==",  # the last line of a key is shorter
+]
+
+
+@pytest.mark.parametrize(
+    "line_format",
+    [
+        "{part}",
+        "    {part}",
+        "\t{part}",
+        "+{part}",
+        "-    {part}",
+        " {part}",
+        '    "{part}\\n"',
+        "    '{part}\\n' +",
+        '+    + "{part}\\r\\n"',
+        "{part}\\n\\",
+        '    "{part}",',
+        '+key += "{part}\\n";',
+        'builder.append("{part}").append("\\n");',
+        "# {part}",
+        "+// {part}",
+        "+  <line>{part}</line>",
+        " * {part}",
+        "{part}\r",
+    ],
+)
+@pytest.mark.parametrize("line_width", [64, 20])
+def test_a_private_key_without_its_end_line_is_masked_in_every_shape(
+    line_format: str, line_width: int
+):
+    key = "".join(KEY_PARTS)
+    parts = [key[start : start + line_width] for start in range(0, len(key), line_width)]
+    key_lines = [line_format.format(part=part) for part in parts]
+
+    result = mask_secrets("\n".join([PRIVATE_KEY_BEGIN, *key_lines]))
+
+    assert [part for part in parts if part in result.text] == []
+    assert result.text.count("\n") == len(key_lines)
+
+
+@pytest.mark.parametrize(
+    "lines_between",
+    [
+        ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,0123456789ABCDEF", ""],
+        ["", ""],
+        ["Version: GnuPG v2", "Comment: work laptop", ""],
+        ["# rotated in May, ask Dana"],
+        ['"""', "+"],
+    ],
+)
+def test_a_private_key_without_its_end_line_is_masked_after_other_lines(lines_between: list[str]):
+    text = "\n".join([PRIVATE_KEY_BEGIN, *lines_between, *KEY_PARTS[:2], "", *KEY_PARTS[2:]])
+
+    result = mask_secrets(text)
+
+    assert [part for part in KEY_PARTS if part in result.text] == []
+    assert "0123456789ABCDEF" not in result.text
+
+
+@pytest.mark.parametrize(
+    "line_format",
+    ["key: {part}", "echo {part}>> key.pem", "{part}  # part", "line.add({part})", "12 | {part}"],
+)
+def test_the_short_last_line_of_a_key_is_masked_in_an_unknown_shape(line_format: str):
+    key_parts = [KEY_PARTS[0], KEY_PARTS[1], KEY_PARTS[-1]]
+    key_lines = [line_format.format(part=part) for part in key_parts]
+
+    result = mask_secrets("\n".join([PRIVATE_KEY_BEGIN, *key_lines]))
+
+    assert [part for part in key_parts if part in result.text] == []
+
+
+def test_a_key_in_short_pieces_is_found_by_its_first_letters():
+    # The first piece has no digit; only its "MII" start tells it from a name in code.
+    pieces = ["MIIEpAIBAAKCAQEA", "QrStUvWxYzAbCdEf", "GhIjKlMnOpQrStUv"]
+    lines = [f'key += "{piece}"' for piece in pieces]
+
+    result = mask_secrets("\n".join([PRIVATE_KEY_BEGIN, *lines]))
+
+    assert [piece for piece in pieces if piece in result.text] == []
+
+
+def test_an_empty_line_before_the_short_last_line_of_a_key_does_not_uncover_it():
+    text = "\n".join([PRIVATE_KEY_BEGIN, KEY_PARTS[0], "", KEY_PARTS[-1]])
+
+    assert KEY_PARTS[-1] not in mask_secrets(text).text
+
+
+def test_a_key_continues_after_a_comment_in_the_middle():
+    text = "\n".join([PRIVATE_KEY_BEGIN, KEY_PARTS[0], "# second half", KEY_PARTS[1]])
+
+    assert KEY_PARTS[1] not in mask_secrets(text).text
+
+
+def test_code_after_a_private_key_without_its_end_line_stays():
+    text = "\n".join(
+        [PRIVATE_KEY_BEGIN, *KEY_PARTS, "", "def total(lines):", "    return sum(lines)"]
+    )
+
+    assert mask_secrets(text).text.endswith("\n\ndef total(lines):\n    return sum(lines)")
+
+
+def test_everything_between_begin_and_a_bare_end_line_is_masked():
+    # A complete block is masked whole, also when its lines look like nothing we know.
+    odd_lines = ["30 82 04 a4 02 01 00", "short words here", ""]
+
+    result = mask_secrets("\n".join([PRIVATE_KEY_BEGIN, *odd_lines, PRIVATE_KEY_END, "after"]))
+
+    assert result.text.split("\n") == ["[REDACTED:private_key]"] * 5 + ["after"]
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["+", "a+", "A1b=", '"a', '"a\\', "\\n", " ", "a ", "a" * 39 + " "],
+)
+def test_a_long_hostile_line_after_a_key_header_is_masked_in_linear_time(unit: str):
+    line = unit * (400_000 // len(unit)) + " b c"
+
+    started = time.perf_counter()
+    mask_secrets(f"{PRIVATE_KEY_BEGIN}\n{line}")
+
+    assert time.perf_counter() - started < 1.0
+
+
+def test_many_key_headers_are_masked_in_linear_time():
+    started = time.perf_counter()
+    mask_secrets(f"{PRIVATE_KEY_BEGIN}\nx = 1\n" * 10_000)
+
+    assert time.perf_counter() - started < 1.0
+
+
 # --- filter_diff ---
 
 
@@ -596,3 +849,14 @@ def test_a_change_is_a_secret_store_by_its_new_or_its_previous_name(
     )
 
     assert is_secret_store_change(changed_file) is is_secret_store
+
+
+def test_code_after_a_mentioned_key_header_stays_in_a_diff():
+    section = make_file_section(
+        "src/keys.py", [f'BEGIN = "{PRIVATE_KEY_BEGIN}"', *CODE_AFTER_A_MENTION]
+    )
+
+    result = filter_diff(section)
+
+    assert "+    return min(total * 0.1, 50)" in result.text
+    assert "[REDACTED:private_key]" in result.text

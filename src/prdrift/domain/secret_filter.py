@@ -19,6 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from prdrift.domain.code_chunks import has_letter_or_digit
 from prdrift.domain.diff import FILE_HEADER_PREFIX, ChangedFile, parse_file_section
 
 SecretKind = Literal[
@@ -63,6 +64,25 @@ LINE_PREFIX_PATTERN = re.compile(r"[+\- ]?\s*")
 # A line of a diff that starts a new file or a new hunk is never part of a key. It ends a key block
 # whose END line is outside the hunk, so that the rest of the diff is not masked away.
 DIFF_STRUCTURE_PREFIXES = ("diff --git ", "@@ ")
+
+# How a line of a private key is told from code. Code may only mention a BEGIN marker, as in
+# text.startswith("-----BEGIN PRIVATE KEY-----"), and the lines after it must stay visible.
+# "*+" and "++" never give characters back, so a long hostile line is still read in linear time.
+#
+# A line that holds one base64 word and signs around it: "MIIE...", '+    "MIIE...\\n" +', "# MIIE...".
+LONE_BASE64_PATTERN = re.compile(
+    r"[^A-Za-z0-9]*+(?P<base64>[A-Za-z0-9][A-Za-z0-9+/=]*+)(?:\\[nr])*+[^A-Za-z0-9]*+"
+)
+# A string literal or a tag of only base64: 'key += "MIIE...\\n";', "<line>MIIE...</line>".
+ENCLOSED_BASE64_PATTERN = re.compile(r"[\"'`>](?P<base64>[A-Za-z0-9+/=]++)(?=[\"'`<\\])")
+# Any other long base64 run in a line, such as "key: MIIE... (old)".
+BASE64_RUN_PATTERN = re.compile(r"(?P<base64>[A-Za-z0-9+/=]{40,}+)")
+# Headers of an encrypted key; the second one holds a value that helps to decrypt it.
+KEY_HEADER_PATTERN = re.compile(r"\b(?:Proc-Type|DEK-Info):")
+# The first letters of a key in base64: they encode the fixed first bytes of its format.
+KEY_START_PREFIXES = ("MII", "MIG", "MIH", "MHc", "MC4", "b3BlbnNzaC1rZXk")
+# A shorter word is taken for a key only after a line that is surely one.
+MIN_KEY_WORD_LENGTH = 16
 
 # One-line secret formats, in the order they are tried. Order matters where one prefix starts
 # another: an Anthropic key "sk-ant-..." must be masked before the OpenAI rule sees "sk-...".
@@ -172,39 +192,139 @@ def mask_secrets(text: str) -> MaskedText:
     masked_counts: Counter[SecretKind] = Counter()
     masked_lines = []
     is_inside_private_key = False
+    is_after_key_line = False
+    is_next_to_key_line = False
     # Only "\n" ends a line, as in split_into_lines(); a "\r" before it stays with its line, so
     # Windows line ends come back unchanged.
-    for line in text.split("\n"):
+    lines = text.split("\n")
+    for line, is_before_end_line in zip(lines, find_lines_before_an_end_line(lines), strict=True):
         body = line.removesuffix("\r")
         line_end = line[len(body) :]
-        if is_inside_private_key and body.startswith(DIFF_STRUCTURE_PREFIXES):
+        # A new BEGIN marker starts its own block; the one before it was a mention or was cut off.
+        if body.startswith(DIFF_STRUCTURE_PREFIXES) or find_first_key_marker(body) == "BEGIN":
             is_inside_private_key = False
         if is_inside_private_key:
-            body, is_inside_private_key = mask_private_key_inner_line(body, masked_counts)
+            looks_like_key = is_before_end_line or is_private_key_line(body, is_after_key_line)
+            # The last line of a key is short and may stand in code of any shape, such as
+            # "echo Hg==>> key.pem", so the line right below a key line is masked in any case.
+            is_key_line = looks_like_key or (is_next_to_key_line and has_letter_or_digit(body))
+            is_next_to_key_line = looks_like_key
+            # A line of only signs, such as an empty one, says nothing about the lines after it.
+            if has_letter_or_digit(body):
+                is_after_key_line = looks_like_key
+            body, is_inside_private_key = mask_private_key_inner_line(
+                body, is_key_line, masked_counts
+            )
         else:
             body, is_inside_private_key = mask_private_key_starts(body, masked_counts)
+            is_after_key_line = False
+            is_next_to_key_line = False
         # Text around a key marker, such as "API_KEY = " before a BEGIN line, may hold a value too.
         body = mask_secret_values(body, masked_counts)
         masked_lines.append(body + line_end)
     return MaskedText(text="\n".join(masked_lines), masked_counts=dict(masked_counts))
 
 
-def mask_private_key_inner_line(body: str, masked_counts: Counter[SecretKind]) -> tuple[str, bool]:
-    """Mask one line inside a private key block; return it and whether a block goes on."""
+def find_first_key_marker(line: str) -> Literal["BEGIN", "END"] | None:
+    """Return which marker of a private key comes first in the line, or None without a marker."""
+    begin_match = PRIVATE_KEY_BEGIN_PATTERN.search(line)
+    end_match = PRIVATE_KEY_END_PATTERN.search(line)
+    if begin_match and (end_match is None or begin_match.start() < end_match.start()):
+        return "BEGIN"
+    if end_match:
+        return "END"
+    return None
+
+
+def find_lines_before_an_end_line(lines: list[str]) -> list[bool]:
+    """Return, for every line, whether the next key marker below it is an END line of a real key.
+
+    Such an END line has no letters before its marker; code that only mentions the marker has
+    some, as in 'line == "-----END PRIVATE KEY-----"'. Lines between a BEGIN and such an END are a
+    complete key block: they are masked whatever they look like. The search stops at a new hunk
+    or file of a diff. It reads the lines once, from the last to the first.
+    """
+    are_before_end_line = []
+    is_before_end_line = False
+    for line in reversed(lines):
+        are_before_end_line.append(is_before_end_line)
+        first_marker = find_first_key_marker(line)
+        if line.startswith(DIFF_STRUCTURE_PREFIXES) or first_marker == "BEGIN":
+            is_before_end_line = False
+        elif first_marker == "END":
+            text_before_marker = PRIVATE_KEY_END_PATTERN.split(line, maxsplit=1)[0]
+            is_before_end_line = not has_letter_or_digit(text_before_marker)
+    are_before_end_line.reverse()
+    return are_before_end_line
+
+
+def is_private_key_line(body: str, is_after_key_line: bool) -> bool:
+    """Return True when a line below a BEGIN marker looks like a part of the key, not like code.
+
+    Right after a line of the key any base64 word counts, because the last line of a key may be
+    as short as "Hg==". In doubt the line is masked: a hidden line of code is better than a leak.
+    """
+    if KEY_HEADER_PATTERN.search(body):
+        return True
+    lone_match = LONE_BASE64_PATTERN.fullmatch(body)
+    words = [match["base64"] for match in ENCLOSED_BASE64_PATTERN.finditer(body)]
+    if lone_match:
+        words.append(lone_match["base64"])
+    if words and is_after_key_line:
+        return True
+    if any(is_key_word(word) for word in words):
+        return True
+    return any(has_mixed_letters(match["base64"]) for match in BASE64_RUN_PATTERN.finditer(body))
+
+
+def is_key_word(word: str) -> bool:
+    """Return True when a base64 word that stands alone is long and mixed enough to be a key.
+
+    A hash such as "e69de29b..." is long too, but it has no capital letters, so it stays.
+    """
+    return len(word) >= MIN_KEY_WORD_LENGTH and (
+        word.startswith(KEY_START_PREFIXES) or has_mixed_letters(word)
+    )
+
+
+def has_mixed_letters(word: str) -> bool:
+    """Return True when the word has small letters, capital letters and digits, as a key does."""
+    return (
+        any(character.islower() for character in word)
+        and any(character.isupper() for character in word)
+        and any(character.isdigit() for character in word)
+    )
+
+
+def mask_private_key_inner_line(
+    body: str, is_key_line: bool, masked_counts: Counter[SecretKind]
+) -> tuple[str, bool]:
+    """Mask one line after a BEGIN marker; return it and whether the block goes on.
+
+    A line that is not a part of the key stays, but the block goes on: the key may continue after
+    a comment. It ends at an END marker, whose marker text is masked in any case.
+    """
     marker = make_marker("private_key")
+    end_match = PRIVATE_KEY_END_PATTERN.search(body)
+    if end_match is None:
+        if not is_key_line:
+            return body, True
+        return body[: find_prefix_end(body)] + marker, True
+    kept_start = body[: end_match.start()]
+    if is_key_line:
+        kept_start = kept_start[: find_prefix_end(kept_start)]
+    # The text after the END marker, such as a closing quote, is not this key, but another key
+    # may start in it.
+    rest, is_inside_private_key = mask_private_key_starts(body[end_match.end() :], masked_counts)
+    return kept_start + marker + rest, is_inside_private_key
+
+
+def find_prefix_end(body: str) -> int:
+    """Return where the diff marker and the indent of a line end."""
     # The pattern also matches an empty prefix, so match() always finds one; the "else" is only
     # there for the type checker, which cannot know it.
     prefix = LINE_PREFIX_PATTERN.match(body)
-    prefix_end = prefix.end() if prefix else 0
-    end_match = PRIVATE_KEY_END_PATTERN.search(body)
-    if end_match is None:
-        return body[:prefix_end] + marker, True
-    # The prefix must stop where the END marker starts: its first "-" is part of the marker.
-    # The text after the END marker, such as a closing quote, is not this key, but another key
-    # may start in it.
-    kept_start = body[: min(prefix_end, end_match.start())]
-    rest, is_inside_private_key = mask_private_key_starts(body[end_match.end() :], masked_counts)
-    return kept_start + marker + rest, is_inside_private_key
+    return prefix.end() if prefix else 0
 
 
 def mask_private_key_starts(body: str, masked_counts: Counter[SecretKind]) -> tuple[str, bool]:

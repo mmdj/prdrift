@@ -5,6 +5,7 @@ A quote of code may leave out whole lines in the middle; the lines it keeps must
 Pure functions, no I/O. This is the cheap, deterministic check that catches invented quotes.
 """
 
+from prdrift.domain.code_chunks import split_into_lines
 from prdrift.domain.models import CheckResult, Requirement, RequirementStatus
 from prdrift.domain.requirements import normalise_quote
 
@@ -46,7 +47,7 @@ def remove_diff_markers(diff: str) -> str:
     is found only after they are gone.
     """
     lines = []
-    for line in diff.splitlines():
+    for line in split_into_lines(diff):
         if line.startswith(("+", "-", " ")):
             line = line[1:]
         lines.append(line)
@@ -54,8 +55,12 @@ def remove_diff_markers(diff: str) -> str:
 
 
 def remove_deleted_lines(diff: str) -> str:
-    """Return the diff without its deleted ('-') lines: only the code as it is after the change."""
-    return "\n".join(line for line in diff.splitlines() if not line.startswith("-"))
+    """Return the diff without its deleted ('-') lines: only the code as it is after the change.
+
+    Only "\\n" ends a line, as for git. str.splitlines() would also cut a deleted line at a form
+    feed, and its second half, with no "-" in front, would count as code that is still there.
+    """
+    return "\n".join(line for line in split_into_lines(diff) if not line.startswith("-"))
 
 
 def split_diff_into_files(diff_code: str) -> list[str]:
@@ -64,7 +69,7 @@ def split_diff_into_files(diff_code: str) -> list[str]:
     Text before the first header (or a diff with no header at all) is its own part.
     """
     files: list[list[str]] = [[]]
-    for line in diff_code.splitlines():
+    for line in split_into_lines(diff_code):
         if line.startswith("diff --git ") and files[-1]:
             files.append([])
         files[-1].append(line)
@@ -76,7 +81,7 @@ def are_lines_in_order(quote_lines: list[str], code: str) -> bool:
 
     Both sides are compared in normalise_quote() form; quote_lines must already be in it.
     """
-    code_lines = [normalise_quote(line) for line in code.splitlines()]
+    code_lines = [normalise_quote(line) for line in split_into_lines(code)]
     next_code_index = 0
     for quote_line in quote_lines:
         # Look for this quote line only below the code line the previous quote line matched.
@@ -99,7 +104,7 @@ def is_code_quote_in_diff(quote: str, diff_code: str) -> bool:
     if is_quote_in_source(quote, diff_code):
         return True
     quote_lines = []
-    for line in quote.splitlines():
+    for line in split_into_lines(quote):
         clean_line = normalise_quote(line)
         if clean_line and clean_line not in ELLIPSIS_LINES:
             quote_lines.append(clean_line)

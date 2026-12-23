@@ -75,7 +75,7 @@ def mark_changed_chunks(
     ]
 
 
-def has_code_text(text: str) -> bool:
+def has_letter_or_digit(text: str) -> bool:
     """Return True when the text has a letter or a digit, not only spaces and brackets.
 
     A chunk of only "}" or blank lines means nothing to the model and would only cost time.
@@ -125,7 +125,7 @@ def split_into_line_windows(
         end_index = min(start_index + window_lines, len(lines))
         first_index, last_index = trim_blank_lines(lines, start_index, end_index - 1)
         window_text = "\n".join(lines[first_index : last_index + 1])
-        if has_code_text(window_text):
+        if has_letter_or_digit(window_text):
             windows.append(
                 CodeChunk(
                     path=path,
@@ -262,7 +262,7 @@ def split_long_chunk(
     piece_start_line = chunk.start_line
 
     def add_piece(text: str, start_line: int, end_line: int) -> None:
-        if has_code_text(text):
+        if has_letter_or_digit(text):
             pieces.append(
                 chunk.model_copy(
                     update={"start_line": start_line, "end_line": end_line, "text": text}

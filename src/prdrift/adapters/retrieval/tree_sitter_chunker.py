@@ -23,7 +23,7 @@ from prdrift.domain.code_chunks import (
     DEFAULT_WINDOW_OVERLAP_LINES,
     ChunkKind,
     CodeChunk,
-    has_code_text,
+    has_letter_or_digit,
     split_into_line_windows,
     split_into_lines,
     split_long_chunks,
@@ -348,7 +348,7 @@ def make_chunk(
     """Return the chunk of rows start_row..end_row without blank edge lines, or None if no code."""
     start_row, end_row = trim_blank_lines(lines, start_row, end_row)
     text = "\n".join(lines[start_row : end_row + 1])
-    if not has_code_text(text):
+    if not has_letter_or_digit(text):
         return None
     if owner is None:
         symbol_name = None
