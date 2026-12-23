@@ -63,8 +63,8 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-# Example code the eval cases are made from: it is data, and a reformat would change the cases.
-extend-exclude = ["evals/bases"]
+# Example code of the eval cases: it is data, and a reformat would change the cases.
+extend-exclude = ["evals/bases", "evals/cases"]
 
 [tool.ruff.lint]
 # INP001: every package folder has an __init__.py. Without it import-linter does not see the files of

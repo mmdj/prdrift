@@ -1,7 +1,6 @@
-The same answers for case1–case8 are in the eval case format in [`evals/cases/`](../evals/cases/), the
+The same answers for case1–case9 are in the eval case format in [`evals/cases/`](../evals/cases/), the
 place for every new case; a test keeps both equal (`tests/unit/test_eval_case_files.py`). This table
-stays for `experiments/baseline.py`. case9 is only here: it needs `ignored_paths`, which the format
-does not have.
+stays for `experiments/baseline.py`.
 
 | Case | Req. 1 | Req. 2 | Req. 3 | Extra behaviour |
 |---|---|---|---|---|

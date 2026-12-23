@@ -49,12 +49,9 @@ def test_a_generated_case_is_what_the_generator_makes_today(eval_case: EvalCase)
     assert generate_case(pair, eval_case.expected.kind, int(seed)) == eval_case
 
 
-def test_every_old_case_but_case9_is_converted_under_its_old_name():
-    # case9 needs ignored_paths, which the case format does not have.
-    old_names = set(baseline.EXPECTED) - {"case9"}
-
-    assert {eval_case.case_id for eval_case in HAND_LABELLED_CASES} == old_names
-    assert len(old_names) == 8
+def test_every_old_case_is_converted_under_its_old_name():
+    assert {eval_case.case_id for eval_case in HAND_LABELLED_CASES} == set(baseline.EXPECTED)
+    assert len(HAND_LABELLED_CASES) == 9
 
 
 @pytest.mark.parametrize("eval_case", HAND_LABELLED_CASES, ids=lambda case: case.case_id)
@@ -76,6 +73,9 @@ def test_a_converted_case_has_the_old_texts_and_labels(eval_case: EvalCase):
     # Every field of the label, so an edited "critical" or "ambiguous" is noticed too.
     label_fields = set(ExtractedRequirement.model_fields)
 
+    assert eval_case.expected.ignored_paths == baseline.CASE_IGNORED_PATHS.get(
+        eval_case.case_id, ()
+    )
     assert eval_case.diff == old_diff_path.read_text(encoding="utf-8")
     assert eval_case.prd_text == (baseline.CASES_DIR / "criteria.md").read_text(encoding="utf-8")
     assert [

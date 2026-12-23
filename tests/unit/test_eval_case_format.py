@@ -17,6 +17,9 @@ requirements:
   accepted_statuses: [DONE]
 undocumented_behaviour: []
 """
+CODE_PARTS = "  code_parts:\n  - {path: shop.py, symbol_name: get_total}"
+SECOND_CODE_PART = "  - {path: shop.py, symbol_name: get_total}"
+QUERY_REWRITE = "  query_rewrite: {english_text: Order discount, keywords: [discount]}"
 EXTRACTION_YAML = """\
 level: extraction
 kind: plant_requirement
@@ -75,6 +78,16 @@ def test_an_extraction_case_has_no_diff(tmp_path):
         ("group: synthetic", "group: synthetic\ngruop: real", "gruop"),
         ("group: synthetic", "group: synthetic\ngroup: real", "duplicate key 'group'"),
         ("group: synthetic", "group: [", "expected.yaml|flow"),
+        ("group: synthetic", "group: synthetic\nignored_paths: ['../x']", "ignored_paths"),
+        ("group: synthetic", "group: synthetic\nignored_paths: ['*.py']", "leave no file"),
+        ("[DONE]", "[NOT_VERIFIED]", "reads every changed file"),
+        ("[DONE]", f"[DONE]\n{CODE_PARTS}", "needs query_rewrite"),
+        ("[DONE]", f"[DONE]\n{CODE_PARTS}\n{QUERY_REWRITE}", "code part not in head/: shop.py"),
+        (
+            "[DONE]",
+            f"[DONE]\n{CODE_PARTS}\n{SECOND_CODE_PART}\n{QUERY_REWRITE}",
+            "repeats a part",
+        ),
     ],
 )
 def test_a_wrong_label_is_refused_with_the_case_named(tmp_path, old_text, new_text, message):
@@ -112,6 +125,30 @@ def test_an_extraction_case_with_statuses_is_refused(tmp_path):
 
     with pytest.raises(ValueError, match="cannot have accepted_statuses"):
         load_case(write_case_files(tmp_path, expected_yaml, diff=None))
+
+
+@pytest.mark.parametrize(
+    ("extra_lines", "message"),
+    [
+        ("ignored_paths: ['legacy/**']\n", "cannot have ignored_paths"),
+        (f"{CODE_PARTS}\n{QUERY_REWRITE}\n", "cannot have code_parts"),
+    ],
+)
+def test_an_extraction_case_with_code_settings_is_refused(tmp_path, extra_lines, message):
+    with pytest.raises(ValueError, match=message):
+        load_case(write_case_files(tmp_path, EXTRACTION_YAML + extra_lines, diff=None))
+
+
+def test_a_case_with_labelled_code_is_written_and_loaded_unchanged(tmp_path):
+    labels = DRIFT_YAML.replace("[DONE]", f"[DONE]\n{CODE_PARTS}\n{QUERY_REWRITE}")
+    case_folder = write_case_files(tmp_path / "by_hand", labels)
+    (case_folder / "head" / "shop").mkdir(parents=True)
+    (case_folder / "head" / "shop.py").write_text("new = 1\n", encoding="utf-8")
+    (case_folder / "head" / "shop" / "cart.py").write_text("cart = 1\n", encoding="utf-8")
+    eval_case = load_case(case_folder)
+
+    assert eval_case.head_files == {"shop.py": "new = 1\n", "shop/cart.py": "cart = 1\n"}
+    assert load_case(write_case(eval_case, tmp_path / "written")) == eval_case
 
 
 def test_a_missing_file_is_reported_with_the_case_named(tmp_path):

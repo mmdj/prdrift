@@ -7,3 +7,5 @@ scratch/
 /data/
 # Eval reports (experiments/eval_extraction.py)
 experiments/results/
+# Raw results of the eval runner (evals/run_evals.py)
+evals/results/
