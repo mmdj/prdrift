@@ -37,7 +37,8 @@ be asked again (it can be shown on request), and a doubtful item must not block 
 4. **Lost requirements are told apart from removed ones by code.** An accepted requirement that
    the newest extraction no longer has, while its quote is still in the newest snapshot, stays
    checked with the accepted content and is shown as a warning: the model lost it, the PRD did not
-   change. If the quote is gone from the snapshot, the PRD removed it, and nothing is asked. A lost
+   change. This also holds when the same sentence still gives another requirement: a decision is
+   matched by the quote and the id together (DRIFT-97). If the quote is gone from the snapshot, the PRD removed it, and nothing is asked. A lost
    requirement can be rejected by its id.
 5. **Commands.** `prdrift approve {name}` asks per waiting requirement: accept, not a requirement,
    skip, accept all remaining; `prdrift approve {name} REQ-...` and `prdrift reject {name} REQ-...

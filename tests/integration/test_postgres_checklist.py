@@ -1,10 +1,11 @@
 """The reads behind "prdrift checklist" on a real PostgreSQL (PRD F-45, ADR-0010, ADR-0016).
 
-PostgresRunHistory.load_latest_statuses() returns, per requirement id, the latest DONE or
-CONTRADICTED and the latest other status of a document, in one SELECT. PostgresSnapshotStore.
+PostgresRunHistory.load_latest_statuses() returns, per requirement id, the two latest DONE or
+CONTRADICTED and the two latest other statuses, from the newest run of each PR, in one SELECT. PostgresSnapshotStore.
 load_document_version() returns one version's set with the decisions made up to it.
 """
 
+import random
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -15,6 +16,7 @@ from prdrift.adapters.storage.postgres import PostgresSnapshotStore
 from prdrift.adapters.storage.postgres_records import PostgresRunHistory
 from prdrift.application.accounting import LOCAL_TENANT_ID
 from prdrift.application.living_checklist import load_checklist
+from prdrift.application.requirement_decisions import review_newest_version
 from prdrift.application.run_history import (
     DocumentCheckRecord,
     PullRequestMerge,
@@ -27,6 +29,7 @@ from prdrift.application.snapshot_store import (
     RepositoryKey,
     RequirementSet,
 )
+from prdrift.domain.checklist import JudgedStatus, build_checklist
 from prdrift.domain.models import (
     CheckResult,
     Requirement,
@@ -163,7 +166,7 @@ def run_history(connection: Connection) -> PostgresRunHistory:
     return PostgresRunHistory(connection)
 
 
-def test_the_read_returns_the_latest_decisive_and_the_latest_other_status(store, run_history):
+def test_the_read_returns_the_latest_decisive_and_the_latest_other_statuses(store, run_history):
     set_id = save_version(store, VERSION_1_TEXT, [BIG_ORDERS, GIFT_CARDS])
     save_check(run_history, set_id, 1, {"REQ-001": "DONE"}, START)
     save_check(run_history, set_id, 2, {"REQ-001": "NOT_IN_THIS_PR", "REQ-002": "MISSING"}, START)
@@ -180,6 +183,8 @@ def test_the_read_returns_the_latest_decisive_and_the_latest_other_status(store,
     assert describe_statuses(judged) == [
         ("REQ-001", "DONE", 1),
         ("REQ-001", "MISSING", 3),
+        ("REQ-001", "NOT_IN_THIS_PR", 2),
+        ("REQ-002", "MISSING", 2),
         ("REQ-002", "NEEDS_DECISION", 3),
     ]
     done = next(item for item in judged if item.status.status == "DONE")
@@ -220,14 +225,15 @@ def test_each_status_says_whether_its_pull_request_is_merged(store, run_history)
     ]
 
 
-def test_a_later_contradicted_is_the_decisive_status(store, run_history):
+def test_a_later_contradicted_is_shown_over_a_done(store, run_history):
     set_id = save_version(store, VERSION_1_TEXT, [BIG_ORDERS])
     save_check(run_history, set_id, 1, {"REQ-001": "DONE"}, START)
     save_check(run_history, set_id, 2, {"REQ-001": "CONTRADICTED"}, START + timedelta(hours=1))
 
     judged = run_history.load_latest_statuses(LOCAL_TENANT_ID, DOCUMENT, up_to_version=1)
 
-    assert describe_statuses(judged) == [("REQ-001", "CONTRADICTED", 2)]
+    item = build_checklist("pricing", 1, [BIG_ORDERS], judged).items[0]
+    assert item.status == "CONTRADICTED"
 
 
 def test_on_the_same_finish_time_the_higher_run_id_wins(store, run_history):
@@ -237,7 +243,9 @@ def test_on_the_same_finish_time_the_higher_run_id_wins(store, run_history):
 
     judged = run_history.load_latest_statuses(LOCAL_TENANT_ID, DOCUMENT, up_to_version=1)
 
-    assert [(item.status.status, item.run_id) for item in judged] == [("DONE", "f" * 32)]
+    item = build_checklist("pricing", 1, [BIG_ORDERS], judged).items[0]
+    assert item.source is not None
+    assert (item.status, item.source.run_id) == ("DONE", "f" * 32)
 
 
 def test_a_run_that_was_not_published_does_not_count(store, run_history):
@@ -305,7 +313,8 @@ def test_the_read_is_one_select_for_any_number_of_requirements(connection, store
     # SAVEPOINT and RELEASE come from the test's transaction; the read itself is one SELECT.
     selects = [statement for statement in statements if statement.lstrip().startswith("SELECT")]
     assert len(selects) == 1
-    assert len(judged) == 3
+    # At most two statuses per requirement and kind, however many PRs there are.
+    assert len(judged) == 6
 
 
 def test_a_version_comes_with_the_decisions_made_up_to_it(store):
@@ -367,3 +376,123 @@ def test_the_checklist_shows_a_done_of_one_pr_over_a_later_not_in_this_pr(store,
     first_item = checklist.items[0]
     assert first_item.source is not None
     assert first_item.source.pull_request_number == 1
+
+
+def test_only_the_newest_run_of_a_pull_request_counts(store, run_history):
+    set_id = save_version(store, VERSION_1_TEXT, [BIG_ORDERS])
+    save_check(run_history, set_id, 1, {"REQ-001": "DONE"}, START)
+    save_check(run_history, set_id, 1, {"REQ-001": "MISSING"}, START + timedelta(hours=1))
+
+    judged = run_history.load_latest_statuses(LOCAL_TENANT_ID, DOCUMENT, up_to_version=1)
+
+    assert describe_statuses(judged) == [("REQ-001", "MISSING", 1)]
+
+
+def test_the_query_and_the_domain_rule_show_the_same_checklist(store, run_history):
+    """Random histories: the short list of the query gives what the whole history gives."""
+    generator = random.Random(97)
+    requirements = [BIG_ORDERS, GIFT_CARDS]
+    repositories = [REPOSITORY, RepositoryKey(host="github", external_id=12, full_name="org/admin")]
+    possible_statuses: list[Status] = ["DONE", "CONTRADICTED", "MISSING", "NEEDS_DECISION"]
+
+    for history_number in range(25):
+        document = DocumentKey(name=f"document-{history_number}")
+        set_id = save_version(store, VERSION_1_TEXT, requirements, document=document)
+        whole_history = []
+        for _ in range(generator.randint(1, 10)):
+            repository = generator.choice(repositories)
+            pull_request_number = generator.randint(1, 3)
+            statuses = {
+                requirement.req_id: generator.choice(possible_statuses)
+                for requirement in requirements
+            }
+            # Few different times, so some runs finish at the same moment.
+            finished_at = START + timedelta(hours=generator.randint(0, 4))
+            run_id = save_check(
+                run_history,
+                set_id,
+                pull_request_number,
+                statuses,
+                finished_at,
+                run_id=f"{generator.getrandbits(128):032x}",
+                repository=repository,
+            )
+            whole_history += [
+                JudgedStatus(
+                    status=RequirementStatus(
+                        req_id=req_id,
+                        status=status,
+                        reason=f"{status} in PR {pull_request_number}",
+                        diff_quote=f"quote of PR {pull_request_number}",
+                    ),
+                    repository=repository.identity,
+                    pull_request_number=pull_request_number,
+                    is_merged=False,
+                    run_id=run_id,
+                    finished_at=finished_at,
+                )
+                for req_id, status in statuses.items()
+            ]
+        # The run of the comment is not stored yet and replaces the status of its own PR.
+        this_run = JudgedStatus(
+            status=RequirementStatus(req_id="REQ-001", status="MISSING", reason="removed"),
+            repository=REPOSITORY.identity,
+            pull_request_number=generator.randint(1, 3),
+            is_merged=False,
+            run_id="f" * 32,
+            finished_at=START + timedelta(days=1),
+        )
+
+        loaded = run_history.load_latest_statuses(LOCAL_TENANT_ID, document, up_to_version=1)
+
+        for extra in ([], [this_run]):
+            from_query = build_checklist("pricing", 1, requirements, [*loaded, *extra])
+            from_history = build_checklist("pricing", 1, requirements, [*whole_history, *extra])
+            assert from_query == from_history
+
+
+def test_two_requirements_of_one_sentence_keep_their_ids_when_the_model_drops_the_first(store):
+    sentence = "Users can export reports and admins can delete them."
+    export = make_requirement("REQ-001", text="Users can export reports.", quote=sentence)
+    delete = make_requirement("REQ-002", text="Only admins can delete reports.", quote=sentence)
+    set_id = save_version(store, sentence, [export, delete])
+    store.save_requirement_decisions(
+        LOCAL_TENANT_ID,
+        set_id,
+        [
+            RequirementDecision(requirement=export, decision="accepted"),
+            RequirementDecision(requirement=delete, decision="accepted"),
+        ],
+        decided_by="pm",
+        source="cli",
+    )
+
+    # A new extraction numbers from REQ-001 again and returns only the second requirement.
+    save_version(store, sentence + "\nMore.\n", [delete.model_copy(update={"req_id": "REQ-001"})])
+
+    review_state = store.load_document_review(LOCAL_TENANT_ID, DOCUMENT)
+    assert review_state is not None
+    review = review_newest_version(review_state)
+    assert [(item.req_id, item.text) for item in review.accepted] == [("REQ-002", delete.text)]
+    assert [(item.req_id, item.text) for item in review.lost] == [("REQ-001", export.text)]
+
+
+def test_a_rejected_requirement_the_model_dropped_and_read_anew_is_not_asked_again(store):
+    set_id = save_version(store, VERSION_1_TEXT, [BIG_ORDERS, GIFT_CARDS])
+    store.save_requirement_decisions(
+        LOCAL_TENANT_ID,
+        set_id,
+        [RequirementDecision(requirement=GIFT_CARDS, decision="not_a_requirement")],
+        decided_by="pm",
+        source="cli",
+    )
+    save_version(store, VERSION_1_TEXT + "Two.\n", [BIG_ORDERS])
+    new_reading = GIFT_CARDS.model_copy(update={"text": "No discount on gift cards."})
+
+    save_version(store, VERSION_1_TEXT + "Three.\n", [BIG_ORDERS, new_reading])
+
+    review_state = store.load_document_review(LOCAL_TENANT_ID, DOCUMENT)
+    assert review_state is not None
+    review = review_newest_version(review_state)
+    assert [item.req_id for item in review.not_a_requirement] == ["REQ-002"]
+    assert [item.req_id for item in review.waiting] == ["REQ-001"]

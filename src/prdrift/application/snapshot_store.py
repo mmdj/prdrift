@@ -48,6 +48,11 @@ class RepositoryKey(BaseModel, frozen=True):
     # "owner/name", for people; it changes on a rename.
     full_name: str
 
+    @property
+    def identity(self) -> str:
+        """Return the name of the repository that survives a rename, such as "github/11"."""
+        return f"{self.host}/{self.external_id}"
+
 
 class DocumentKey(BaseModel, frozen=True):
     """Which source document a snapshot is a version of (ADR-0017)."""

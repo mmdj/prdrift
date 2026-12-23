@@ -90,6 +90,7 @@ class StatusHistory(UnusedRunHistory):
 def judge(req_id, status, pull_request_number=5, is_merged=True):
     return JudgedStatus(
         status=RequirementStatus(req_id=req_id, status=status, reason="why"),
+        repository="github/11",
         pull_request_number=pull_request_number,
         is_merged=is_merged,
         run_id="a" * 32,

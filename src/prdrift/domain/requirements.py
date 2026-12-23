@@ -156,55 +156,60 @@ def read_requirement_number(req_id: str) -> int:
     return int(req_id.removeprefix("REQ-"))
 
 
+def find_unused_id(candidates: list[Requirement], used_ids: set[str]) -> str | None:
+    """Return the id of the first candidate whose id no new requirement has taken, or None."""
+    for candidate in candidates:
+        if candidate.req_id not in used_ids:
+            return candidate.req_id
+    return None
+
+
 def carry_over_requirement_ids(
     previous_requirements: list[Requirement],
     new_requirements: list[Requirement],
     next_number: int,
 ) -> tuple[list[Requirement], int]:
-    """Give new requirements the ids of the previous version by quote_key (ADR-0014, point 4).
+    """Give new requirements the ids they had before, by quote_key (ADR-0014, point 4).
 
-    A requirement whose quote_key is in the previous set keeps that requirement's id; any other
+    A requirement whose quote_key is in the previous list keeps that requirement's id; any other
     requirement gets the next free number, in document order. Returns the renumbered requirements
     and the next free number after them. next_number must be above every number ever given in the
     document: then a removed requirement's number is never given again.
+
+    One sentence can hold two requirements. Those with an unchanged text take their own ids first,
+    so an id does not move to the other rule when the model drops one of them. The rest are new
+    readings and take the ids that are left, in the order of the previous list. An id may be in the
+    list more than once, with every reading of it that is known; it is given once.
     """
-    # A list per key, in document order: one sentence can hold two requirements, and two such
-    # requirements in the new version take the two old ids in the same order.
-    previous_ids_by_key: dict[str, list[str]] = {}
-    for requirement in previous_requirements:
-        previous_ids_by_key.setdefault(requirement.quote_key, []).append(requirement.req_id)
+    previous_by_key: dict[str, list[Requirement]] = {}
+    for previous in previous_requirements:
+        previous_by_key.setdefault(previous.quote_key, []).append(previous)
+
+    used_ids: set[str] = set()
+    id_by_position: dict[int, str] = {}
+    for position, requirement in enumerate(new_requirements):
+        same_text = [
+            previous
+            for previous in previous_by_key.get(requirement.quote_key, [])
+            if previous.text == requirement.text
+        ]
+        req_id = find_unused_id(same_text, used_ids)
+        if req_id is not None:
+            id_by_position[position] = req_id
+            used_ids.add(req_id)
 
     renumbered = []
-    for requirement in new_requirements:
-        unused_previous_ids = previous_ids_by_key.get(requirement.quote_key, [])
-        if unused_previous_ids:
-            req_id = unused_previous_ids.pop(0)
-        else:
+    for position, requirement in enumerate(new_requirements):
+        req_id = id_by_position.get(position)
+        if req_id is None:
+            same_quote = previous_by_key.get(requirement.quote_key, [])
+            req_id = find_unused_id(same_quote, used_ids)
+        if req_id is None:
             req_id = format_requirement_id(next_number)
             next_number += 1
+        used_ids.add(req_id)
         renumbered.append(requirement.model_copy(update={"req_id": req_id}))
     return renumbered, next_number
-
-
-def choose_previous_requirements(
-    accepted_requirements: list[Requirement], last_stored_requirements: list[Requirement]
-) -> list[Requirement]:
-    """Return the requirements a new version takes its ids from: the accepted ones first.
-
-    The accepted requirements are what people know and what statuses refer to (F-04), so their
-    ids win. The last stored set adds the ids of requirements that nobody has decided yet, so they
-    keep their numbers too. An id follows one quote_key, so the two lists never give one id to two
-    different requirements; each id is kept once, because one requirement may have been accepted
-    in two readings.
-    """
-    previous_requirements = []
-    seen_ids = set()
-    for requirement in accepted_requirements + last_stored_requirements:
-        if requirement.req_id in seen_ids:
-            continue
-        seen_ids.add(requirement.req_id)
-        previous_requirements.append(requirement)
-    return previous_requirements
 
 
 def make_content_hash(requirement: Requirement) -> str:

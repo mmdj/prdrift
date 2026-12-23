@@ -25,6 +25,7 @@ def make_judged_status(
         status=RequirementStatus(
             req_id=req_id, status="DONE", reason="Because.", diff_quote=diff_quote
         ),
+        repository="github/11",
         pull_request_number=12,
         is_merged=is_merged,
         run_id="run-a",

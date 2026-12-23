@@ -83,6 +83,12 @@ IMPORT_BATCH_SIZE = 500
 SHA256_HEX_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
+# How many statuses load_latest_statuses() returns per requirement id and kind (decisive or not). The
+# comment of a run adds that run, which is not stored yet and replaces the status of its own PR; the
+# second status is then the one of the next PR.
+STATUSES_KEPT_PER_KIND = 2
+
+
 def open_session(bind: Engine | Connection) -> Session:
     """Return a new Session; inside a test's transaction it works in a SAVEPOINT."""
     # The same rule as PostgresSnapshotStore.open_session(): a failed write rolls back only its own
@@ -643,7 +649,7 @@ class PostgresRunHistory:
     def load_latest_statuses(
         self, tenant_id: str, document: DocumentKey, up_to_version: int
     ) -> list[JudgedStatus]:
-        """Return per requirement id the latest decisive and the latest other status, one query."""
+        """Return the latest statuses per requirement id, from the newest run of each PR."""
         query = make_latest_statuses_query(tenant_id, document, up_to_version)
         with open_session(self.bind) as session:
             rows = session.execute(query).all()
@@ -655,6 +661,9 @@ class PostgresRunHistory:
                     reason=row.reason,
                     diff_quote=row.diff_quote,
                 ),
+                repository=RepositoryKey(
+                    host=row.host, external_id=row.external_id, full_name=row.full_name
+                ).identity,
                 pull_request_number=row.pull_request_number,
                 is_merged=row.is_merged,
                 # The column keeps a uuid; the rest of the code uses its 32 hex characters.
@@ -670,31 +679,37 @@ def make_latest_statuses_query(
 ) -> Select[Any]:
     """Return the SELECT behind load_latest_statuses(): one query for the whole document.
 
-    One query, not one per requirement (no N+1): row_number() ranks the statuses of each
-    (requirement id, decisive or not) pair from the newest run down, and only the first of each
-    pair comes back. Every table is filtered by tenant_id. The merge table is joined with LEFT
+    One query, not one per requirement (no N+1), with the two steps of choose_shown_statuses() in
+    domain/checklist.py: the first row_number() finds the newest run of each PR per requirement id,
+    the second ranks what is left per (requirement id, decisive or not). Every table is filtered by tenant_id. The merge table is joined with LEFT
     JOIN, so a PR without a merge row (open or abandoned) still gives its statuses.
     """
-    is_decisive = RequirementStatusRow.status.in_(DECISIVE_STATUSES)
-    rank = (
+    rank_in_pull_request = (
         func.row_number()
         .over(
-            partition_by=(RequirementRow.req_id, is_decisive),
+            partition_by=(
+                RequirementRow.req_id,
+                AnalysisRunRow.repository_id,
+                AnalysisRunRow.pull_request_number,
+            ),
             order_by=(AnalysisRunRow.finished_at.desc(), AnalysisRunRow.run_id.desc()),
         )
-        .label("rank")
+        .label("rank_in_pull_request")
     )
-    ranked_statuses = (
+    judged_statuses = (
         select(
             RequirementRow.req_id,
             RequirementStatusRow.status,
             RequirementStatusRow.reason,
             RequirementStatusRow.diff_quote,
+            RepositoryRow.host,
+            RepositoryRow.external_id,
+            RepositoryRow.full_name,
             AnalysisRunRow.pull_request_number,
             AnalysisRunRow.run_id,
             AnalysisRunRow.finished_at,
             PullRequestMergeRow.merged_at.is_not(None).label("is_merged"),
-            rank,
+            rank_in_pull_request,
         )
         .select_from(RequirementStatusRow)
         .join(
@@ -716,6 +731,13 @@ def make_latest_statuses_query(
             and_(
                 AnalysisRunRow.tenant_id == RunDocumentCheckRow.tenant_id,
                 AnalysisRunRow.run_id == RunDocumentCheckRow.run_id,
+            ),
+        )
+        .join(
+            RepositoryRow,
+            and_(
+                RepositoryRow.tenant_id == AnalysisRunRow.tenant_id,
+                RepositoryRow.id == AnalysisRunRow.repository_id,
             ),
         )
         .join(
@@ -752,9 +774,25 @@ def make_latest_statuses_query(
         )
         .subquery()
     )
+    rank_among_pull_requests = (
+        func.row_number()
+        .over(
+            partition_by=(
+                judged_statuses.c.req_id,
+                judged_statuses.c.status.in_(DECISIVE_STATUSES),
+            ),
+            order_by=(judged_statuses.c.finished_at.desc(), judged_statuses.c.run_id.desc()),
+        )
+        .label("rank_among_pull_requests")
+    )
+    ranked_statuses = (
+        select(judged_statuses, rank_among_pull_requests)
+        .where(judged_statuses.c.rank_in_pull_request == 1)
+        .subquery()
+    )
     return (
         select(ranked_statuses)
-        .where(ranked_statuses.c.rank == 1)
+        .where(ranked_statuses.c.rank_among_pull_requests <= STATUSES_KEPT_PER_KIND)
         .order_by(ranked_statuses.c.req_id, ranked_statuses.c.finished_at)
     )
 

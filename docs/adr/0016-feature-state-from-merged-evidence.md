@@ -20,6 +20,12 @@ holes:
   requirements. "What was done before" is a query by repository and document.
 - Feature state of a requirement = its latest `DONE` or `CONTRADICTED` from a **merged** PR, ordered
   by merge time. No other status changes it.
+- **Inside one PR only its newest run counts** (owner, 2026-12-23, DRIFT-97): if push 1 gave `DONE` and
+  push 2 of the same PR removed the code and gave `MISSING`, the PR says `MISSING`. PRs are compared
+  after that, so a later PR that does not touch the feature still does not hide a `DONE` of another PR.
+  "Newest run" is taken per requirement: the newest run of the PR that judged it. A PR is the
+  repository and the number together, because two repositories may check one document. The checklist
+  (F-45) uses this rule today, in `domain/checklist.py` and in the SQL query, for open PRs too.
 - A merged PR is recorded in `pull_request_merges` from the `closed` delivery with `merged: true`.
   That delivery starts no paid check.
 - A `DONE` keeps evidence: file, symbol, verbatim quote, head sha. Line numbers are for links only,

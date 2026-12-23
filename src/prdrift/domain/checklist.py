@@ -4,13 +4,13 @@ The checklist is a generated view, never a source of truth: it is built again fr
 requirement set and the statuses of finished runs every time someone asks for it, and nobody edits
 it by hand. Pure domain code: no I/O, the caller loads the requirements and the statuses.
 
-The status shown is chosen as the feature state is (ADR-0016): a DONE or CONTRADICTED always wins
-over the other statuses, because only these two say what the code does. A later PR that does not
-touch a requirement (MISSING, or NOT_IN_THIS_PR set by a person) must not hide that it was done.
-Inside each of the two groups the newest finished run across all PRs of the document wins, and two
-runs that finished at the same time are ordered by run id, so the same data always gives the same
-checklist. Which runs count
-is decided by the caller when it loads the statuses: today every published run of every PR, open
+The status shown is chosen in two steps (ADR-0016). First, only the newest run of each PR counts: a
+later push of the same PR may have removed the code an earlier push was DONE for. Then the PRs are
+compared: a DONE or CONTRADICTED wins over the other statuses, because only these two say what the
+code does. A later PR that does not touch a requirement (MISSING, or NOT_IN_THIS_PR set by a person)
+must not hide that another PR did it. Inside each of the two groups the newest run wins, and two runs
+that finished at the same time are ordered by run id, so the same data always gives the same
+checklist. Which runs count is decided by the caller when it loads the statuses: today every published run of every PR, open
 ones too, so a PR sees its own check in the checklist at once. ADR-0016 counts only merged PRs for
 the feature state, so each status says whether its PR is merged, and the checklist shows it.
 """
@@ -50,6 +50,9 @@ class JudgedStatus:
     """One status a finished run gave to one requirement, with the run it came from."""
 
     status: RequirementStatus
+    # Which repository the PR is in: the host and its own id ("github/11"). Two repositories may
+    # check the same document, and each has its own PR 7.
+    repository: str
     pull_request_number: int
     # True when the PR is merged into its base branch now; False for an open or abandoned PR.
     is_merged: bool
@@ -121,35 +124,40 @@ def shorten_quote(text: str) -> str:
 def choose_shown_statuses(
     judged_statuses: Iterable[JudgedStatus], req_ids: set[str]
 ) -> dict[str, JudgedStatus]:
-    """Return the status to show per requirement id, only for the ids given (see is_preferred).
+    """Return the status to show per requirement id, only for the ids given.
 
+    The newest run of each PR first, then the best of these over all PRs (rank_judged_status()).
     A status of a requirement that is not in the approved version is dropped: the requirement was
     removed or replaced, and its old status says nothing about the current list.
     """
-    shown_statuses: dict[str, JudgedStatus] = {}
+    newest_by_pull_request: dict[tuple[str, str, int], JudgedStatus] = {}
     for judged_status in judged_statuses:
         req_id = judged_status.status.req_id
         if req_id not in req_ids:
             continue
-        current = shown_statuses.get(req_id)
-        if current is None or is_preferred(judged_status, current):
+        key = (req_id, judged_status.repository, judged_status.pull_request_number)
+        newest = newest_by_pull_request.get(key)
+        if newest is None or rank_run(judged_status) > rank_run(newest):
+            newest_by_pull_request[key] = judged_status
+
+    shown_statuses: dict[str, JudgedStatus] = {}
+    for judged_status in newest_by_pull_request.values():
+        req_id = judged_status.status.req_id
+        shown = shown_statuses.get(req_id)
+        if shown is None or rank_judged_status(judged_status) > rank_judged_status(shown):
             shown_statuses[req_id] = judged_status
     return shown_statuses
 
 
-def rank_judged_status(judged_status: JudgedStatus) -> tuple[bool, datetime, str]:
-    """Return the sort key of a status: decisive first, then the finish time, then the run id."""
+def rank_run(judged_status: JudgedStatus) -> tuple[datetime, str]:
+    """Return the sort key of the run a status came from: the finish time, then the run id."""
+    return (judged_status.finished_at, judged_status.run_id)
+
+
+def rank_judged_status(judged_status: JudgedStatus) -> tuple[bool, tuple[datetime, str]]:
+    """Return the sort key between PRs: DONE and CONTRADICTED first, then the newest run."""
     is_decisive = judged_status.status.status in DECISIVE_STATUSES
-    return (is_decisive, judged_status.finished_at, judged_status.run_id)
-
-
-def is_preferred(candidate: JudgedStatus, current: JudgedStatus) -> bool:
-    """Return True when the candidate should be shown instead of the current status.
-
-    A DONE or CONTRADICTED beats any other status, also a newer one (ADR-0016). Between two
-    statuses of the same kind the later run wins; on the same finish time, the higher run id.
-    """
-    return rank_judged_status(candidate) > rank_judged_status(current)
+    return (is_decisive, rank_run(judged_status))
 
 
 def read_requirement_number(req_id: str) -> int:

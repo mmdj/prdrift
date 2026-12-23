@@ -29,12 +29,14 @@ def make_judged_status(
     finished_at: datetime = FIRST_FINISH,
     diff_quote: str | None = None,
     is_merged: bool = True,
+    repository: str = "github/11",
 ) -> JudgedStatus:
     """Return one status of a finished run."""
     return JudgedStatus(
         status=RequirementStatus(
             req_id=req_id, status=status, reason="Because.", diff_quote=diff_quote
         ),
+        repository=repository,
         pull_request_number=pull_request_number,
         is_merged=is_merged,
         run_id=run_id,
@@ -141,6 +143,51 @@ def test_a_later_status_of_another_kind_does_not_hide_a_done(later_status):
         assert item.status == "DONE"
         assert item.source is not None
         assert item.source.pull_request_number == 1
+
+
+@pytest.mark.parametrize("is_merged", [False, True])
+@pytest.mark.parametrize("later_status", ["MISSING", "NEEDS_DECISION", "NOT_VERIFIED"])
+def test_a_newer_run_of_the_same_pull_request_replaces_its_done(later_status, is_merged):
+    # Push 1 wrote the code, push 2 of the same PR removed it.
+    first_push = make_judged_status(status="DONE", run_id="run-z", is_merged=is_merged)
+    second_push = make_judged_status(
+        status=later_status,
+        run_id="run-a",
+        finished_at=FIRST_FINISH + timedelta(hours=1),
+        is_merged=is_merged,
+    )
+
+    for statuses in ([first_push, second_push], [second_push, first_push]):
+        item = build_checklist("pricing", 1, [make_requirement()], statuses).items[0]
+        assert item.status == later_status
+
+
+def test_a_done_of_another_pull_request_is_shown_after_this_one_removed_its_code():
+    other_done = make_judged_status(status="DONE", pull_request_number=3)
+    first_push = make_judged_status(
+        status="DONE", pull_request_number=7, finished_at=FIRST_FINISH + timedelta(hours=1)
+    )
+    second_push = make_judged_status(
+        status="MISSING", pull_request_number=7, finished_at=FIRST_FINISH + timedelta(hours=2)
+    )
+
+    statuses = [other_done, first_push, second_push]
+    item = build_checklist("pricing", 1, [make_requirement()], statuses).items[0]
+
+    assert item.status == "DONE"
+    assert item.source is not None
+    assert item.source.pull_request_number == 3
+
+
+def test_the_same_number_in_another_repository_is_another_pull_request():
+    done = make_judged_status(status="DONE", repository="github/11")
+    missing = make_judged_status(
+        status="MISSING", repository="github/12", finished_at=FIRST_FINISH + timedelta(hours=1)
+    )
+
+    item = build_checklist("pricing", 1, [make_requirement()], [done, missing]).items[0]
+
+    assert item.status == "DONE"
 
 
 def test_a_later_contradicted_replaces_a_done():

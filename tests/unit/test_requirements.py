@@ -8,7 +8,6 @@ from prdrift.domain.requirements import (
     MAX_MARKED_TEXT_LENGTH,
     assign_requirement_ids,
     carry_over_requirement_ids,
-    choose_previous_requirements,
     collapse_whitespace,
     format_requirement_id,
     make_content_hash,
@@ -335,32 +334,50 @@ def test_requirement_number_is_read_back_from_its_id():
     assert format_requirement_id(7) == "REQ-007"
 
 
-def test_previous_requirements_are_the_accepted_ones_then_the_undecided_ones():
-    accepted = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-002", quote="b")]
-    last_stored = [make_requirement("REQ-001", quote="a"), make_requirement("REQ-003", quote="c")]
-
-    previous = choose_previous_requirements(accepted, last_stored)
-
-    assert [item.req_id for item in previous] == ["REQ-001", "REQ-002", "REQ-003"]
-
-
-def test_an_id_accepted_in_two_readings_is_given_once():
-    # Both readings of one quote were accepted over time; carrying both over would give the id
-    # twice to a new version with two requirements on that quote.
-    accepted = [
+def test_an_id_known_in_two_readings_is_given_once():
+    previous = [
         make_requirement("REQ-001", text="First reading.", quote="a"),
         make_requirement("REQ-001", text="Second reading.", quote="a"),
     ]
+    new = [
+        make_requirement("REQ-001", text="Second reading.", quote="a"),
+        make_requirement("REQ-002", text="Another rule.", quote="a"),
+    ]
 
-    previous = choose_previous_requirements(accepted, [])
+    renumbered, next_number = carry_over_requirement_ids(previous, new, next_number=2)
 
-    assert [item.text for item in previous] == ["First reading."]
+    assert ids_of(renumbered) == ["REQ-001", "REQ-002"]
+    assert next_number == 3
 
 
-def test_without_accepted_requirements_the_last_stored_set_gives_the_ids():
-    last_stored = [make_requirement("REQ-001", quote="a")]
+def test_the_id_follows_the_text_when_the_model_drops_the_first_of_two_requirements():
+    previous = [
+        make_requirement("REQ-001", text="Users can export.", quote="a"),
+        make_requirement("REQ-002", text="Admins can delete.", quote="a"),
+    ]
+    new = [make_requirement("REQ-001", text="Admins can delete.", quote="a")]
 
-    assert choose_previous_requirements([], last_stored) == last_stored
+    renumbered, next_number = carry_over_requirement_ids(previous, new, next_number=3)
+
+    assert ids_of(renumbered) == ["REQ-002"]
+    assert next_number == 3
+
+
+def test_a_new_reading_takes_the_id_its_unchanged_neighbour_left():
+    previous = [
+        make_requirement("REQ-001", text="Users can export.", quote="a"),
+        make_requirement("REQ-002", text="Admins can delete.", quote="a"),
+    ]
+    # The new reading stands first, but REQ-002 already belongs to the unchanged text.
+    new = [
+        make_requirement("REQ-001", text="Reports can be exported.", quote="a"),
+        make_requirement("REQ-002", text="Admins can delete.", quote="a"),
+        make_requirement("REQ-003", text="Reports can be shared.", quote="a"),
+    ]
+
+    renumbered, _ = carry_over_requirement_ids(previous, new, next_number=3)
+
+    assert ids_of(renumbered) == ["REQ-001", "REQ-002", "REQ-003"]
 
 
 def test_the_content_hash_ignores_the_id_and_the_anchor():

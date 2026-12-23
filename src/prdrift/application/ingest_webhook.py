@@ -757,6 +757,7 @@ def build_checks_comment(
         run_history=storage.run_history,
         tenant_id=tenant_id,
         run_id=run_id,
+        repository=repository,
         pull_request_number=pull_request_number,
     )
     retrieved_code_summary = None
@@ -821,6 +822,7 @@ def build_checklist_sections(
     run_history: RunHistory | None,
     tenant_id: str,
     run_id: str,
+    repository: RepositoryKey,
     pull_request_number: int,
 ) -> list[ChecklistSection]:
     """Return the living checklist of every checked document that has an approved list (F-45).
@@ -853,6 +855,7 @@ def build_checklist_sections(
             this_run_statuses = [
                 JudgedStatus(
                     status=requirement_status,
+                    repository=repository.identity,
                     pull_request_number=pull_request_number,
                     is_merged=False,
                     run_id=run_id,

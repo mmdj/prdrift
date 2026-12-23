@@ -52,6 +52,7 @@ FINISHED_AT = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
 def make_judged_status(req_id, status, pull_request_number, is_merged=True, quote=None):
     return JudgedStatus(
         status=RequirementStatus(req_id=req_id, status=status, reason="why", diff_quote=quote),
+        repository="github/11",
         pull_request_number=pull_request_number,
         is_merged=is_merged,
         run_id="b" * 32,
@@ -426,6 +427,7 @@ def test_the_cut_note_names_the_command_only_for_a_registered_document():
         run_history=StatusHistory(),
         tenant_id="local",
         run_id="run-1",
+        repository=REPOSITORY_KEY,
         pull_request_number=NUMBER,
     )
 

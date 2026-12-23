@@ -175,10 +175,12 @@ class RunHistory(Protocol):
     def load_latest_statuses(
         self, tenant_id: str, document: DocumentKey, up_to_version: int
     ) -> list[JudgedStatus]:
-        """Return what the living checklist needs: at most two statuses per requirement id.
+        """Return what the living checklist needs: at most four statuses per requirement id.
 
-        Per requirement id, the latest DONE or CONTRADICTED and the latest other status, from the
-        published runs of every PR that checked a version of the document up to this one; "latest"
-        is the finish time, then the higher run id. domain/checklist.py chooses which one to show.
+        Only the newest published run of each PR counts, among the runs that checked a version of
+        the document up to this one. Per requirement id: the two latest DONE or CONTRADICTED and
+        the two latest other statuses; "latest" is the finish time, then the higher run id. Two and
+        not one, because the caller may add a newer run of one PR, which replaces that PR's status
+        here, and then the next PR must still be known. domain/checklist.py chooses which to show.
         """
         ...

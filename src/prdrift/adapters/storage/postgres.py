@@ -76,7 +76,6 @@ from prdrift.domain.models import (
 from prdrift.domain.requirement_review import find_latest_decisions
 from prdrift.domain.requirements import (
     carry_over_requirement_ids,
-    choose_previous_requirements,
     make_content_hash,
     read_requirement_number,
     validate_stored_requirement,
@@ -1293,18 +1292,18 @@ class PostgresSnapshotStore:
         )
         return session.scalar(query)
 
-    def load_accepted_requirements(
+    def load_decided_requirements(
         self, session: Session, tenant_id: str, document_id: int
     ) -> list[Requirement]:
-        """Return the requirements whose latest decision is "accepted", oldest decision first."""
+        """Return every requirement a person decided on: the accepted ones first, then the rest."""
         latest_decisions = find_latest_decisions(
             self.load_decisions(session, tenant_id, document_id)
         )
-        return [
-            decision.requirement
-            for decision in latest_decisions.values()
-            if decision.decision == "accepted"
-        ]
+        # sorted() keeps the order inside each group: the oldest decision first.
+        accepted_first = sorted(
+            latest_decisions.values(), key=lambda decision: decision.decision != "accepted"
+        )
+        return [decision.requirement for decision in accepted_first]
 
     def load_set_requirements(
         self, session: Session, tenant_id: str, set_row: RequirementSetRow | None
@@ -1361,13 +1360,13 @@ class PostgresSnapshotStore:
         # document of the tenant (a copy under a new name): it gets its own rows and ids, so the
         # next version of this document has a previous set to carry the ids over from.
 
-        accepted_requirements = self.load_accepted_requirements(session, tenant_id, document_row.id)
+        decided_requirements = self.load_decided_requirements(session, tenant_id, document_row.id)
         last_stored_row = self.find_newest_set_row(session, tenant_id, document_row.id)
         last_stored_requirements = self.load_set_requirements(session, tenant_id, last_stored_row)
-        # The accepted ids first, then those nobody has decided yet (ADR-0014, ADR-0018).
-        previous_requirements = choose_previous_requirements(
-            accepted_requirements, last_stored_requirements
-        )
+        # The accepted ids first: people know them and statuses refer to them. A rejected one keeps
+        # its id too, so a new reading of it is recognised and not asked again. Then the ids of
+        # requirements nobody has decided yet (ADR-0014, ADR-0018).
+        previous_requirements = decided_requirements + last_stored_requirements
         next_free_number = self.find_next_free_number(session, tenant_id, document_row)
         requirements, next_free_number = carry_over_requirement_ids(
             previous_requirements, requirement_set.requirements, next_free_number

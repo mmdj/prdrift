@@ -3,7 +3,8 @@
 A decision belongs to the content of one requirement (make_content_hash()). A person's decision
 stays in force while its quote is in the PRD: the same content in a later version needs no
 question, and a new reading of an unchanged quote, or a requirement the model dropped, does not
-undo it. Only quotes nobody has decided on are asked.
+undo it. One sentence can hold several requirements, so a new reading is matched by the quote and
+the id together: carry_over_requirement_ids() keeps the id of a requirement between versions.
 """
 
 from prdrift.domain.grounding import is_quote_in_source
@@ -33,19 +34,29 @@ def find_latest_decisions(
     return latest_decisions
 
 
-def group_decisions_by_quote(
+def find_decisions_in_force(
     latest_decisions: dict[tuple[str, str], RequirementDecision],
-) -> dict[str, list[RequirementDecision]]:
-    """Return the latest decisions of every quote, the most recent first."""
-    by_quote: dict[str, list[RequirementDecision]] = {}
-    for decision in reversed(list(latest_decisions.values())):
-        by_quote.setdefault(decision.requirement.quote_key, []).append(decision)
-    return by_quote
+) -> dict[tuple[str, str], RequirementDecision]:
+    """Return the most recent decision per (quote_key, requirement id).
+
+    A person may have accepted two readings of one requirement over time. Both have the same id,
+    and only the later one is in force. Two requirements of one sentence have two ids.
+    """
+    # The decisions come oldest first, so a later one replaces an earlier one with the same key.
+    return {
+        make_requirement_key(decision.requirement): decision
+        for decision in latest_decisions.values()
+    }
+
+
+def make_requirement_key(requirement: Requirement) -> tuple[str, str]:
+    """Return what tells a requirement from every other one: its quote_key and its id."""
+    return (requirement.quote_key, requirement.req_id)
 
 
 def keep_reading_in_force(decided: Requirement, newest: Requirement) -> Requirement:
-    """Return the decided content with the id and anchor of the newest extraction."""
-    return decided.model_copy(update={"req_id": newest.req_id, "anchor_id": newest.anchor_id})
+    """Return the decided content with the anchor of the newest extraction."""
+    return decided.model_copy(update={"anchor_id": newest.anchor_id})
 
 
 def review_requirements(
@@ -55,10 +66,9 @@ def review_requirements(
 ) -> RequirementReview:
     """Return which requirements are accepted, waiting, read anew or lost, given the decisions."""
     latest_decisions = find_latest_decisions(decisions)
-    decisions_by_quote = group_decisions_by_quote(latest_decisions)
-    # Contents decided already and matched by a newest requirement, so a second requirement on the
-    # same quote (one sentence, two obligations) is not paired with the same decision.
-    used_contents: set[tuple[str, str]] = set()
+    decisions_in_force = find_decisions_in_force(latest_decisions)
+    # Decided requirements the newest extraction still has; the accepted ones left over are lost.
+    found_keys: set[tuple[str, str]] = set()
 
     accepted = []
     not_a_requirement = []
@@ -69,7 +79,7 @@ def review_requirements(
         if decision is None:
             unmatched.append(requirement)
             continue
-        used_contents.add(content_key)
+        found_keys.add(make_requirement_key(decision.requirement))
         if decision.decision == "accepted":
             accepted.append(requirement)
         else:
@@ -78,10 +88,13 @@ def review_requirements(
     new = []
     new_readings = []
     for requirement in unmatched:
-        decision = take_unused_decision(decisions_by_quote, requirement.quote_key, used_contents)
+        requirement_key = make_requirement_key(requirement)
+        decision = decisions_in_force.get(requirement_key)
         if decision is None:
             new.append(requirement)
-        elif decision.decision == "accepted":
+            continue
+        found_keys.add(requirement_key)
+        if decision.decision == "accepted":
             # The quote is unchanged, so the PRD did not change here: the model reads it anew.
             in_force = keep_reading_in_force(decision.requirement, requirement)
             new_readings.append(RewordedRequirement(before=in_force, after=requirement))
@@ -92,53 +105,28 @@ def review_requirements(
         accepted=accepted,
         new=new,
         new_readings=new_readings,
-        lost=find_lost_requirements(
-            newest_requirements, latest_decisions, used_contents, snapshot_markdown
-        ),
+        lost=find_lost_requirements(decisions_in_force, found_keys, snapshot_markdown),
         not_a_requirement=not_a_requirement,
         document_order=[requirement.req_id for requirement in newest_requirements],
     )
 
 
-def take_unused_decision(
-    decisions_by_quote: dict[str, list[RequirementDecision]],
-    quote_key: str,
-    used_contents: set[tuple[str, str]],
-) -> RequirementDecision | None:
-    """Return the most recent decision on this quote no other requirement uses yet, and mark it."""
-    for decision in decisions_by_quote.get(quote_key, []):
-        content_key = (quote_key, make_content_hash(decision.requirement))
-        if content_key not in used_contents:
-            used_contents.add(content_key)
-            return decision
-    return None
-
-
 def find_lost_requirements(
-    newest_requirements: list[Requirement],
-    latest_decisions: dict[tuple[str, str], RequirementDecision],
-    used_contents: set[tuple[str, str]],
+    decisions_in_force: dict[tuple[str, str], RequirementDecision],
+    found_keys: set[tuple[str, str]],
     snapshot_markdown: str,
 ) -> list[Requirement]:
     """Return accepted requirements the newest extraction dropped although the PRD still has them.
 
     A quote that is gone from the snapshot means the PRD removed the requirement: nothing to ask.
     A quote that is still there means the model lost it: it stays checked, and a person is told.
+    This also holds when another requirement of the same sentence was found. The most recently
+    decided comes first: the order is a part of the check cache key, so it must stay the same.
     """
-    newest_quote_keys = {requirement.quote_key for requirement in newest_requirements}
-    lost = []
-    lost_quote_keys = set()
-    # The most recent decision of each quote first, so an older reading is never brought back.
-    for content_key, decision in reversed(list(latest_decisions.items())):
-        requirement = decision.requirement
-        quote_key = requirement.quote_key
-        if content_key in used_contents or quote_key in newest_quote_keys:
-            continue
-        if quote_key in lost_quote_keys:
-            continue
-        lost_quote_keys.add(quote_key)
-        if decision.decision != "accepted":
-            continue
-        if is_quote_in_source(requirement.quote, snapshot_markdown):
-            lost.append(requirement)
-    return lost
+    return [
+        decision.requirement
+        for requirement_key, decision in reversed(decisions_in_force.items())
+        if requirement_key not in found_keys
+        and decision.decision == "accepted"
+        and is_quote_in_source(decision.requirement.quote, snapshot_markdown)
+    ]

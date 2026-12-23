@@ -52,16 +52,14 @@ def test_a_new_reading_of_an_accepted_quote_keeps_the_accepted_one_checked():
     assert [requirement.text for requirement in review.checked] == ["Orders get 10% off."]
 
 
-def test_the_accepted_reading_keeps_the_id_and_anchor_of_the_new_extraction():
-    renumbered = DISCOUNT.model_copy(
-        update={"req_id": "REQ-009", "anchor_id": "p-0002", "text": "Another reading."}
-    )
+def test_the_accepted_reading_takes_the_anchor_of_the_new_extraction():
+    moved = DISCOUNT.model_copy(update={"anchor_id": "p-0002", "text": "Another reading."})
 
-    review = review_requirements([renumbered], [accept(DISCOUNT)], PRD_MARKDOWN)
+    review = review_requirements([moved], [accept(DISCOUNT)], PRD_MARKDOWN)
 
     [in_force] = review.checked
     assert (in_force.req_id, in_force.anchor_id, in_force.text) == (
-        "REQ-009",
+        "REQ-001",
         "p-0002",
         "Orders get 10% off.",
     )
@@ -187,3 +185,79 @@ def test_checked_requirements_follow_the_document_and_lost_ones_come_last():
         "REQ-003",
         "REQ-004",
     ]
+
+
+SENTENCE = "Users can export reports and admins can delete them."
+EXPORT = make_requirement("REQ-001", text="Users can export reports.", quote=SENTENCE)
+DELETE = make_requirement("REQ-002", text="Only admins can delete reports.", quote=SENTENCE)
+SHARE = make_requirement("REQ-003", text="Users can share reports.", quote=SENTENCE)
+
+
+def test_a_dropped_requirement_is_lost_although_its_sentence_gave_another_one():
+    review = review_requirements([EXPORT], [accept(EXPORT), accept(DELETE)], SENTENCE)
+
+    assert review.accepted == [EXPORT]
+    assert review.lost == [DELETE]
+    assert review.checked == [EXPORT, DELETE]
+
+
+def test_one_merged_reading_of_two_requirements_keeps_both_checked_under_their_ids():
+    merged = EXPORT.model_copy(update={"text": "Users export reports; admins delete them."})
+
+    review = review_requirements([merged], [accept(EXPORT), accept(DELETE)], SENTENCE)
+
+    assert review.checked == [EXPORT, DELETE]
+    assert review.new_readings[0].after == merged
+    assert review.lost == [DELETE]
+
+
+def test_of_three_requirements_in_one_sentence_each_dropped_one_is_lost():
+    decisions = [accept(EXPORT), accept(DELETE), accept(SHARE)]
+
+    review = review_requirements([DELETE], decisions, SENTENCE)
+
+    assert review.accepted == [DELETE]
+    # The most recently decided first: another order would change the check cache key.
+    assert [requirement.req_id for requirement in review.lost] == ["REQ-003", "REQ-001"]
+
+
+def test_a_lost_requirement_that_comes_back_is_accepted_without_a_question():
+    review = review_requirements([EXPORT, DELETE], [accept(EXPORT), accept(DELETE)], SENTENCE)
+
+    assert review.accepted == [EXPORT, DELETE]
+    assert not review.has_questions
+
+
+def test_an_undecided_requirement_does_not_take_the_decision_of_a_dropped_one():
+    # Nobody decided on DELETE yet: it must be asked, and EXPORT stays checked as lost.
+    review = review_requirements([DELETE], [accept(EXPORT)], SENTENCE)
+
+    assert review.waiting == [DELETE]
+    assert review.lost == [EXPORT]
+
+
+def test_a_new_reading_of_the_accepted_one_does_not_take_the_reject_of_its_neighbour():
+    new_reading = EXPORT.model_copy(update={"text": "Reports can be exported."})
+
+    review = review_requirements([new_reading], [accept(EXPORT), reject(DELETE)], SENTENCE)
+
+    assert review.checked == [EXPORT]
+    assert review.not_a_requirement == []
+
+
+def test_an_older_accepted_reading_is_not_reported_as_lost():
+    decisions = [accept(READING_A), accept(READING_B)]
+
+    review = review_requirements([READING_B], decisions, PRD_MARKDOWN)
+
+    assert review.accepted == [READING_B]
+    assert review.lost == []
+
+
+def test_the_same_requirement_extracted_twice_loses_nothing():
+    twin = DISCOUNT.model_copy(update={"req_id": "REQ-005"})
+
+    review = review_requirements([DISCOUNT, twin], [accept(DISCOUNT)], PRD_MARKDOWN)
+
+    assert review.accepted == [DISCOUNT, twin]
+    assert review.lost == []

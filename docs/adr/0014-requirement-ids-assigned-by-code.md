@@ -87,3 +87,8 @@ and they run out (nothing fits between `0010` and `0011`).
   keeps REQ-003 from v2. The last stored set alone gave b a new number, although the list people
   accepted calls it REQ-002 (owner decision 2026-11-20). An id follows one `quote_key`, so the two
   lists never give one id to two requirements; each id is taken once.
+- Done 2026-12-23 (DRIFT-97): two requirements with one quote take their old ids **by text first**, and
+  only new readings take the ids that are left, in order. By order alone, the id moved to the other
+  rule when the model dropped the first of the two. Rejected requirements keep their ids too, after
+  the accepted ones, so a new reading of one is recognised. `choose_previous_requirements()` is gone:
+  `carry_over_requirement_ids()` itself gives each id once.
