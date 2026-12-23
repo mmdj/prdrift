@@ -101,16 +101,16 @@ def is_code_quote_in_diff(quote: str, diff_code: str) -> bool:
     counts when its lines appear in the same order inside one file of the diff. Every line must
     still be real code: "Client(...)" inside a line is not found.
     """
-    if is_quote_in_source(quote, diff_code):
-        return True
     quote_lines = []
     for line in split_into_lines(quote):
         clean_line = normalise_quote(line)
         if clean_line and clean_line != ELLIPSIS_LINE:
             quote_lines.append(clean_line)
-    # A quote of only "..." lines quotes no code; with no lines, are_lines_in_order() says True.
+    # A quote of only "..." lines quotes no code, also when the diff has a "..." of its own.
     if not quote_lines:
         return False
+    if is_quote_in_source(quote, diff_code):
+        return True
     return any(
         are_lines_in_order(quote_lines, file_code) for file_code in split_diff_into_files(diff_code)
     )

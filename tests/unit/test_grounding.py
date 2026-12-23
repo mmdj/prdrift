@@ -262,6 +262,18 @@ def test_quote_without_a_real_code_line_is_not_found(quote):
     assert not is_code_quote_in_diff(quote, remove_diff_markers(WEBHOOK_DIFF))
 
 
+@pytest.mark.parametrize("quote", ["...", "\u2026", " ...\n\u2026\n"])
+@pytest.mark.parametrize("status", ["DONE", "CONTRADICTED"])
+def test_a_quote_of_only_ellipsis_proves_nothing_although_the_code_has_one(status, quote):
+    requirements = [make_requirement("REQ-001")]
+    diff = 'diff --git a/a.py b/a.py\n@@ -1 +1 @@\n+print("wait...")\n'
+    result = make_check_result(
+        RequirementStatus(req_id="REQ-001", status=status, reason="", diff_quote=quote)
+    )
+
+    assert "REQ-001" in find_status_problems(requirements, result, diff)
+
+
 def test_one_quote_line_cannot_match_one_code_line_twice():
     # Two quote lines need two code lines, even when both lines fit the same code line.
     quote = "body = bytearray()\nbody = bytearray()"

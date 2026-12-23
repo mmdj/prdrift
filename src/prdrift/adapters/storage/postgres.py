@@ -368,7 +368,7 @@ class RequirementRow(Base):
 class RequirementDecisionRow(Base):
     """A decision of a person on one requirement content (ADR-0018, INSERT only).
 
-    The latest row per (document, quote_key, content_hash) counts, so a person can change their
+    The latest row per (document, req_id, content_hash) counts, so a person can change their
     mind and the earlier rows stay for the audit.
     """
 

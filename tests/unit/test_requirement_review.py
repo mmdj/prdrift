@@ -254,10 +254,36 @@ def test_an_older_accepted_reading_is_not_reported_as_lost():
     assert review.lost == []
 
 
-def test_the_same_requirement_extracted_twice_loses_nothing():
+def test_a_second_copy_of_an_accepted_requirement_waits_and_loses_nothing():
+    # The copy has its own id, and nobody decided on that id yet.
     twin = DISCOUNT.model_copy(update={"req_id": "REQ-005"})
 
     review = review_requirements([DISCOUNT, twin], [accept(DISCOUNT)], PRD_MARKDOWN)
 
-    assert review.accepted == [DISCOUNT, twin]
+    assert review.accepted == [DISCOUNT]
+    assert review.waiting == [twin]
     assert review.lost == []
+
+
+def test_an_accepted_text_under_the_id_of_its_neighbour_does_not_double_that_id():
+    # REQ-001 is read anew, so the accepted text of REQ-001 came back with the id of REQ-002.
+    export_read_anew = EXPORT.model_copy(update={"text": "Reports can be exported."})
+    export_under_other_id = EXPORT.model_copy(update={"req_id": "REQ-002"})
+
+    review = review_requirements(
+        [export_read_anew, export_under_other_id], [accept(EXPORT), accept(DELETE)], SENTENCE
+    )
+
+    assert review.checked == [EXPORT, DELETE]
+    assert review.lost == []
+
+
+def test_a_stored_list_with_a_moved_id_keeps_both_accepted_requirements_checked():
+    # A list stored before ids followed the text: DELETE has the id of the dropped EXPORT.
+    delete_under_other_id = DELETE.model_copy(update={"req_id": "REQ-001"})
+
+    review = review_requirements(
+        [delete_under_other_id], [accept(EXPORT), accept(DELETE)], SENTENCE
+    )
+
+    assert review.checked == [EXPORT, DELETE]

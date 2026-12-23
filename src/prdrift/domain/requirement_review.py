@@ -1,6 +1,6 @@
 """Sort the requirements of a new version by the decisions a person made (ADR-0018). No I/O.
 
-A decision belongs to the content of one requirement (make_content_hash()). A person's decision
+A decision belongs to one requirement: its id and its content (make_decision_key()). A decision
 stays in force while its quote is in the PRD: the same content in a later version needs no
 question, and a new reading of an unchanged quote, or a requirement the model dropped, does not
 undo it. One sentence can hold several requirements, so a new reading is matched by the quote and
@@ -20,7 +20,7 @@ from prdrift.domain.requirements import make_content_hash
 def find_latest_decisions(
     decisions: list[RequirementDecision],
 ) -> dict[tuple[str, str], RequirementDecision]:
-    """Return the latest decision per (quote_key, content hash), the most recent one last.
+    """Return the latest decision per (requirement id, content hash), the most recent one last.
 
     Decisions come oldest first. A later decision on the same content replaces the earlier one
     (a person changed their mind) and moves to the end: a dict keeps the place where a key first
@@ -28,10 +28,20 @@ def find_latest_decisions(
     """
     latest_decisions: dict[tuple[str, str], RequirementDecision] = {}
     for decision in decisions:
-        content_key = (decision.requirement.quote_key, make_content_hash(decision.requirement))
-        latest_decisions.pop(content_key, None)
-        latest_decisions[content_key] = decision
+        decision_key = make_decision_key(decision.requirement)
+        latest_decisions.pop(decision_key, None)
+        latest_decisions[decision_key] = decision
     return latest_decisions
+
+
+def make_decision_key(requirement: Requirement) -> tuple[str, str]:
+    """Return what a decision is found by: the requirement id and the content hash.
+
+    The content alone is not enough. When one sentence holds several requirements, an accepted text
+    can come back under the id of its neighbour; accepted by content only, it would be checked
+    twice, and two different requirements would have one id.
+    """
+    return (requirement.req_id, make_content_hash(requirement))
 
 
 def find_decisions_in_force(
@@ -74,8 +84,7 @@ def review_requirements(
     not_a_requirement = []
     unmatched = []
     for requirement in newest_requirements:
-        content_key = (requirement.quote_key, make_content_hash(requirement))
-        decision = latest_decisions.get(content_key)
+        decision = latest_decisions.get(make_decision_key(requirement))
         if decision is None:
             unmatched.append(requirement)
             continue
