@@ -47,6 +47,15 @@ def test_quote_with_plain_quotes_is_found_in_typographic_source():
     assert is_quote_in_source('Orders marked "gift" ship free.', source)
 
 
+@pytest.mark.parametrize(
+    "hyphen", ["\N{HYPHEN}", "\N{NON-BREAKING HYPHEN}", "\N{HEBREW PUNCTUATION MAQAF}"]
+)
+def test_quote_with_another_kind_of_hyphen_is_found(hyphen):
+    # Seen in an eval run: the model copied a Hebrew sentence with a non-breaking hyphen before SMS.
+    source = "- \u05ea\u05d6\u05db\u05d5\u05e8\u05ea \u05d1-SMS."
+    assert is_quote_in_source(f"\u05ea\u05d6\u05db\u05d5\u05e8\u05ea \u05d1{hyphen}SMS.", source)
+
+
 def test_changed_word_ending_is_not_found():
     # "Order" instead of "Orders": the model rewrote the text, not just the case.
     assert not is_quote_in_source("Order with a total of 100 or more", PRD_EXCERPT)

@@ -8,30 +8,52 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from typing import Any
 
 from prdrift.domain.models import ExtractedRequirement, Requirement
 
 logger = logging.getLogger(__name__)
 
-# Characters that Word and other editors put in place of plain ones. \N{...} names each character,
-# because several of them look the same on screen.
-TYPOGRAPHY_FOLDING = str.maketrans(
-    {
-        "\N{LEFT-POINTING DOUBLE ANGLE QUOTATION MARK}": '"',
-        "\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}": '"',
-        "\N{LEFT DOUBLE QUOTATION MARK}": '"',
-        "\N{RIGHT DOUBLE QUOTATION MARK}": '"',
-        "\N{DOUBLE LOW-9 QUOTATION MARK}": '"',
-        "\N{LEFT SINGLE QUOTATION MARK}": "'",
-        "\N{RIGHT SINGLE QUOTATION MARK}": "'",
-        "\N{EN DASH}": "-",
-        "\N{EM DASH}": "-",
-        "\N{MINUS SIGN}": "-",
-        # Russian texts write the same word with or without the two dots over this letter.
-        "\N{CYRILLIC SMALL LETTER IO}": "\N{CYRILLIC SMALL LETTER IE}",
-    }
-)
+# Signs of typography that no Unicode category describes. \N{...} names each character, because
+# several of them look the same on screen.
+SPECIAL_TYPOGRAPHY = {
+    "\N{DOUBLE LOW-9 QUOTATION MARK}": '"',
+    "\N{SINGLE LOW-9 QUOTATION MARK}": "'",
+    # Hebrew writes them inside abbreviations; most keyboards give a plain quote instead.
+    "\N{HEBREW PUNCTUATION GERSHAYIM}": '"',
+    "\N{HEBREW PUNCTUATION GERESH}": "'",
+    "\N{MINUS SIGN}": "-",
+    "\N{HORIZONTAL ELLIPSIS}": "...",
+    # Russian texts write the same word with or without the two dots over this letter.
+    "\N{CYRILLIC SMALL LETTER IO}": "\N{CYRILLIC SMALL LETTER IE}",
+}
+# The last character of the first Unicode plane: it holds the signs of all modern languages.
+LAST_CHARACTER_TO_FOLD = 0xFFFF
+
+
+def make_typography_folding() -> dict[int, str]:
+    """Return the table for str.translate() that turns typography into plain characters.
+
+    Word, web pages and models write the same sign in many ways. The Unicode category says which
+    signs are the same: every dash becomes "-", every opening or closing quotation mark a plain
+    one, and invisible signs (text direction, soft hyphen, zero-width space) are removed. Digits
+    and other punctuation are not in the table: "50" and "500", ">" and ">=" are different rules.
+    """
+    folding = {}
+    for code in range(LAST_CHARACTER_TO_FOLD + 1):
+        character = chr(code)
+        category = unicodedata.category(character)
+        if category == "Pd":  # punctuation, dash
+            folding[code] = "-"
+        elif category in ("Pi", "Pf"):  # punctuation, initial or final quote
+            folding[code] = "'" if "SINGLE" in unicodedata.name(character) else '"'
+        elif category == "Cf":  # invisible format character
+            folding[code] = ""
+    return folding | str.maketrans(SPECIAL_TYPOGRAPHY)
+
+
+TYPOGRAPHY_FOLDING = make_typography_folding()
 
 # One pair of Markdown emphasis or code marks: **text**, __text__, *text*, _text_ or `text`.
 # \1 makes the closing mark the same as the opening one. As in Markdown itself, the opening mark
@@ -70,15 +92,16 @@ def remove_markdown_marks(text: str) -> str:
 def normalise_quote(quote: str) -> str:
     """Return the quote in one standard form, so cosmetic edits do not change it.
 
-    Folds whitespace, neutralised closing tags ("<\\/diff>" back to "</diff>"), paired Markdown
-    marks, letter case and typography (quotes, dashes, the letter yo). Punctuation stays: "-5%"
-    and "5%" must remain different texts.
+    Folds letter case, typography (make_typography_folding()), neutralised closing tags
+    ("<\\/diff>" back to "</diff>"), whitespace and paired Markdown marks. Digits and other
+    punctuation stay: "-5%" and "5%" must remain different texts.
     """
-    text = NEUTRALISED_TAG_START.sub(r"<\1/", collapse_whitespace(quote))
-    text = remove_markdown_marks(text)
     # casefold() is lower() that also works for every language. It runs before the folding table,
     # so a capital yo becomes a small one first and then folds too.
-    return text.casefold().translate(TYPOGRAPHY_FOLDING)
+    text = quote.casefold().translate(TYPOGRAPHY_FOLDING)
+    # Whitespace comes after the table: a removed invisible sign may leave two spaces.
+    text = collapse_whitespace(NEUTRALISED_TAG_START.sub(r"<\1/", text))
+    return remove_markdown_marks(text)
 
 
 def make_quote_key(quote: str) -> str:

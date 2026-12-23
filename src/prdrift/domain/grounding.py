@@ -11,8 +11,8 @@ from prdrift.domain.requirements import normalise_quote
 
 # Statuses that claim something about the code; such a claim needs a quote from the diff.
 STATUSES_THAT_NEED_A_QUOTE = ("DONE", "CONTRADICTED")
-# A quote line that only marks left-out code; normalise_quote() keeps both forms apart.
-ELLIPSIS_LINES = ("...", "…")
+# A quote line that only marks left-out code; normalise_quote() turns the one-character form into it.
+ELLIPSIS_LINE = "..."
 
 
 def is_quote_in_source(quote: str, source_text: str) -> bool:
@@ -106,7 +106,7 @@ def is_code_quote_in_diff(quote: str, diff_code: str) -> bool:
     quote_lines = []
     for line in split_into_lines(quote):
         clean_line = normalise_quote(line)
-        if clean_line and clean_line not in ELLIPSIS_LINES:
+        if clean_line and clean_line != ELLIPSIS_LINE:
             quote_lines.append(clean_line)
     # A quote of only "..." lines quotes no code; with no lines, are_lines_in_order() says True.
     if not quote_lines:

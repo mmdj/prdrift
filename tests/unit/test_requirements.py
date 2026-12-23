@@ -59,7 +59,24 @@ def test_cosmetic_edits_keep_the_quote_key(edited_quote):
         ("user\N{RIGHT SINGLE QUOTATION MARK}s cart", "user's cart"),
         ("from 100 \N{EN DASH} 200", "from 100 - 200"),
         ("from 100 \N{EM DASH} 200", "from 100 - 200"),
+        ("sent by e\N{HYPHEN}mail", "sent by e-mail"),
+        ("sent by e\N{NON-BREAKING HYPHEN}mail", "sent by e-mail"),
+        ("\u05d1\N{HEBREW PUNCTUATION MAQAF}SMS", "\u05d1-SMS"),
         ("\N{MINUS SIGN}5%", "-5%"),
+        (
+            "\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK}free\N{SINGLE RIGHT-POINTING ANGLE QUOTATION MARK}",
+            "'free'",
+        ),
+        ("\N{SINGLE LOW-9 QUOTATION MARK}free\N{LEFT SINGLE QUOTATION MARK}", "'free'"),
+        ("\u05de\u05e2\N{HEBREW PUNCTUATION GERSHAYIM}\u05de", '\u05de\u05e2"\u05de'),
+        ("\u05e6\N{HEBREW PUNCTUATION GERESH}\u05e7", "\u05e6'\u05e7"),
+        ("and so on\N{HORIZONTAL ELLIPSIS}", "and so on..."),
+        ("dis\N{SOFT HYPHEN}count", "discount"),
+        ("zero\N{ZERO WIDTH SPACE}width", "zerowidth"),
+        ("\N{ZERO WIDTH NO-BREAK SPACE}First line", "First line"),
+        # The mark stands between two spaces: one space is left, not two.
+        ("SMS \N{RIGHT-TO-LEFT MARK} \u05d9\u05d5\u05dd", "SMS \u05d9\u05d5\u05dd"),
+        ("the \N{LEFT-TO-RIGHT MARK}**cap**", "the cap"),
         # The capital letter is folded too: casefold() runs first.
         ("\N{CYRILLIC CAPITAL LETTER IO}", "\N{CYRILLIC SMALL LETTER IE}"),
     ],
@@ -109,9 +126,21 @@ def test_neutralised_closing_tag_is_folded_back(copied_from_the_prompt, original
     assert make_quote_key(copied_from_the_prompt) == make_quote_key(original)
 
 
-def test_punctuation_is_not_folded():
-    # "-5%" and "5%" are different requirements; folding punctuation would merge them.
-    assert make_quote_key("A fee of -5%.") != make_quote_key("A fee of 5%.")
+@pytest.mark.parametrize(
+    ("quote", "other_quote"),
+    [
+        ("A fee of -5%.", "A fee of 5%."),
+        ("never more than 50", "never more than 500"),
+        ("never more than 5.0", "never more than 50"),
+        ("total > 100", "total >= 100"),
+        ("return a - b", "return a + b"),
+        ("not able", "notable"),
+        ("Is it free?", "Is it free!"),
+        ("a 5 % fee", "a 5 fee"),
+    ],
+)
+def test_signs_that_carry_meaning_are_not_folded(quote, other_quote):
+    assert make_quote_key(quote) != make_quote_key(other_quote)
 
 
 def test_different_quotes_give_different_keys():
