@@ -21,6 +21,8 @@ class PlantedRequirementResult(BaseModel, frozen=True):
     """One requirement the PRD holds, and which extracted requirement has its quote."""
 
     quote: str
+    # The label of the case: the wording allows more than one reading.
+    is_ambiguous: bool
     # None: the extraction missed it.
     extracted_req_id: str | None
 

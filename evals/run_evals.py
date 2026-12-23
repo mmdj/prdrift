@@ -11,8 +11,10 @@ code the search finds, then NOT_VERIFIED for what an unread file may hold. --ret
 after the code search and calls no LLM.
 
 Each case is saved to evals/results/{UTC time}_{provider}_{model}/{case_id}.json as soon as it is
-done. A failed case is saved with its error and the run goes on. The exit code is 1 when a case
-could not be run; a wrong answer is a result, not a failure.
+done. A failed case is saved with its error and the run goes on. At the end the report (report.py) is
+printed and saved next to the results; the report of a run over all cases also goes to
+evals/reports/, which is committed. The exit code is 1 when a case could not be run; a wrong answer
+is a result, not a failure.
 """
 
 import argparse
@@ -47,16 +49,12 @@ from evals.matching import (
     is_undocumented_behaviour_right,
     match_quotes,
 )
-from evals.metrics import (
-    RECALL_CUTOFFS,
-    compute_metrics,
-    describe_metrics,
-    format_case_cost,
-    sum_case_cost,
-)
+from evals.metrics import RECALL_CUTOFFS, sum_case_cost
+from evals.report import RunInfo, build_report, format_case_cost
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
 from prdrift.adapters.storage.local_files import FileCheckCache, make_safe_file_name
+from prdrift.adapters.vcs.local_git import GitCommandError, run_git
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
@@ -73,9 +71,12 @@ from prdrift.application.check_pr import (
     check_pr,
     is_reviewer_text_report,
 )
+from prdrift.application.check_pr import PROMPT_NAME as CHECK_PROMPT_NAME
+from prdrift.application.extract_requirements import PROMPT_NAME as EXTRACTION_PROMPT_NAME
 from prdrift.application.extract_requirements import PROMPT_VERSION as EXTRACTION_PROMPT_VERSION
 from prdrift.application.extract_requirements import extract_requirements
 from prdrift.application.llm_client import LLMAnswer, LLMClient, LLMResponseError
+from prdrift.application.prompt_loader import get_prompt_path
 from prdrift.application.pull_request_chunks import has_text_to_chunk
 from prdrift.application.retrieved_code import CodeSearchTools, RetrievedCodeCheck
 from prdrift.application.search_queries import (
@@ -97,6 +98,9 @@ from prdrift.entrypoints.api.dependencies import get_code_search_tools
 logger = logging.getLogger(__name__)
 
 RESULTS_FOLDER = EVALS_FOLDER / "results"
+# Committed, unlike the raw results.
+REPORTS_FOLDER = EVALS_FOLDER / "reports"
+REPORT_FILE_NAME = "report.md"
 
 
 class NoCheckCache(CheckCache):
@@ -155,6 +159,9 @@ class EvalTools:
     check_cache: CheckCache
     code_search: CodeSearchTools
     is_retrieval_only: bool = False
+    extraction_prompt_version: str = EXTRACTION_PROMPT_VERSION
+    # For a check of the whole diff; over the size cap the product has one prompt version.
+    check_prompt_version: str = PROMPT_VERSION
 
 
 @dataclass(frozen=True)
@@ -179,16 +186,16 @@ def run_case(eval_case: EvalCase, tools: EvalTools) -> CaseResult:
         if tools.is_retrieval_only:
             retrieval = search_case_code(case_run)
         elif eval_case.expected.level == "extraction":
-            extraction = compare_extraction(eval_case, run_extraction(case_run))
+            extraction = compare_extraction(case_run, run_extraction(case_run))
         else:
             drift = run_drift_check(case_run)
     except (ValidationError, LLMResponseError) as error:
         # The model answered, but not in a form the product can use: wrong, and paid for.
         outcome, error_text = "invalid_answer", describe_error(error)
         if eval_case.expected.level == "extraction":
-            extraction = compare_extraction(eval_case, [])
+            extraction = compare_extraction(case_run, [])
         else:
-            drift = make_invalid_drift_result(eval_case)
+            drift = make_invalid_drift_result(case_run)
     # Any other failure belongs to this case only; the other cases still run.
     except Exception as error:
         logger.exception("%s: could not be run", eval_case.case_id)
@@ -220,29 +227,34 @@ def run_extraction(case_run: CaseRun) -> list[Requirement]:
     return extract_requirements(
         case_run.eval_case.prd_text,
         case_run.tools.llm_client,
+        case_run.tools.extraction_prompt_version,
         run_id=case_run.run_id,
         run_entries=case_run.ledger_entries,
         ledger=case_run.tools.ledger,
     )
 
 
-def compare_extraction(eval_case: EvalCase, extracted: list[Requirement]) -> ExtractionCaseResult:
+def compare_extraction(case_run: CaseRun, extracted: list[Requirement]) -> ExtractionCaseResult:
     """Match the extracted requirements to the ones the PRD holds, by quote."""
-    planted_quotes = [requirement.quote for requirement in eval_case.expected.requirements]
-    matches = match_quotes(planted_quotes, [requirement.quote for requirement in extracted])
+    planted = case_run.eval_case.expected.requirements
+    matches = match_quotes(
+        [requirement.quote for requirement in planted],
+        [requirement.quote for requirement in extracted],
+    )
     return ExtractionCaseResult(
-        prompt_version=EXTRACTION_PROMPT_VERSION,
+        prompt_version=case_run.tools.extraction_prompt_version,
         planted=[
             PlantedRequirementResult(
-                quote=quote,
+                quote=requirement.quote,
+                is_ambiguous=requirement.ambiguous,
                 extracted_req_id=(
                     extracted[matches[position]].req_id if position in matches else None
                 ),
             )
-            for position, quote in enumerate(planted_quotes)
+            for position, requirement in enumerate(planted)
         ],
         extracted=extracted,
-        ungrounded_ids=find_ungrounded_ids(extracted, eval_case.prd_text),
+        ungrounded_ids=find_ungrounded_ids(extracted, case_run.eval_case.prd_text),
     )
 
 
@@ -273,7 +285,7 @@ def run_drift_check(case_run: CaseRun) -> DriftCaseResult:
     diff = assemble_case_diff(eval_case)
     if len(diff) <= MAX_DIFF_CHARACTERS:
         check_result = check_whole_diff(case_run, requirements, diff)
-        return compare_drift(eval_case, mark_not_verified(check_result, unread_files, requirements))
+        return compare_drift(case_run, mark_not_verified(check_result, unread_files, requirements))
 
     code_check = make_retrieved_code_check(case_run, filtered_files.kept_files)
     try:
@@ -285,7 +297,7 @@ def run_drift_check(case_run: CaseRun) -> DriftCaseResult:
         code_check.close()
     unread_files = add_dropped_files(unread_files, code_check.unread_files)
     return compare_drift(
-        eval_case,
+        case_run,
         mark_not_verified(retrieved_result.check_result, unread_files, requirements),
         search_model=code_check.search_model,
     )
@@ -306,8 +318,8 @@ def check_whole_diff(case_run: CaseRun, requirements: list[Requirement], diff: s
         content_hash=make_prd_hash(case_run.eval_case),
         requirements=requirements,
         diff=filtered_diff,
-        extraction_prompt_version=EXTRACTION_PROMPT_VERSION,
-        check_prompt_version=PROMPT_VERSION,
+        extraction_prompt_version=tools.extraction_prompt_version,
+        check_prompt_version=tools.check_prompt_version,
         provider=tools.llm_client.provider,
         model=tools.llm_client.model,
     )
@@ -318,6 +330,7 @@ def check_whole_diff(case_run: CaseRun, requirements: list[Requirement], diff: s
         requirements,
         filtered_diff,
         tools.llm_client,
+        tools.check_prompt_version,
         run_id=case_run.run_id,
         run_entries=case_run.ledger_entries,
         ledger=tools.ledger,
@@ -326,13 +339,22 @@ def check_whole_diff(case_run: CaseRun, requirements: list[Requirement], diff: s
     return check_result
 
 
+def choose_check_prompt_version(case_run: CaseRun, is_over_cap: bool) -> str:
+    """Return the prompt version a check was made with: the product fixes it over the size cap."""
+    if is_over_cap:
+        return RETRIEVED_CODE_PROMPT_VERSION
+    return case_run.tools.check_prompt_version
+
+
 def compare_drift(
-    eval_case: EvalCase, check_result: CheckResult, search_model: str | None = None
+    case_run: CaseRun, check_result: CheckResult, search_model: str | None = None
 ) -> DriftCaseResult:
     """Compare every status and the undocumented behaviour with what the case expects.
 
     search_model is set when the PR was over the size cap.
     """
+    eval_case = case_run.eval_case
+    is_over_cap = search_model is not None
     status_by_id = {status.req_id: status for status in check_result.statuses}
     statuses = []
     requirements = number_requirements(eval_case)
@@ -353,11 +375,9 @@ def compare_drift(
             )
         )
     expected_behaviour = list(eval_case.expected.undocumented_behaviour or ())
-    is_judged = is_undocumented_behaviour_judged(
-        expected_behaviour, is_over_cap=search_model is not None
-    )
+    is_judged = is_undocumented_behaviour_judged(expected_behaviour, is_over_cap)
     return DriftCaseResult(
-        prompt_version=PROMPT_VERSION if search_model is None else RETRIEVED_CODE_PROMPT_VERSION,
+        prompt_version=choose_check_prompt_version(case_run, is_over_cap),
         statuses=statuses,
         expected_undocumented_behaviour=expected_behaviour,
         reported_undocumented_behaviour=check_result.undocumented_behaviour,
@@ -380,13 +400,14 @@ def is_undocumented_behaviour_judged(expected_behaviour: Sequence[str], is_over_
     )
 
 
-def make_invalid_drift_result(eval_case: EvalCase) -> DriftCaseResult:
+def make_invalid_drift_result(case_run: CaseRun) -> DriftCaseResult:
     """Return the result of an unusable answer: everything the product judges is wrong."""
+    eval_case = case_run.eval_case
     is_over_cap = len(assemble_case_diff(eval_case)) > MAX_DIFF_CHARACTERS
     expected_behaviour = list(eval_case.expected.undocumented_behaviour or ())
     is_judged = is_undocumented_behaviour_judged(expected_behaviour, is_over_cap)
     return DriftCaseResult(
-        prompt_version=RETRIEVED_CODE_PROMPT_VERSION if is_over_cap else PROMPT_VERSION,
+        prompt_version=choose_check_prompt_version(case_run, is_over_cap),
         statuses=[
             StatusResult(
                 req_id=requirement.req_id,
@@ -559,15 +580,47 @@ def describe_result(result: CaseResult) -> str:
     return f"{result.case_id}: {found_count} of {len(parts)} code parts found"
 
 
-def make_results_folder(out_folder: Path, llm_client: LLMClient, is_retrieval_only: bool) -> Path:
+def make_results_folder(
+    out_folder: Path, started_at: datetime, llm_client: LLMClient, is_retrieval_only: bool
+) -> Path:
     """Return the folder of this run, named by the time and what is measured."""
     # Colons are not allowed in Windows file names, so the time is written as 20261223T183000Z.
-    time_text = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    time_text = started_at.strftime("%Y%m%dT%H%M%SZ")
     if is_retrieval_only:
         run_name = "retrieval"
     else:
         run_name = make_safe_file_name(f"{llm_client.provider}_{llm_client.model}")
     return out_folder / f"{time_text}_{run_name}"
+
+
+def read_code_version() -> str:
+    """Return the commit the run is made on, with "-dirty" when tracked files are changed."""
+    try:
+        # --exclude=*: the hash itself, not a name made from the nearest tag.
+        return run_git(
+            config.REPO_ROOT, "describe", "--always", "--dirty", "--abbrev=7", "--exclude=*"
+        ).strip()
+    except GitCommandError:
+        logger.warning("the report has no code version", exc_info=True)
+        return "unknown"
+
+
+def save_report(report: str, results_folder: Path, is_whole_set: bool) -> list[Path]:
+    """Write the report next to the raw results and, for a run over all cases, to reports/."""
+    report_paths = [results_folder / REPORT_FILE_NAME]
+    if is_whole_set:
+        report_paths.append(REPORTS_FOLDER / f"{results_folder.name}.md")
+    for report_path in report_paths:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(report, encoding="utf-8", newline="\n")
+    return report_paths
+
+
+def refuse_unknown_prompt_version(prompt_name: str, version: str) -> None:
+    """Raise ValueError before the first paid call when the prompt has no such version."""
+    prompt_path = get_prompt_path(prompt_name, version)
+    if not prompt_path.is_file():
+        raise ValueError(f"no prompt file {prompt_path}")
 
 
 def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespace:
@@ -587,6 +640,16 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         action="store_true",
         help="take a check made before from the exact cache (default: ask the model again)",
     )
+    parser.add_argument(
+        "--extraction-prompt-version",
+        default=EXTRACTION_PROMPT_VERSION,
+        help=f"to compare prompts, e.g. v3 (default: {EXTRACTION_PROMPT_VERSION}, the product's)",
+    )
+    parser.add_argument(
+        "--check-prompt-version",
+        default=PROMPT_VERSION,
+        help=f"the same for the check of a whole diff (default: {PROMPT_VERSION}, the product's)",
+    )
     parser.add_argument("--out", type=Path, default=RESULTS_FOLDER, help="folder for the results")
     return parser.parse_args(arguments)
 
@@ -599,7 +662,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="backslashreplace")
     try:
-        # A missing folder, a wrong label, no case to run or a missing key: nothing is run.
+        # A missing folder, prompt or key, a wrong label, no case to run: nothing is run.
+        refuse_unknown_prompt_version(EXTRACTION_PROMPT_NAME, options.extraction_prompt_version)
+        refuse_unknown_prompt_version(CHECK_PROMPT_NAME, options.check_prompt_version)
         eval_cases = choose_cases(load_cases(options.cases), options.case, options.retrieval_only)
         llm_client: LLMClient
         if options.retrieval_only:
@@ -621,13 +686,23 @@ def main(arguments: Sequence[str] | None = None) -> int:
         check_cache=FileCheckCache(config.DATA_DIR) if options.use_cache else NoCheckCache(),
         code_search=code_search,
         is_retrieval_only=options.retrieval_only,
+        extraction_prompt_version=options.extraction_prompt_version,
+        check_prompt_version=options.check_prompt_version,
     )
-    results_folder = make_results_folder(options.out, llm_client, options.retrieval_only)
+    started_at = datetime.now(UTC)
+    # Read before the run: a file saved while it goes must not change what the report says.
+    code_version = read_code_version()
+    results_folder = make_results_folder(
+        options.out, started_at, llm_client, options.retrieval_only
+    )
     results = run_cases(eval_cases, tools, results_folder)
-    for line in describe_metrics(compute_metrics(results)):
-        print(line)
+    report = build_report(results, RunInfo(started_at, code_version, results_folder.name))
+    report_paths = save_report(report, results_folder, is_whole_set=options.case is None)
+    print(f"\n{report}")
     error_count = sum(result.outcome == "error" for result in results)
-    print(f"{len(results)} cases, {error_count} could not be run. Results: {results_folder}")
+    print(f"{len(results)} cases, {error_count} could not be run. Saved:")
+    for report_path in report_paths:
+        print(f"  {report_path}")
     return 1 if error_count else 0
 
 

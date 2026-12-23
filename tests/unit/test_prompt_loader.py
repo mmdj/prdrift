@@ -1,12 +1,12 @@
-import json
 from pathlib import Path
 
 import pytest
 
+from evals.case_format import load_cases
+from evals.generator import CASES_FOLDER
 from prdrift.application.check_pr import PROMPT_VERSION as CHECK_PROMPT_VERSION
 from prdrift.application.extract_requirements import PROMPT_VERSION
 from prdrift.application.prompt_loader import (
-    REPO_ROOT,
     fill_prompt,
     load_prompt,
     neutralise_closing_tag,
@@ -61,16 +61,17 @@ def test_newer_check_prompts_keep_the_injection_rule_of_v2(version):
     assert injection_rule in load_prompt("check_pr", version)
 
 
-def test_default_check_prompt_does_not_quote_the_baseline_requirements():
-    # An example in the prompt that repeats a requirement of the baseline cases gives the model
-    # the answer, so the baseline would measure the example, not the prompt (v3 did this).
+def test_default_check_prompt_does_not_quote_the_requirements_of_the_eval_cases():
+    # An example in the prompt that repeats a requirement of an eval case gives the model the
+    # answer, so the eval would measure the example, not the prompt (v3 did this).
     template = load_prompt("check_pr", CHECK_PROMPT_VERSION)
-    requirements = json.loads(
-        (REPO_ROOT / "cases" / "criteria_requirements.json").read_text(encoding="utf-8")
-    )
+    requirement_texts = {
+        requirement.text
+        for eval_case in load_cases(CASES_FOLDER)
+        for requirement in eval_case.expected.requirements
+    }
 
-    for requirement in requirements:
-        assert requirement["text"] not in template, requirement["req_id"]
+    assert [text for text in requirement_texts if text in template] == []
 
 
 def test_fill_prompt_puts_each_value_in_its_place():

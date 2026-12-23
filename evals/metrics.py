@@ -10,20 +10,23 @@ try, but many cases share one PRD and repeat its requirements. Read them as "at 
 """
 
 import math
+import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import get_args
 
 from evals.case_result import (
     CaseResult,
     DriftCaseResult,
     ExtractionCaseResult,
+    PlantedRequirementResult,
     RequirementSearchResult,
     RetrievalCaseResult,
     StatusResult,
 )
 from evals.matching import clean_quote_end
 from prdrift.application.accounting import LedgerTotals, sum_ledger_entries
-from prdrift.domain.models import Status
+from prdrift.domain.models import Category, Status
 
 RECALL_CUTOFFS = (5, 10, 20)
 
@@ -159,6 +162,8 @@ class ExtractionMetrics:
     requirements: PrecisionRecall
     # Extracted requirements whose quote is really in the PRD.
     valid_quotes: Share
+    # Found requirements whose "ambiguous" flag is as labelled; a missed one has no flag to judge.
+    right_ambiguity_flags: Share
 
 
 @dataclass(frozen=True)
@@ -170,6 +175,12 @@ class DriftMetrics:
     drift: PrecisionRecall
     right_statuses: Share
     by_status: dict[Status, PrecisionRecall]
+    # The same as drift, for the requirements of one category; only categories the cases have.
+    by_category: dict[Category, PrecisionRecall]
+    critical_recall: Share
+    # PRs where every requirement is done and nothing is added: all that is reported is noise.
+    clean_case_count: int
+    false_alarm_count: int
     # Cases with the right yes or no; cases the product does not judge are left out.
     right_undocumented_behaviour: Share
 
@@ -202,6 +213,20 @@ class EvalMetrics:
     failed_case_ids: list[str]
 
 
+@dataclass(frozen=True)
+class CostSummary:
+    """The tokens, dollars and time of several cases; the medians are per case."""
+
+    case_count: int
+    input_tokens: int
+    output_tokens: int
+    # None when no call has a price (a free provider).
+    total_usd: float | None
+    median_usd: float | None
+    median_seconds: float
+    p95_seconds: float
+
+
 def compute_metrics(results: Sequence[CaseResult]) -> EvalMetrics:
     """Return the metrics of every level the results hold."""
     extractions = [result.extraction for result in results if result.extraction is not None]
@@ -215,8 +240,8 @@ def compute_metrics(results: Sequence[CaseResult]) -> EvalMetrics:
     )
 
 
-def count_extra_requirements(extraction: ExtractionCaseResult) -> int:
-    """Count the extracted requirements that match none of the PRD, a repeated quote once.
+def find_extra_quotes(extraction: ExtractionCaseResult) -> list[str]:
+    """Return the quotes of extracted requirements that match none of the PRD, a repeat once.
 
     A repeat of a matched quote is not extra: the requirement is right, only said twice.
     """
@@ -226,17 +251,34 @@ def count_extra_requirements(extraction: ExtractionCaseResult) -> int:
         for requirement in extraction.extracted
         if requirement.req_id in matched_ids
     }
-    all_quotes = {clean_quote_end(requirement.quote) for requirement in extraction.extracted}
-    return len(all_quotes - matched_quotes)
+    # A dict keeps the order of the answer and one quote of each repeat.
+    extra_quotes: dict[str, str] = {}
+    for requirement in extraction.extracted:
+        clean_quote = clean_quote_end(requirement.quote)
+        if clean_quote not in matched_quotes:
+            extra_quotes.setdefault(clean_quote, requirement.quote)
+    return list(extra_quotes.values())
+
+
+def find_wrong_flags(extraction: ExtractionCaseResult) -> list[PlantedRequirementResult]:
+    """Return the found requirements whose "ambiguous" flag is not the one of the label."""
+    flag_by_id = {requirement.req_id: requirement.ambiguous for requirement in extraction.extracted}
+    return [
+        planted
+        for planted in extraction.planted
+        if planted.extracted_req_id is not None
+        and flag_by_id[planted.extracted_req_id] != planted.is_ambiguous
+    ]
 
 
 def compute_extraction_metrics(extractions: Sequence[ExtractionCaseResult]) -> ExtractionMetrics:
     """Return precision, recall and quote validity over all the extraction cases."""
     planted = [requirement for extraction in extractions for requirement in extraction.planted]
     matched_count = sum(requirement.extracted_req_id is not None for requirement in planted)
-    extra_count = sum(count_extra_requirements(extraction) for extraction in extractions)
+    extra_count = sum(len(find_extra_quotes(extraction)) for extraction in extractions)
     extracted_count = sum(len(extraction.extracted) for extraction in extractions)
     ungrounded_count = sum(len(extraction.ungrounded_ids) for extraction in extractions)
+    wrong_flag_count = sum(len(find_wrong_flags(extraction)) for extraction in extractions)
     return ExtractionMetrics(
         case_count=len(extractions),
         requirements=PrecisionRecall(
@@ -244,6 +286,7 @@ def compute_extraction_metrics(extractions: Sequence[ExtractionCaseResult]) -> E
             recall=Share(matched_count, len(planted)),
         ),
         valid_quotes=Share(extracted_count - ungrounded_count, extracted_count),
+        right_ambiguity_flags=Share(matched_count - wrong_flag_count, matched_count),
     )
 
 
@@ -265,6 +308,11 @@ def compute_drift_metrics(drifts: Sequence[DriftCaseResult]) -> DriftMetrics:
         for drift in drifts
         if drift.is_undocumented_behaviour_right is not None
     ]
+    critical_statuses = [status for status in statuses if status.critical]
+    clean_drifts = [drift for drift in drifts if is_clean_pull_request(drift)]
+    # In the order of the category list, so two reports have the same rows.
+    present_categories = {status.category for status in statuses}
+    categories = [name for name in get_args(Category) if name in present_categories]
     return DriftMetrics(
         case_count=len(drifts),
         drift=compute_gap_metrics(statuses),
@@ -273,8 +321,30 @@ def compute_drift_metrics(drifts: Sequence[DriftCaseResult]) -> DriftMetrics:
             status_name: compute_status_metrics(statuses, status_name)
             for status_name in MACHINE_STATUSES
         },
+        by_category={
+            category: compute_gap_metrics(
+                [status for status in statuses if status.category == category]
+            )
+            for category in categories
+        },
+        critical_recall=compute_gap_metrics(critical_statuses).recall,
+        clean_case_count=len(clean_drifts),
+        false_alarm_count=sum(count_alarms(drift) for drift in clean_drifts),
         right_undocumented_behaviour=Share(sum(judged), len(judged)),
     )
+
+
+def is_clean_pull_request(drift: DriftCaseResult) -> bool:
+    """Say whether the PR does everything the PRD asks and nothing else, like a negative control."""
+    return not drift.expected_undocumented_behaviour and all(
+        status.accepted_statuses == ("DONE",) for status in drift.statuses
+    )
+
+
+def count_alarms(drift: DriftCaseResult) -> int:
+    """Count what the check reports to the team: gaps and behaviour nobody asked for."""
+    alarm_count = sum(status.status in ALARM_STATUSES for status in drift.statuses)
+    return alarm_count + len(drift.reported_undocumented_behaviour)
 
 
 def compute_gap_metrics(statuses: Sequence[StatusResult]) -> PrecisionRecall:
@@ -367,68 +437,30 @@ def sum_case_cost(result: CaseResult) -> LedgerTotals | None:
     return sum_ledger_entries(result.ledger_entries)
 
 
-def format_share(share: Share) -> str:
-    """Return "7 of 9 = 0.78 (90% interval 0.45-0.96)", or "n/a" when nothing was counted."""
-    if share.value is None or share.interval is None:
-        return "n/a"
-    lower, upper = share.interval
-    return (
-        f"{share.hit_count} of {share.total} = {share.value:.2f} "
-        f"(90% interval {lower:.2f}-{upper:.2f})"
+def compute_p95(values: Sequence[float]) -> float:
+    """Return the 95th percentile by the nearest-rank method.
+
+    With a few values an interpolating percentile invents a number between two real calls; nearest
+    rank always returns a time that one real call took (for 5 values it is the slowest one).
+    """
+    sorted_values = sorted(values)
+    rank = math.ceil(0.95 * len(sorted_values))
+    return sorted_values[rank - 1]
+
+
+def summarize_costs(results: Sequence[CaseResult]) -> CostSummary | None:
+    """Return the cost of the cases that made calls; None when none did."""
+    costs = [cost for result in results if (cost := sum_case_cost(result)) is not None]
+    if not costs:
+        return None
+    prices = [cost.cost_usd for cost in costs if cost.cost_usd is not None]
+    seconds = [cost.total_duration_ms / 1000 for cost in costs]
+    return CostSummary(
+        case_count=len(costs),
+        input_tokens=sum(cost.input_tokens for cost in costs),
+        output_tokens=sum(cost.output_tokens for cost in costs),
+        total_usd=sum(prices) if prices else None,
+        median_usd=statistics.median(prices) if prices else None,
+        median_seconds=statistics.median(seconds),
+        p95_seconds=compute_p95(seconds),
     )
-
-
-def format_number(value: float | None) -> str:
-    """Return a number with two digits, or "n/a" when it is undefined."""
-    return "n/a" if value is None else f"{value:.2f}"
-
-
-def format_case_cost(cost: LedgerTotals | None) -> str:
-    """Return "1200 + 300 tokens, $0.0012, 3.4 s"; the price is "n/a" for a free provider."""
-    if cost is None:
-        return "no calls"
-    price = "n/a" if cost.cost_usd is None else f"${cost.cost_usd:.4f}"
-    seconds = cost.total_duration_ms / 1000
-    return f"{cost.input_tokens} + {cost.output_tokens} tokens, {price}, {seconds:.1f} s"
-
-
-def format_precision_recall(name: str, scores: PrecisionRecall) -> str:
-    """Return one line with precision, recall and F1."""
-    return (
-        f"{name}: precision {format_share(scores.precision)}, "
-        f"recall {format_share(scores.recall)}, F1 {format_number(scores.f1)}"
-    )
-
-
-def describe_metrics(metrics: EvalMetrics) -> list[str]:
-    """Return the metrics as lines of text, only for the levels that were run."""
-    lines = []
-    if metrics.extraction is not None:
-        extraction = metrics.extraction
-        lines.append(format_precision_recall("extraction", extraction.requirements))
-        lines.append(f"extraction, valid quotes: {format_share(extraction.valid_quotes)}")
-    if metrics.drift is not None:
-        drift = metrics.drift
-        lines.append(format_precision_recall("drift", drift.drift))
-        lines.append(f"drift, right statuses: {format_share(drift.right_statuses)}")
-        for status_name, scores in drift.by_status.items():
-            lines.append(format_precision_recall(f"drift, {status_name}", scores))
-        lines.append(
-            "drift, right yes or no on undocumented behaviour: "
-            f"{format_share(drift.right_undocumented_behaviour)}"
-        )
-    if metrics.retrieval is not None:
-        retrieval = metrics.retrieval
-        for cutoff, share in retrieval.recall_at.items():
-            line = f"retrieval, recall@{cutoff}: {format_share(share)}"
-            small_count = retrieval.small_pull_request_count_at[cutoff]
-            if small_count > 0:
-                line += f"; {small_count} left out: at most {cutoff} chunks to choose from"
-            lines.append(line)
-        lines.append(f"retrieval, MRR: {format_number(retrieval.mrr)}")
-        for cutoff, share in retrieval.all_parts_at.items():
-            lines.append(f"retrieval, all parts in the top {cutoff}: {format_share(share)}")
-        lines.append(f"retrieval, requirements without a label: {retrieval.unlabelled_count}")
-    if metrics.failed_case_ids:
-        lines.append(f"not run, in no number: {', '.join(metrics.failed_case_ids)}")
-    return lines

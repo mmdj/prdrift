@@ -233,7 +233,7 @@ def test_a_duplicate_not_in_this_pr_stays_a_gate_problem(tmp_path):
 
 
 def test_the_not_in_this_pr_reason_counts_as_a_gate_change():
-    # Reports count gate changes by GATE_REASON_PREFIX (experiments/baseline.py).
+    # Every reason the gate writes starts the same way, so a reader sees who decided.
     assert MODEL_NOT_IN_THIS_PR_REASON_PREFIX.startswith(GATE_REASON_PREFIX)
 
 

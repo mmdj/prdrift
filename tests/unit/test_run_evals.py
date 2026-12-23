@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -9,10 +10,12 @@ from evals import run_evals
 from evals.case_format import CodePart, EvalCase, ExpectedAnswer, load_case, write_case
 from evals.case_result import CaseResult
 from evals.generator import CASES_FOLDER
+from prdrift import config
 from prdrift.adapters.storage.local_files import FileCheckCache
 from prdrift.application.accounting import LEDGER_FILE_NAME, JsonLinesLedger
 from prdrift.application.embedder import SearchEmbedders
 from prdrift.application.llm_client import LLMAnswer, LLMProviderError, LLMResponseError
+from prdrift.application.prompt_loader import load_prompt
 from prdrift.application.retrieved_code import CodeSearchTools
 from prdrift.application.search_queries import QueryRewrite
 from prdrift.entrypoints.api.dependencies import chunk_file_for_search
@@ -24,6 +27,12 @@ CODE_DIFF = (
     "diff --git a/shop.py b/shop.py\n--- a/shop.py\n+++ b/shop.py\n"
     "@@ -1,2 +1,2 @@\n def order_total(prices):\n-    return 0\n+    return sum(prices)\n"
 )
+
+
+@pytest.fixture(autouse=True)
+def keep_reports_out_of_the_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send the committed reports to tmp_path (autouse: a fake run must never look like a real one)."""
+    monkeypatch.setattr(run_evals, "REPORTS_FOLDER", tmp_path / "reports")
 
 
 def make_check_answer(statuses: list[str], undocumented_behaviour: list[str]) -> str:
@@ -167,6 +176,8 @@ def test_an_extraction_case_is_matched_by_quote(tmp_path):
     found_ids = [item.extracted_req_id for item in result.extraction.planted]
     assert found_ids == [None, "REQ-001"] + [None] * 6
     assert result.extraction.ungrounded_ids == ["REQ-002"]
+    # The labels of the case, not the flags of the answer.
+    assert [item.is_ambiguous for item in result.extraction.planted[:3]] == [False, True, False]
     assert run_evals.describe_result(result).endswith("1 of 8 found, 1 extra")
 
 
@@ -316,12 +327,47 @@ def test_the_command_runs_one_case_and_saves_it(tmp_path, monkeypatch, capsys):
 
     assert exit_code == 0
     assert llm_client.call_count == 1
-    assert [path.name for path in tmp_path.glob("*_ollama_fake-model/*")] == ["case1.json"]
+    saved_names = [path.name for path in tmp_path.glob("*_ollama_fake-model/*")]
+    assert sorted(saved_names) == ["case1.json", "report.md"]
+    # One case is a try, not a measurement: no report to commit.
+    assert not (tmp_path / "reports").exists()
     output = capsys.readouterr().out
     assert "case1: 0 of 3 statuses right" in output
     # The fake model reports no token counts.
     assert "(0 + 0 tokens, n/a, " in output
-    assert "drift, right statuses: 0 of 3 = 0.00 (90% interval 0.00-0.63)" in output
+    assert "- Right statuses: 0 of 3 = 0.00 (0.00-0.63)" in output
+
+
+@pytest.mark.parametrize(
+    ("case_id", "option", "prompt_name"),
+    [
+        ("case1", "--check-prompt-version", "check_pr"),
+        (
+            "discount-prd-plant_requirement-1",
+            "--extraction-prompt-version",
+            "extract_requirements",
+        ),
+    ],
+)
+def test_another_prompt_version_is_asked_and_named(
+    tmp_path, monkeypatch, case_id, option, prompt_name
+):
+    # An unusable answer: its result must name the version too.
+    llm_client = FakeLLMClient('{"unknown": 1}')
+    monkeypatch.setattr(run_evals, "make_llm_client", lambda provider, model: llm_client)
+
+    run_evals.main(["--case", case_id, option, "v2", "--out", str(tmp_path)])
+
+    first_line = load_prompt(prompt_name, "v2").splitlines()[0]
+    assert llm_client.prompts[0].startswith(first_line)
+    (result_path,) = tmp_path.glob(f"*/{case_id}.json")
+    result = CaseResult.model_validate_json(result_path.read_text(encoding="utf-8"))
+    assert result.ledger_entries[0].prompt_version == "v2"
+    answer = result.drift or result.extraction
+    assert answer is not None
+    assert answer.prompt_version == "v2"
+    report = (result_path.parent / "report.md").read_text(encoding="utf-8")
+    assert f"- Prompts: {prompt_name} v2\n" in report
 
 
 def test_the_exit_code_is_1_when_a_case_could_not_be_run(tmp_path, monkeypatch):
@@ -356,6 +402,8 @@ def test_an_empty_case_folder_is_refused(tmp_path, capsys, other_arguments, mess
         (["--case", "case99"], "no case 'case99'"),
         (["--retrieval-only"], "no chosen case has labelled code_parts"),
         (["--cases", "no-such-folder"], "no-such-folder"),
+        (["--check-prompt-version", "v99"], "v99.md"),
+        (["--extraction-prompt-version", "v99"], "v99.md"),
     ],
 )
 def test_a_run_with_nothing_to_do_is_refused(capsys, arguments, message):
@@ -377,9 +425,21 @@ def test_retrieval_only_runs_from_the_command_without_a_provider_key(tmp_path, m
     )
 
     assert exit_code == 0
+    (report_path,) = (tmp_path / "reports").iterdir()
+    assert report_path.name.endswith("_retrieval.md")
+    report = report_path.read_text(encoding="utf-8")
+    assert report.startswith("# Eval report: code search only")
+    assert (out_folder / report_path.stem / "report.md").read_text(encoding="utf-8") == report
     (result_path,) = out_folder.glob("*_retrieval/shop-code.json")
     result = CaseResult.model_validate_json(result_path.read_text(encoding="utf-8"))
     assert result.retrieval is not None
     # Not only k = 1: recall@20 needs the first 20 of the 27 chunks.
     assert result.retrieval.chunk_count == 27
     assert len(result.retrieval.requirements[0].found_chunks) == 20
+
+
+def test_the_code_version_is_a_commit_hash_or_unknown_outside_git(tmp_path, monkeypatch):
+    assert re.fullmatch(r"[0-9a-f]{7,40}(-dirty)?", run_evals.read_code_version())
+
+    monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
+    assert run_evals.read_code_version() == "unknown"

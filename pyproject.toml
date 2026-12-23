@@ -53,11 +53,14 @@ dev = [
 # "uv run pytest -m real_model", after a change of the embedding model or its adapter.
 # The real_cloud test sends one request to Cloudflare Workers AI, also by hand:
 # "uv run --env-file .env pytest -m real_cloud", after a change of the Cloudflare embedder.
-addopts = ["-m", "not real_model and not real_cloud"]
+# The eval test asks the real model about every eval case, also by hand:
+# "uv run --env-file .env pytest -m eval -s", after a change of a prompt or the model.
+addopts = ["-m", "not real_model and not real_cloud and not eval"]
 # Only our tests: data/ can hold copies of other projects with their own tests.
 testpaths = ["tests"]
 markers = [
     "real_model: loads a real embedding model; skipped without the optional embeddings group",
+    "eval: runs every eval case with the real model of PRDRIFT_LLM_PROVIDER and saves the report",
     "real_cloud: sends a real request to Cloudflare Workers AI; skipped without its two variables",
 ]
 

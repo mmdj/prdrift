@@ -16,10 +16,11 @@ from evals.metrics import (
     Share,
     compute_exact_interval,
     compute_metrics,
-    describe_metrics,
-    format_case_cost,
-    format_share,
+    compute_p95,
+    find_extra_quotes,
+    find_wrong_flags,
     sum_case_cost,
+    summarize_costs,
 )
 from prdrift.application.accounting import LedgerEntry
 from prdrift.domain.models import Status
@@ -46,7 +47,9 @@ def make_extraction(
     return ExtractionCaseResult(
         prompt_version="v5",
         planted=[
-            PlantedRequirementResult(quote=f"Rule {number}.", extracted_req_id=req_id)
+            PlantedRequirementResult(
+                quote=f"Rule {number}.", is_ambiguous=False, extracted_req_id=req_id
+            )
             for number, req_id in enumerate(planted_ids, start=1)
         ],
         extracted=[
@@ -172,15 +175,9 @@ def test_exact_interval_works_for_a_large_sample():
     assert compute_exact_interval(600, 1200) == pytest.approx((0.475861, 0.524139), abs=1e-6)
 
 
-def test_a_share_is_shown_with_its_count_and_interval():
-    assert format_share(Share(7, 9)) == "7 of 9 = 0.78 (90% interval 0.45-0.96)"
-    assert format_share(Share(0, 9)).startswith("0 of 9 = 0.00")
-
-
 def test_a_share_of_nothing_is_not_a_zero():
     assert Share(0, 0).value is None
     assert Share(0, 0).interval is None
-    assert format_share(Share(0, 0)) == "n/a"
 
 
 @pytest.mark.parametrize(
@@ -215,10 +212,27 @@ def test_a_repeated_requirement_counts_once():
     # The same quote again, in another form, and an invented one twice.
     quotes = ["Rule 1.", "rule  1", "Invented.", "Invented."]
 
-    metrics = compute_extraction(make_extraction(["REQ-001"], quotes))
+    extraction = make_extraction(["REQ-001"], quotes)
+    metrics = compute_extraction(extraction)
 
+    assert find_extra_quotes(extraction) == ["Invented."]
     assert metrics.requirements.precision == Share(1, 2)
     assert metrics.requirements.recall == Share(1, 1)
+
+
+def test_ambiguity_flags_are_judged_on_found_requirements_only():
+    extraction = make_extraction(["REQ-001", "REQ-002", None], ["Rule 1.", "Rule 2.", "Invented."])
+    first, second, missed = extraction.planted
+    ambiguous_first = first.model_copy(update={"is_ambiguous": True})
+    ambiguous_missed = missed.model_copy(update={"is_ambiguous": True})
+
+    extraction = extraction.model_copy(
+        update={"planted": [ambiguous_first, second, ambiguous_missed]}
+    )
+
+    # The model flagged nothing: wrong for the first, right for the second.
+    assert compute_extraction(extraction).right_ambiguity_flags == Share(1, 2)
+    assert find_wrong_flags(extraction) == [ambiguous_first]
 
 
 def test_two_requirements_of_one_sentence_are_both_right():
@@ -291,6 +305,41 @@ def test_an_unusable_answer_lowers_recall_and_leaves_precision():
     assert metrics.right_undocumented_behaviour == Share(0, 1)
 
 
+def test_drift_is_counted_by_category_and_for_critical_requirements():
+    drift = make_drift((("MISSING",), "MISSING"), (("MISSING",), "DONE"), (("DONE",), "MISSING"))
+    first, second, third = drift.statuses
+    statuses = [
+        first.model_copy(update={"category": "limit", "critical": True}),
+        second.model_copy(update={"category": "data", "critical": True}),
+        third.model_copy(update={"category": "limit"}),
+    ]
+
+    metrics = compute_drift(drift.model_copy(update={"statuses": statuses}))
+
+    assert metrics.by_category == {
+        "limit": PrecisionRecall(Share(1, 2), Share(1, 1)),
+        "data": PrecisionRecall(Share(0, 0), Share(0, 1)),
+    }
+    # In the order of the category list, not of the cases.
+    assert list(metrics.by_category) == ["limit", "data"]
+    assert metrics.critical_recall == Share(1, 2)
+
+
+def test_false_alarms_are_counted_only_in_prs_with_nothing_to_report():
+    clean = make_drift((("DONE",), "MISSING"), (("DONE",), "NEEDS_DECISION"))
+    clean_with_extra = make_drift((("DONE",), "DONE")).model_copy(
+        update={"reported_undocumented_behaviour": ["Logs every order.", "Adds a flag."]}
+    )
+    with_gap = make_drift((("MISSING",), "MISSING"), (("DONE",), "MISSING"))
+    with_behaviour = make_drift((("DONE",), "MISSING")).model_copy(
+        update={"expected_undocumented_behaviour": ["Logs every order."]}
+    )
+
+    metrics = compute_drift(clean, clean_with_extra, with_gap, with_behaviour)
+
+    assert (metrics.false_alarm_count, metrics.clean_case_count) == (3, 2)
+
+
 def test_undocumented_behaviour_that_is_not_judged_is_left_out():
     right, wrong, not_judged = (
         make_drift((("DONE",), "DONE"), is_behaviour_right=is_right)
@@ -335,8 +384,6 @@ def test_a_pull_request_with_at_most_k_chunks_is_left_out_of_recall_at_k():
     assert metrics.retrieval.small_pull_request_count_at == {5: 2, 10: 3, 20: 3}
     # The place itself still says something about the order.
     assert metrics.retrieval.mrr == pytest.approx((1 / 5 + 1 + 1) / 3)
-    lines = describe_metrics(metrics)
-    assert lines[1] == "retrieval, recall@10: n/a; 3 left out: at most 10 chunks to choose from"
 
 
 def test_retrieval_without_labelled_requirements_is_undefined():
@@ -355,35 +402,15 @@ def test_a_case_that_was_not_run_is_named_and_in_no_number():
     assert metrics.drift is not None
     assert metrics.drift.case_count == 1
     assert metrics.failed_case_ids == ["case2"]
-    assert describe_metrics(metrics)[-1] == "not run, in no number: case2"
 
 
 def test_no_results_give_no_levels():
     metrics = compute_metrics([])
 
     assert (metrics.extraction, metrics.drift, metrics.retrieval) == (None, None, None)
-    assert describe_metrics(metrics) == []
 
 
-def test_the_text_names_every_level_and_shows_undefined_numbers_as_n_a():
-    lines = describe_metrics(
-        compute_metrics(
-            [
-                make_result(extraction=make_extraction(["REQ-001"], ["Rule 1."])),
-                make_result(drift=make_drift((("DONE",), "DONE"))),
-                make_result(retrieval=make_retrieval([1])),
-            ]
-        )
-    )
-
-    assert lines[0].startswith("extraction: precision 1 of 1 = 1.00 (90% interval 0.05-1.00)")
-    assert "drift: precision n/a, recall n/a, F1 n/a" in lines
-    assert "drift, MISSING: precision n/a, recall n/a, F1 n/a" in lines
-    assert "retrieval, MRR: 1.00" in lines
-    assert "retrieval, all parts in the top 5: n/a" in lines
-
-
-def make_ledger_entry(cost_usd: float | None) -> LedgerEntry:
+def make_ledger_entry(cost_usd: float | None = None, duration_ms: int = 1700) -> LedgerEntry:
     return LedgerEntry(
         timestamp="2026-12-23T12:00:00+00:00",
         run_id="run-1",
@@ -398,7 +425,7 @@ def make_ledger_entry(cost_usd: float | None) -> LedgerEntry:
         output_tokens=150,
         cache_read_input_tokens=None,
         cache_write_input_tokens=None,
-        duration_ms=1700,
+        duration_ms=duration_ms,
         cost_usd=cost_usd,
         stop_reason="stop",
         ok=True,
@@ -406,18 +433,44 @@ def make_ledger_entry(cost_usd: float | None) -> LedgerEntry:
     )
 
 
+def test_the_cost_of_a_case_is_the_sum_of_its_calls():
+    cost = sum_case_cost(make_result(ledger_entries=[make_ledger_entry(0.0006)] * 2))
+
+    assert cost is not None
+    assert (cost.input_tokens, cost.output_tokens) == (1200, 300)
+    assert cost.cost_usd == pytest.approx(0.0012)
+    assert cost.total_duration_ms == 3400
+
+
+def test_costs_are_summed_and_the_medians_are_per_case():
+    results = [
+        make_result(ledger_entries=[make_ledger_entry(cost_usd, duration_ms)])
+        for cost_usd, duration_ms in [(0.01, 1000), (0.02, 2000), (0.09, 9000)]
+    ]
+
+    # A cached case made no call: it must not pull the medians down.
+    costs = summarize_costs([*results, make_result()])
+
+    assert costs is not None
+    assert costs.case_count == 3
+    assert (costs.input_tokens, costs.output_tokens) == (1800, 450)
+    assert costs.total_usd == pytest.approx(0.12)
+    assert costs.median_usd == pytest.approx(0.02)
+    assert (costs.median_seconds, costs.p95_seconds) == (2.0, 9.0)
+
+
+def test_a_free_provider_has_no_price_and_cached_cases_no_cost():
+    free = summarize_costs([make_result(ledger_entries=[make_ledger_entry()])])
+
+    assert free is not None
+    assert (free.total_usd, free.median_usd) == (None, None)
+    assert sum_case_cost(make_result()) is None
+    assert summarize_costs([make_result()]) is None
+
+
 @pytest.mark.parametrize(
-    ("cost_usd", "text"),
-    [
-        (0.0006, "1200 + 300 tokens, $0.0012, 3.4 s"),
-        (None, "1200 + 300 tokens, n/a, 3.4 s"),
-    ],
+    ("values", "p95"),
+    [([3.0, 1.0, 2.0, 5.0, 4.0], 5.0), ([float(value) for value in range(1, 21)], 19.0)],
 )
-def test_the_cost_of_a_case_is_the_sum_of_its_calls(cost_usd, text):
-    result = make_result(ledger_entries=[make_ledger_entry(cost_usd)] * 2)
-
-    assert format_case_cost(sum_case_cost(result)) == text
-
-
-def test_a_cached_case_has_no_cost():
-    assert format_case_cost(sum_case_cost(make_result())) == "no calls"
+def test_p95_is_a_real_value_by_nearest_rank(values, p95):
+    assert compute_p95(values) == p95

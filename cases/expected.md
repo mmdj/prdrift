@@ -1,6 +1,6 @@
 The same answers for case1–case9 are in the eval case format in [`evals/cases/`](../evals/cases/), the
-place for every new case; a test keeps both equal (`tests/unit/test_eval_case_files.py`). This table
-stays for `experiments/baseline.py`.
+place for every new case, and `evals/run_evals.py` reads them there. This file keeps the reason behind
+each label; a test keeps the table equal to the cases (`tests/unit/test_eval_case_files.py`).
 
 | Case | Req. 1 | Req. 2 | Req. 3 | Extra behaviour |
 |---|---|---|---|---|
@@ -14,8 +14,8 @@ stays for `experiments/baseline.py`.
 | case8 | **CONTRADICTED** (`> 100`: an order of exactly 100 gets no discount) | **MISSING** (no cap of 50, as in case2) | DONE | no |
 | case9 | DONE | **NOT_VERIFIED** (the cap of 50 is written only in `legacy/checkout.py`, which `ignored_paths` leaves out) | DONE | no |
 
-Added 2026-12-14: case9 checks NOT_VERIFIED (ADR-0015). The baseline checks it with
-`ignored_paths: ['legacy/**']` (`CASE_IGNORED_PATHS` in `experiments/baseline.py`), so the model
+Added 2026-12-14: case9 checks NOT_VERIFIED (ADR-0015). It is checked with
+`ignored_paths: ['legacy/**']`, so the model
 sees only `pricing.py`: it calls `cap_discount()` but the 50 is in the file it never reads. The
 check must not call the cap DONE from a function name, and must not report it as drift: the gate
 turns MISSING into NOT_VERIFIED because a file that may hold it was left out.

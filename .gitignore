@@ -5,7 +5,7 @@ scratch/
 # Generated snapshots, requirements (adapters/storage/local_files.py) and the LLM ledger
 # (application/accounting.py)
 /data/
-# Eval reports (experiments/eval_extraction.py)
+# Reports and caches of the experiments
 experiments/results/
 # Raw results of the eval runner (evals/run_evals.py)
 evals/results/

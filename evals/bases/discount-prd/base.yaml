@@ -1,5 +1,7 @@
-# The PRD of cases/prd_discount.md, labelled as in cases/prd_discount_expected.md. No code: for the
-# extraction mutations only.
+# The PRD of cases/prd_discount.md. No code: for the extraction mutations only.
+# "Never more than 50" is ambiguous (owner, 2026-10-22). Two models read 50 as money, because a 50%
+# cap would limit nothing next to a 10% discount. That reading is likely, not certain, and choosing
+# it is the PM's call, so the product should ask, not decide.
 group: synthetic
 requirements:
 - text: Orders with a total of 100 or more get a 10% discount.

@@ -17,7 +17,7 @@ from prdrift.domain.models import CheckResult, RequirementStatus, Status
 PERSON_ONLY_STATUS: Status = "NOT_IN_THIS_PR"
 # Starts the reason of a status changed by this rule. It starts like every other reason the check
 # gate changes ("gate: "), so a reader sees that PRDrift, not the model, set it;
-# experiments/baseline.py counts it apart from the statuses the model could not prove.
+# apply_status_gate() logs how many there were, apart from the statuses the model could not prove.
 MODEL_NOT_IN_THIS_PR_REASON_PREFIX = (
     "gate: the model answered NOT_IN_THIS_PR, which only a person (PM or lead) sets: "
 )

@@ -535,10 +535,43 @@ requirement is never given to another one. The ids come from the accepted requir
 then from the ones nobody decided yet, so a requirement that comes back keeps the number people know. The
 file storage numbers every version from `REQ-001`.
 
+## Run the evals
+
+An eval case is a PRD, sometimes with a pull request, and the answer PRDrift should give. The cases
+are in [`evals/cases/`](evals/cases/). One command sends all of them through the same extraction and
+check code the webhook uses and compares each answer with the expected one, by code, not by a model:
+
+```bash
+uv run --env-file .env python -m evals.run_evals
+uv run --env-file .env python -m evals.run_evals --provider anthropic
+uv run --env-file .env python -m evals.run_evals --case case6
+```
+
+It costs one LLM call per case (more for a PR over the size cap) and asks the model every time;
+`--use-cache` takes a check made before from the exact cache. To compare prompts before changing the
+default, run it once with `--check-prompt-version v3` or `--extraction-prompt-version v3` (a file in
+`prompts/`) and once without. The run prints a report and saves it:
+
+- `evals/results/{time}_{provider}_{model}/`: one JSON file per case with the whole answer, and
+  `report.md`. Not in git.
+- `evals/reports/{time}_{provider}_{model}.md`: the same report, to commit. Only for a run over all
+  cases.
+
+The report has precision, recall and F1 for the extraction and for the drift found in the PRs, the
+same numbers by status, by category and by group of cases, cost and latency, and what went wrong in
+each case. Every share comes with its count and its exact 90% interval, because a few dozen
+requirements leave a lot of room for luck. A case that could not be run (provider down) is named and
+left out of the numbers; an answer the product cannot use counts as wrong.
+
+`--retrieval-only` measures the code search alone on the cases with labelled code and calls no LLM; no
+case is labelled yet. `uv run --env-file .env pytest -m eval -s` does the full run as a test: it fails when
+a case could not be run. CI never calls a model.
+
 ## Cost baseline
 
-Measured with `experiments/baseline.py`: every provider checks the same code changes from
-`cases/` against the same approved requirements (`cases/criteria_requirements.json`). Each case has
+The first measurements, before the evals above existed: a script (`experiments/baseline.py`, in the git
+history up to commit `41bfb3d`) let every provider check the same code changes from `cases/` against
+the same requirements. Each case has
 4 checks: three requirements and "undocumented behaviour". **Score** = correct checks; **p95** = 95%
 of PR checks finished faster than this; "n/a" = a free provider.
 
@@ -581,7 +614,7 @@ extraction moved to `extract_requirements/v5` (IDs assigned by code): same recal
 | anthropic | claude-opus-5-5 | 19/20 | 1880 / 214 | $0.0118 | 3.2 | 4.3 | 0 |
 
 The sample is small: one wrong answer moves the score by 4–5 points, so read these as first
-measurements; larger evals are planned. Extracting the requirements is paid once per document
+measurements. Extracting the requirements is paid once per document
 version, about $0.024 on Opus 5.5.
 
 ## Development
