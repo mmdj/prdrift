@@ -554,14 +554,15 @@ default, run it once with `--check-prompt-version v3` or `--extraction-prompt-ve
 
 - `evals/results/{time}_{provider}_{model}/`: one JSON file per case with the whole answer, and
   `report.md`. Not in git.
-- `evals/reports/{time}_{provider}_{model}.md`: the same report, to commit. Only for a run over all
-  cases.
+- `evals/reports/{time}_{provider}_{model}.md`: the same report, to commit. Only for a full
+  measurement: all cases of `evals/cases/`, none of them failed, and no `--use-cache`.
 
 The report has precision, recall and F1 for the extraction and for the drift found in the PRs, the
 same numbers by status, by category and by group of cases, cost and latency, and what went wrong in
 each case. Every share comes with its count and its exact 90% interval, because a few dozen
 requirements leave a lot of room for luck. A case that could not be run (provider down) is named and
-left out of the numbers; an answer the product cannot use counts as wrong.
+left out of the numbers, except the tokens and dollars it cost; an answer the product cannot use
+counts as wrong.
 
 `--retrieval-only` measures the code search alone on the cases with labelled code and calls no LLM; no
 case is labelled yet. `uv run --env-file .env pytest -m eval -s` does the full run as a test: it fails when

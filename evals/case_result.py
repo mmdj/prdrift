@@ -64,7 +64,8 @@ class DriftCaseResult(BaseModel, frozen=True):
     # None when the product does not judge it: a PR over the size cap is checked one requirement at
     # a time (ADR-0025).
     is_undocumented_behaviour_right: bool | None
-    # The model that searched the code; None when the whole diff was checked.
+    # The model that searched the code; None when the whole diff was checked or the run stopped
+    # before the search.
     search_model: str | None = None
 
 

@@ -306,23 +306,31 @@ def test_an_unusable_answer_lowers_recall_and_leaves_precision():
 
 
 def test_drift_is_counted_by_category_and_for_critical_requirements():
-    drift = make_drift((("MISSING",), "MISSING"), (("MISSING",), "DONE"), (("DONE",), "MISSING"))
-    first, second, third = drift.statuses
+    drift = make_drift(
+        (("MISSING",), "MISSING"),
+        (("MISSING",), "DONE"),
+        (("DONE",), "MISSING"),
+        (("MISSING",), "MISSING"),
+    )
+    first, second, third, fourth = drift.statuses
     statuses = [
         first.model_copy(update={"category": "limit", "critical": True}),
         second.model_copy(update={"category": "data", "critical": True}),
         third.model_copy(update={"category": "limit"}),
+        fourth.model_copy(update={"category": "limit"}),
     ]
 
     metrics = compute_drift(drift.model_copy(update={"statuses": statuses}))
 
     assert metrics.by_category == {
-        "limit": PrecisionRecall(Share(1, 2), Share(1, 1)),
+        "limit": PrecisionRecall(Share(2, 3), Share(2, 2)),
         "data": PrecisionRecall(Share(0, 0), Share(0, 1)),
     }
     # In the order of the category list, not of the cases.
     assert list(metrics.by_category) == ["limit", "data"]
+    # The fourth gap is found but not critical: over all of them it is 2 of 3.
     assert metrics.critical_recall == Share(1, 2)
+    assert metrics.drift.recall == Share(2, 3)
 
 
 def test_false_alarms_are_counted_only_in_prs_with_nothing_to_report():
@@ -338,6 +346,18 @@ def test_false_alarms_are_counted_only_in_prs_with_nothing_to_report():
     metrics = compute_drift(clean, clean_with_extra, with_gap, with_behaviour)
 
     assert (metrics.false_alarm_count, metrics.clean_case_count) == (3, 2)
+    assert metrics.unanswered_clean_case_count == 0
+
+
+def test_an_unusable_answer_on_a_clean_pull_request_is_not_a_pr_without_false_alarms():
+    noisy = make_drift((("DONE",), "MISSING"))
+    unusable = make_drift((("DONE",), None), (("DONE",), None), is_behaviour_right=False)
+    unusable_with_gap = make_drift((("MISSING",), None), is_behaviour_right=False)
+
+    metrics = compute_drift(noisy, unusable, unusable_with_gap)
+
+    assert (metrics.false_alarm_count, metrics.clean_case_count) == (1, 1)
+    assert metrics.unanswered_clean_case_count == 1
 
 
 def test_undocumented_behaviour_that_is_not_judged_is_left_out():
@@ -457,6 +477,30 @@ def test_costs_are_summed_and_the_medians_are_per_case():
     assert costs.total_usd == pytest.approx(0.12)
     assert costs.median_usd == pytest.approx(0.02)
     assert (costs.median_seconds, costs.p95_seconds) == (2.0, 9.0)
+
+
+def test_a_case_that_was_not_run_is_paid_for_but_says_nothing_about_time():
+    answered = make_result(ledger_entries=[make_ledger_entry(0.01, 4000)])
+    # An unusable answer took its real time.
+    invalid = make_result(
+        outcome="invalid_answer", ledger_entries=[make_ledger_entry(0.03, duration_ms=6000)]
+    )
+    timed_out = make_result(outcome="error", ledger_entries=[make_ledger_entry(0.05, 300_000)])
+
+    costs = summarize_costs([answered, invalid, timed_out])
+
+    assert costs is not None
+    assert costs.case_count == 3
+    assert (costs.input_tokens, costs.output_tokens) == (1800, 450)
+    assert costs.total_usd == pytest.approx(0.09)
+    assert costs.median_usd == pytest.approx(0.02)
+    assert (costs.median_seconds, costs.p95_seconds) == (5.0, 6.0)
+
+    only_failed = summarize_costs([timed_out])
+    assert only_failed is not None
+    assert only_failed.total_usd == pytest.approx(0.05)
+    assert only_failed.median_usd is None
+    assert (only_failed.median_seconds, only_failed.p95_seconds) == (None, None)
 
 
 def test_a_free_provider_has_no_price_and_cached_cases_no_cost():

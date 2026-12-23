@@ -12,9 +12,9 @@ after the code search and calls no LLM.
 
 Each case is saved to evals/results/{UTC time}_{provider}_{model}/{case_id}.json as soon as it is
 done. A failed case is saved with its error and the run goes on. At the end the report (report.py) is
-printed and saved next to the results; the report of a run over all cases also goes to
-evals/reports/, which is committed. The exit code is 1 when a case could not be run; a wrong answer
-is a result, not a failure.
+printed and saved next to the results. The report of a full measurement also goes to evals/reports/,
+which is committed: every case of evals/cases was run and no answer came from the cache. The exit
+code is 1 when a case could not be run; a wrong answer is a result, not a failure.
 """
 
 import argparse
@@ -49,7 +49,7 @@ from evals.matching import (
     is_undocumented_behaviour_right,
     match_quotes,
 )
-from evals.metrics import RECALL_CUTOFFS, sum_case_cost
+from evals.metrics import RECALL_CUTOFFS, find_extra_quotes, sum_case_cost
 from evals.report import RunInfo, build_report, format_case_cost
 from prdrift import config
 from prdrift.adapters.llm.factory import DEFAULT_MODELS, make_llm_client
@@ -61,6 +61,7 @@ from prdrift.application.accounting import (
     JsonLinesLedger,
     Ledger,
     LedgerEntry,
+    choose_entries_of_kind,
     new_run_id,
 )
 from prdrift.application.check_cache import CheckCache, CheckCacheKey, make_check_cache_key
@@ -81,6 +82,7 @@ from prdrift.application.pull_request_chunks import has_text_to_chunk
 from prdrift.application.retrieved_code import CodeSearchTools, RetrievedCodeCheck
 from prdrift.application.search_queries import (
     REWRITE_PROMPT_VERSION,
+    CodeSearchError,
     QueryRewrite,
     SearchQueryCache,
     SearchQueryKey,
@@ -189,17 +191,19 @@ def run_case(eval_case: EvalCase, tools: EvalTools) -> CaseResult:
             extraction = compare_extraction(case_run, run_extraction(case_run))
         else:
             drift = run_drift_check(case_run)
-    except (ValidationError, LLMResponseError) as error:
-        # The model answered, but not in a form the product can use: wrong, and paid for.
-        outcome, error_text = "invalid_answer", describe_error(error)
-        if eval_case.expected.level == "extraction":
-            extraction = compare_extraction(case_run, [])
-        else:
-            drift = make_invalid_drift_result(case_run)
-    # Any other failure belongs to this case only; the other cases still run.
+    # A failure belongs to this case only; the other cases still run.
     except Exception as error:
-        logger.exception("%s: could not be run", eval_case.case_id)
-        outcome, error_text = "error", describe_error(error)
+        error_text = describe_error(error)
+        if is_unusable_answer(error):
+            # The model answered, but not in a form the product can use: wrong, and paid for.
+            outcome = "invalid_answer"
+            if eval_case.expected.level == "extraction":
+                extraction = compare_extraction(case_run, [])
+            else:
+                drift = make_invalid_drift_result(case_run)
+        else:
+            logger.exception("%s: could not be run", eval_case.case_id)
+            outcome = "error"
     return CaseResult(
         case_id=eval_case.case_id,
         level=eval_case.expected.level,
@@ -215,6 +219,17 @@ def run_case(eval_case: EvalCase, tools: EvalTools) -> CaseResult:
         retrieval=retrieval,
         ledger_entries=case_run.ledger_entries,
     )
+
+
+def is_unusable_answer(error: BaseException | None) -> bool:
+    """Say whether the model answered and the product could not use it: cut off or a broken schema.
+
+    The code search wraps the error of a query rewrite in CodeSearchError; its cause tells an
+    unusable answer from a provider that is down.
+    """
+    if isinstance(error, CodeSearchError):
+        return is_unusable_answer(error.__cause__)
+    return isinstance(error, (ValidationError, LLMResponseError))
 
 
 def describe_error(error: Exception) -> str:
@@ -425,7 +440,15 @@ def make_invalid_drift_result(case_run: CaseRun) -> DriftCaseResult:
         expected_undocumented_behaviour=expected_behaviour,
         reported_undocumented_behaviour=[],
         is_undocumented_behaviour_right=False if is_judged else None,
+        search_model=find_search_model(case_run.ledger_entries),
     )
+
+
+def find_search_model(ledger_entries: list[LedgerEntry]) -> str | None:
+    """Return the model that embedded the code of a case, or None when nothing was embedded."""
+    embeddings = choose_entries_of_kind(ledger_entries, "embedding")
+    # Queries and code are always embedded by one model (SearchEmbedders).
+    return embeddings[0].model if embeddings else None
 
 
 def make_retrieved_code_check(
@@ -562,7 +585,7 @@ def describe_result(result: CaseResult) -> str:
     if result.extraction is not None:
         planted = result.extraction.planted
         found_count = sum(item.extracted_req_id is not None for item in planted)
-        extra_count = len(result.extraction.extracted) - found_count
+        extra_count = len(find_extra_quotes(result.extraction))
         return f"{result.case_id}: {found_count} of {len(planted)} found, {extra_count} extra"
     if result.drift is not None:
         statuses = result.drift.statuses
@@ -605,10 +628,17 @@ def read_code_version() -> str:
         return "unknown"
 
 
-def save_report(report: str, results_folder: Path, is_whole_set: bool) -> list[Path]:
-    """Write the report next to the raw results and, for a run over all cases, to reports/."""
+def is_full_measurement(options: argparse.Namespace, results: Sequence[CaseResult]) -> bool:
+    """Say whether the numbers are worth committing: the whole set, all run, nothing cached."""
+    is_whole_set = options.case is None and options.cases.resolve() == CASES_FOLDER.resolve()
+    has_failed_case = any(result.outcome == "error" for result in results)
+    return is_whole_set and not options.use_cache and not has_failed_case
+
+
+def save_report(report: str, results_folder: Path, is_to_commit: bool) -> list[Path]:
+    """Write the report next to the raw results and, for a full measurement, to reports/."""
     report_paths = [results_folder / REPORT_FILE_NAME]
-    if is_whole_set:
+    if is_to_commit:
         report_paths.append(REPORTS_FOLDER / f"{results_folder.name}.md")
     for report_path in report_paths:
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -697,12 +727,18 @@ def main(arguments: Sequence[str] | None = None) -> int:
     )
     results = run_cases(eval_cases, tools, results_folder)
     report = build_report(results, RunInfo(started_at, code_version, results_folder.name))
-    report_paths = save_report(report, results_folder, is_whole_set=options.case is None)
+    is_to_commit = is_full_measurement(options, results)
+    report_paths = save_report(report, results_folder, is_to_commit)
     print(f"\n{report}")
     error_count = sum(result.outcome == "error" for result in results)
     print(f"{len(results)} cases, {error_count} could not be run. Saved:")
     for report_path in report_paths:
         print(f"  {report_path}")
+    if not is_to_commit:
+        print(
+            "Not saved to evals/reports/: that needs every case of evals/cases, none of them failed, "
+            "and no --use-cache."
+        )
     return 1 if error_count else 0
 
 

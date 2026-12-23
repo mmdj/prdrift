@@ -2,8 +2,8 @@
 
 Pure functions with no model and no file access. Three levels: extraction (are the requirements of
 the PRD found?), drift (is each status of the PR check right?) and retrieval (does the code search
-find the right code?). A case that could not be run is left out of every number and named; an
-unusable answer of the model is a wrong answer and stays in.
+find the right code?). A case that could not be run is named and left out of every number except the
+tokens and dollars it cost; an unusable answer of the model is a wrong answer and stays in.
 
 The intervals are too narrow for our cases: the formula takes every requirement as an independent
 try, but many cases share one PRD and repeat its requirements. Read them as "at least this unsure".
@@ -181,6 +181,8 @@ class DriftMetrics:
     # PRs where every requirement is done and nothing is added: all that is reported is noise.
     clean_case_count: int
     false_alarm_count: int
+    # Such PRs with an unusable answer, not counted above: silence of a broken answer is no merit.
+    unanswered_clean_case_count: int
     # Cases with the right yes or no; cases the product does not judge are left out.
     right_undocumented_behaviour: Share
 
@@ -215,7 +217,11 @@ class EvalMetrics:
 
 @dataclass(frozen=True)
 class CostSummary:
-    """The tokens, dollars and time of several cases; the medians are per case."""
+    """The tokens, dollars and time of several cases; the medians are per case.
+
+    The totals hold every call, because every call is paid. The medians and p95 are only about the
+    cases that could be run: a refused call takes no time and a timeout takes minutes.
+    """
 
     case_count: int
     input_tokens: int
@@ -223,8 +229,9 @@ class CostSummary:
     # None when no call has a price (a free provider).
     total_usd: float | None
     median_usd: float | None
-    median_seconds: float
-    p95_seconds: float
+    # None when no case could be run.
+    median_seconds: float | None
+    p95_seconds: float | None
 
 
 def compute_metrics(results: Sequence[CaseResult]) -> EvalMetrics:
@@ -310,6 +317,7 @@ def compute_drift_metrics(drifts: Sequence[DriftCaseResult]) -> DriftMetrics:
     ]
     critical_statuses = [status for status in statuses if status.critical]
     clean_drifts = [drift for drift in drifts if is_clean_pull_request(drift)]
+    answered_clean_drifts = [drift for drift in clean_drifts if has_usable_answer(drift)]
     # In the order of the category list, so two reports have the same rows.
     present_categories = {status.category for status in statuses}
     categories = [name for name in get_args(Category) if name in present_categories]
@@ -328,8 +336,9 @@ def compute_drift_metrics(drifts: Sequence[DriftCaseResult]) -> DriftMetrics:
             for category in categories
         },
         critical_recall=compute_gap_metrics(critical_statuses).recall,
-        clean_case_count=len(clean_drifts),
-        false_alarm_count=sum(count_alarms(drift) for drift in clean_drifts),
+        clean_case_count=len(answered_clean_drifts),
+        false_alarm_count=sum(count_alarms(drift) for drift in answered_clean_drifts),
+        unanswered_clean_case_count=len(clean_drifts) - len(answered_clean_drifts),
         right_undocumented_behaviour=Share(sum(judged), len(judged)),
     )
 
@@ -339,6 +348,11 @@ def is_clean_pull_request(drift: DriftCaseResult) -> bool:
     return not drift.expected_undocumented_behaviour and all(
         status.accepted_statuses == ("DONE",) for status in drift.statuses
     )
+
+
+def has_usable_answer(drift: DriftCaseResult) -> bool:
+    """Say whether the check gave statuses; an unusable answer leaves every status empty."""
+    return any(status.status is not None for status in drift.statuses)
 
 
 def count_alarms(drift: DriftCaseResult) -> int:
@@ -453,14 +467,20 @@ def summarize_costs(results: Sequence[CaseResult]) -> CostSummary | None:
     costs = [cost for result in results if (cost := sum_case_cost(result)) is not None]
     if not costs:
         return None
-    prices = [cost.cost_usd for cost in costs if cost.cost_usd is not None]
-    seconds = [cost.total_duration_ms / 1000 for cost in costs]
+    run_costs = [
+        cost
+        for result in results
+        if result.outcome != "error" and (cost := sum_case_cost(result)) is not None
+    ]
+    all_prices = [cost.cost_usd for cost in costs if cost.cost_usd is not None]
+    run_prices = [cost.cost_usd for cost in run_costs if cost.cost_usd is not None]
+    seconds = [cost.total_duration_ms / 1000 for cost in run_costs]
     return CostSummary(
         case_count=len(costs),
         input_tokens=sum(cost.input_tokens for cost in costs),
         output_tokens=sum(cost.output_tokens for cost in costs),
-        total_usd=sum(prices) if prices else None,
-        median_usd=statistics.median(prices) if prices else None,
-        median_seconds=statistics.median(seconds),
-        p95_seconds=compute_p95(seconds),
+        total_usd=sum(all_prices) if all_prices else None,
+        median_usd=statistics.median(run_prices) if run_prices else None,
+        median_seconds=statistics.median(seconds) if seconds else None,
+        p95_seconds=compute_p95(seconds) if seconds else None,
     )

@@ -181,6 +181,16 @@ def test_an_extraction_case_is_matched_by_quote(tmp_path):
     assert run_evals.describe_result(result).endswith("1 of 8 found, 1 extra")
 
 
+def test_the_case_line_counts_a_repeated_requirement_once_as_the_report_does(tmp_path):
+    eval_case = load_case(CASES_FOLDER / "discount-prd-plant_requirement-1")
+    cap = {"text": "Cap.", "quote": "the discount is never more than 50", "category": "limit"}
+    llm_client = FakeLLMClient(json.dumps({"requirements": [cap, cap, cap]}))
+
+    result = run_evals.run_case(eval_case, make_tools(llm_client, tmp_path))
+
+    assert run_evals.describe_result(result).endswith("1 of 8 found, 0 extra")
+
+
 @pytest.mark.parametrize("error", [None, LLMResponseError("cut off at the token limit")])
 @pytest.mark.parametrize("case_id", ["case1", "discount-prd-plant_requirement-1"])
 def test_an_unusable_answer_is_a_wrong_answer(tmp_path, case_id, error):
@@ -274,6 +284,37 @@ def test_an_unusable_answer_over_the_cap_is_wrong_only_where_it_is_judged(
     assert result.drift.prompt_version == run_evals.RETRIEVED_CODE_PROMPT_VERSION
     assert result.drift.statuses[0].is_right is False
     assert result.drift.is_undocumented_behaviour_right is is_right
+    # The search was made before the unusable answer, so the report names its model.
+    assert result.drift.search_model == "fake-embedding-model"
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [
+        # The answer '{"unknown": 1}' breaks the schema of the rewrite.
+        (None, "invalid_answer"),
+        (LLMResponseError("cut off at the token limit"), "invalid_answer"),
+        (LLMProviderError("provider down", 503), "error"),
+    ],
+)
+def test_a_failed_query_rewrite_is_wrong_only_when_the_model_answered(
+    tmp_path, monkeypatch, error, outcome
+):
+    monkeypatch.setattr(run_evals, "MAX_DIFF_CHARACTERS", 10)
+    # The second requirement has no saved query, so the model is asked for one.
+    eval_case = make_code_case(unlabelled_quotes=("Totals are logged.",))
+    llm_client = FakeLLMClient('{"unknown": 1}', error=error)
+
+    result = run_evals.run_case(eval_case, make_tools(llm_client, tmp_path))
+
+    assert result.outcome == outcome
+    assert str(result.error).startswith("CodeSearchError: the search query of a requirement")
+    assert [entry.prompt_name for entry in result.ledger_entries][:1] == ["rewrite_query"]
+    if outcome == "invalid_answer":
+        assert result.drift is not None
+        assert [status.is_right for status in result.drift.statuses] == [False, False]
+    else:
+        assert result.drift is None
 
 
 def test_a_diff_over_the_cap_without_head_files_is_an_error(tmp_path, monkeypatch):
@@ -370,6 +411,33 @@ def test_another_prompt_version_is_asked_and_named(
     assert f"- Prompts: {prompt_name} v2\n" in report
 
 
+@pytest.mark.parametrize(
+    ("other_arguments", "error", "is_committed"),
+    [
+        ([], None, True),
+        (["--use-cache"], None, False),
+        (["--cases", "other-cases"], None, False),
+        ([], LLMProviderError("wrong key", 401), False),
+    ],
+)
+def test_only_a_full_measurement_goes_to_the_committed_reports(
+    tmp_path, monkeypatch, capsys, other_arguments, error, is_committed
+):
+    monkeypatch.chdir(tmp_path)
+    for folder_name in ("cases", "other-cases"):
+        write_case(load_case(CASES_FOLDER / "case1"), tmp_path / folder_name)
+    monkeypatch.setattr(run_evals, "CASES_FOLDER", tmp_path / "cases")
+    llm_client = FakeLLMClient(make_check_answer(["MISSING"] * 3, []), error=error)
+    monkeypatch.setattr(run_evals, "make_llm_client", lambda provider, model: llm_client)
+
+    run_evals.main(["--out", str(tmp_path / "out"), *other_arguments])
+
+    # The report next to the raw results is always there.
+    assert len(list(tmp_path.glob("out/*/report.md"))) == 1
+    assert len(list(tmp_path.glob("reports/*.md"))) == int(is_committed)
+    assert ("Not saved to evals/reports/" in capsys.readouterr().out) is not is_committed
+
+
 def test_the_exit_code_is_1_when_a_case_could_not_be_run(tmp_path, monkeypatch):
     llm_client = FakeLLMClient("{}", error=LLMProviderError("provider down", 503))
     monkeypatch.setattr(run_evals, "make_llm_client", lambda provider, model: llm_client)
@@ -414,15 +482,14 @@ def test_a_run_with_nothing_to_do_is_refused(capsys, arguments, message):
 def test_retrieval_only_runs_from_the_command_without_a_provider_key(tmp_path, monkeypatch):
     more_functions = "".join(f"\n\ndef step_{number}():\n    return 1\n" for number in range(25))
     write_case(make_code_case(head_text=HEAD_TEXT + more_functions), tmp_path / "cases")
+    monkeypatch.setattr(run_evals, "CASES_FOLDER", tmp_path / "cases")
     tools = make_tools(FakeLLMClient("{}"), tmp_path)
     # k = 1, as a small PRDRIFT_CHUNKS_PER_REQUIREMENT gives.
     code_search = replace(tools.code_search, chunks_per_requirement=1)
     monkeypatch.setattr(run_evals, "get_code_search_tools", lambda *arguments: code_search)
     out_folder = tmp_path / "out"
 
-    exit_code = run_evals.main(
-        ["--cases", str(tmp_path / "cases"), "--retrieval-only", "--out", str(out_folder)]
-    )
+    exit_code = run_evals.main(["--retrieval-only", "--out", str(out_folder)])
 
     assert exit_code == 0
     (report_path,) = (tmp_path / "reports").iterdir()

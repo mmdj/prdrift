@@ -67,7 +67,9 @@ def build_report(results: Sequence[CaseResult], run_info: RunInfo) -> str:
     sections = [build_header(results, run_info), INTERVAL_NOTE, build_level_table(results)]
     if metrics.failed_case_ids:
         sections.append(
-            "**Not run, in none of the numbers:** " + ", ".join(metrics.failed_case_ids) + "."
+            "**Not run, only the tokens and dollars they cost are counted:** "
+            + ", ".join(metrics.failed_case_ids)
+            + "."
         )
     if metrics.extraction is not None:
         sections.append(build_extraction_section(metrics.extraction))
@@ -172,6 +174,8 @@ def build_drift_section(drift: DriftMetrics) -> str:
             f"{drift.false_alarm_count / drift.clean_case_count:.2f} "
             f"({drift.false_alarm_count} in {drift.clean_case_count} PRs)"
         )
+    if drift.unanswered_clean_case_count > 0:
+        false_alarms += f"; left out for an unusable answer: {drift.unanswered_clean_case_count}"
     lines = [
         "## Drift",
         "",
@@ -254,7 +258,7 @@ def build_cost_section(results: Sequence[CaseResult]) -> str:
         lines.append(
             f"| {level} | {costs.case_count} | {costs.input_tokens} / {costs.output_tokens} "
             f"| {format_dollars(costs.total_usd)} | {format_dollars(costs.median_usd)} "
-            f"| {costs.median_seconds:.1f} | {costs.p95_seconds:.1f} |"
+            f"| {format_seconds(costs.median_seconds)} | {format_seconds(costs.p95_seconds)} |"
         )
     return "\n".join(lines)
 
@@ -358,6 +362,11 @@ def format_number(value: float | None) -> str:
 def format_dollars(value: float | None) -> str:
     """Return "$0.0012", or "n/a" for a provider without a price."""
     return "n/a" if value is None else f"${value:.4f}"
+
+
+def format_seconds(value: float | None) -> str:
+    """Return seconds with one digit, or "n/a" when no case could be run."""
+    return "n/a" if value is None else f"{value:.1f}"
 
 
 def format_precision_recall(scores: PrecisionRecall) -> str:

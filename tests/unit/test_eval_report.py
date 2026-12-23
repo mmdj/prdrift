@@ -101,7 +101,17 @@ def test_the_drift_section_has_the_numbers_of_the_prd_targets():
 def test_false_alarms_without_a_clean_pull_request_are_undefined():
     report = build(make_result(drift=make_drift((("MISSING",), "MISSING"))))
 
-    assert "nothing is added: n/a" in report
+    assert "nothing is added: n/a\n" in report
+
+
+def test_clean_pull_requests_with_an_unusable_answer_are_named_as_left_out():
+    unusable = make_drift((("DONE",), None), is_behaviour_right=False)
+
+    report = build(
+        make_result(outcome="invalid_answer", error="ValidationError: x", drift=unusable)
+    )
+
+    assert "nothing is added: n/a; left out for an unusable answer: 1\n" in report
 
 
 def test_statuses_that_almost_no_case_expects_are_named():
@@ -142,7 +152,7 @@ def test_a_failed_case_is_named_and_its_message_stays_out_of_the_report():
 
     report = build(failed, invalid)
 
-    assert "**Not run, in none of the numbers:** case2." in report
+    assert "**Not run, only the tokens and dollars they cost are counted:** case2." in report
     assert "| case2 | synthetic | hand_labelled | not run: LLMProviderError | no calls |" in report
     assert "unusable answer: ValidationError |" in report
     assert "0a1b2c" not in report
@@ -241,3 +251,11 @@ def test_the_cost_table_has_totals_medians_and_p95():
     ]
 
     assert "| drift | 3 | 1800 / 450 | $0.0300 | $0.0100 | 2.0 | 6.0 |" in build(*results)
+
+
+def test_the_cost_table_has_no_times_when_no_case_could_be_run():
+    failed = make_result(
+        outcome="error", error="LLMProviderError: x", ledger_entries=[make_ledger_entry()]
+    )
+
+    assert "| drift | 1 | 600 / 150 | n/a | n/a | n/a | n/a |" in build(failed)
