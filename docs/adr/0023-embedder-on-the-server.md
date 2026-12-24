@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-06 · **Status:** accepted (owner, 2026-12-06) · **PRD:** F-10, NFR-7, NFR-11, F-44 ·
 **Amended:** 2026-12-15 (decision 4: the sections of a PRD are an exception), 2026-12-19 (PRD
-section vectors removed, see decision 4) ·
+section vectors removed, see decision 4), 2026-12-24 (decision 4: one model per index) ·
 **Related:** ADR-0003 (cost layer), ADR-0007 (AWS account timing), ADR-0013 (port files and
 config checks), ADR-0022 (default embedding model), PRD OQ-11 (code text only in memory) ·
 **Amended by:** ADR-0025 (2026-12-16: code is searched with Qwen3 through Cloudflare, or with Voyage in
@@ -73,6 +73,17 @@ for (AP-3).
    decision 3 no longer exist, and the 2026-12-15 exception of decision 4 has nothing left to cover.
    The local `SentenceTransformersEmbedder` stays for the experiments. Decisions 3 and 4 hold again for
    any vectors a later change stores.
+
+   **Amendment (2026-12-24): the rule is one model per index.** "One run, one embedder" was written
+   when every text had the same model. Now the code search has a model of its own per mode
+   (`PRDRIFT_CODE_SEARCH_MODE`, ADR-0025), so the rule reads: an index is embedded and searched with
+   one model and one revision, and a run never switches that model halfway. The code enforces it:
+   `SearchEmbedders` refuses two models, and `PullRequestCodeIndex` refuses a question of another
+   model. A run whose embedder fails still ends as `failed` and can be sent again, with no fallback;
+   the PR comment says in one line that the code search failed.
+   Decision 2 changes with it: the server, development and the evals use the embedder of the mode, the
+   unit tests use fakes, and the local model serves the experiments. A code search inside a
+   zero-egress setup (F-44, Later) is not built.
 5. **No silent cut.** Requests send `truncate_inputs: false` and hold at most 100 texts and
    50,000 characters, which stays under 60,000 tokens because a character is at most about one
    bge-m3 token. The chunker keeps every chunk at 4000 characters or less (DRIFT-47), far below
@@ -93,6 +104,8 @@ for (AP-3).
    provider, model, how many texts, input tokens and cost (0 for `local`), so a run's cost and a
    later `budget_usd_per_pr` include them. When Cloudflare does not return a token count, the entry
    says the count is estimated and how. Added to DRIFT-77 part 2 by the owner (2026-12-06).
+   *As built (2026-12-24):* a run writes one entry per role, so at most two: the search queries and
+   the code. A run that embeds nothing writes none.
 
 ## Consequences
 

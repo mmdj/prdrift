@@ -329,9 +329,8 @@ def choose_entries_of_kind(entries: list[LedgerEntry], call_kind: CallKind) -> l
 def summarize_embedding_costs(run_entries: list[LedgerEntry]) -> list[EmbeddingCost]:
     """Return the cost of the run's embeddings per model, in the order first used; [] for none.
 
-    One run may use two embedders: the PRD section model when a new version is ingested, and the
-    code search model when the PR is over the size cap. Each gets its own cost, so a paid search
-    model is never shown under the name of a free section model.
+    Only the code search of a PR over the size cap embeds texts, with one model for its queries
+    and its code. The costs are kept per model all the same, so a cost never has a wrong name.
     """
     entries_by_model: dict[tuple[str, str], list[LedgerEntry]] = {}
     for entry in choose_entries_of_kind(run_entries, "embedding"):

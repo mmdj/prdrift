@@ -45,8 +45,8 @@ def check_code_search_settings() -> str:
 
     Builds nothing and calls nothing, so the server runs it at start: the paid mode without
     PRDRIFT_VOYAGE_API_KEY stops the server there, not the first PR it checks. The free mode's
-    Cloudflare keys are checked when its embedders are made, as for PRD sections: a developer who
-    runs the server without Cloudflare can still check PRs under the size cap.
+    Cloudflare keys are checked when its embedders are made: a developer who runs the server
+    without Cloudflare can still check PRs under the size cap.
     """
     code_search_mode = config.read_code_search_mode()
     if code_search_mode == "paid":

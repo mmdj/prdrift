@@ -3,7 +3,7 @@
 **Date:** 2026-12-16 · **Status:** accepted (owner, 2026-12-16) · **PRD:** F-10, NFR-7, NFR-11 ·
 **Amended:** 2026-12-17 (the judge on real search results confirms 20 chunks), 2026-12-19
 (Qwen3 through Cloudflare checked, keyword filter measured), 2026-12-19 (decision 9: PRD section
-vectors removed) ·
+vectors removed), 2026-12-24 (PRD F-10 follows this ADR) ·
 **Related:** ADR-0015 (large PR diff), ADR-0022 (default embedding model), ADR-0023 (embedder on
 the server), ADR-0024 (`MISSING` with a reason)
 
@@ -158,6 +158,9 @@ search missed no requirement completely, so every one was asked.
 
 ## Consequences
 
+- **PRD F-10 changes** (PRD 2.22.0, 2026-12-24). It promised hybrid search with BM25 and RRF, a
+  reranker and one default model for code and PRD sections. It now says what this ADR decides: dense
+  search over code only, 20 chunks per requirement and a model per mode, for a PR over the size cap.
 - A large PR costs one LLM call per requirement: 28 requirements are 28 calls. The free Cloudflare
   quota allowed about 52 such calls a day, so about two PRs of that size. Each call carries about four
   times more code than with 5 chunks, and a chunk that two requirements need is sent twice.

@@ -11,14 +11,18 @@ the repository row is written later in the run; the 90-day delete of `check_cach
 in each section. 2026-11-24: every table of §2 is built (revisions `0001`–`0005`) and was used by a
 live sandbox run; §2.13 is a lock, not a table. 2026-12-03: revision `0006` (status and `updated_at` of
 `webhook_deliveries`, §2.11) and `0007` (source kind `jira`, §2.3 and §2.4) are built; the living
-checklist and the embedder port added no table and no column. What is still on paper is §5 (later milestones) and the
-90-day delete of `check_cache`. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
+checklist and the embedder port added no table and no column. 2026-12-24: revisions `0009`–`0011`,
+`0013` and `0014` are built (embedding rows of the ledger §2.10, masked secret counts §2.7,
+`NOT_VERIFIED` §2.9, `search_queries` §2.17, `code_selection` §2.8). `0008` and `0012` built
+`snapshot_sections`, the PRD sections with their vectors, and `0015` dropped it, because no check read
+them (ADR-0023). What is still on paper is §5 (later milestones) and the 90-day delete of
+`check_cache`. Target model: [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 (domain) and §7 (data model);
 rules: AP-6 (tenant isolation), AP-7 (idempotency), PRD NFR-7 (privacy), NFR-8 (isolation),
 F-02 (change detection), F-04 (approval), ADR-0014 (IDs), ADR-0016 (evidence), ADR-0017
 (registered documents).
 
-Scope: only what M2 needs to replace the files in `data/` and to add `/drift approve`. Every other
-table of §7 waits (see "What waits").
+Scope: what M2 needs to replace the files in `data/` and to add `/drift approve`, and what M3 has
+added since. Every other table of §7 waits (see "What waits").
 
 ---
 
@@ -182,7 +186,7 @@ start is in the log, not in the table, so the row never needs an `UPDATE`.
 | `pull_request_number` | `integer NULL` | |
 | `trigger` | `text NOT NULL` | Built: `opened`, `reopened`, `synchronize`, `ready_for_review`, `comment_command`, `decision_command`; `cli` comes with a CLI run record |
 | `delivery_id` | `text NULL` | The webhook delivery that started it |
-| `base_sha`, `head_sha` | `text NULL` (git sha) | |
+| `base_sha`, `head_sha` | `text NULL` (git sha) | `base_sha` = the newest commit of the base branch when the run read `.prdrift.yml` and the PRDs, not the PR's own `base.sha`, which can be older |
 | `diff_hash` | `text NULL` (sha256) | The diff itself is not stored (NFR-7) |
 | `diff_characters` | `integer NULL` | |
 | `check_prompt_version` | `text NOT NULL` | NFR-10 |
@@ -190,6 +194,7 @@ start is in the log, not in the table, so the row never needs an `UPDATE`.
 | `outcome` | `text NOT NULL` CHECK `IN ('published', 'problem_comment', 'failed', 'skipped')` | |
 | `error_type` | `text NULL` | Exception class name when `failed` |
 | `made_llm_call` | `boolean NOT NULL` | |
+| `masked_secret_counts` | `jsonb NOT NULL DEFAULT '{}'` | Secrets the filter masked before anything was sent, counted per kind, never a value (PRD NFR-6). Built in revision `0010` |
 | `cost_usd` | `numeric(12,6) NULL` | Sum of the run's ledger entries kept in memory (`run_entries`), so a lost `llm_calls` row does not lower it; `NULL` = free provider, or a paid call without token counts |
 | `started_at`, `finished_at` | `timestamptz NOT NULL` | |
 
@@ -215,7 +220,8 @@ One row per run × linked document: which approved set the PR was checked agains
 | `requirement_set_id` | `bigint NOT NULL`, FK | |
 | `cache_key` | `text NOT NULL` (sha256) | The exact-cache key used |
 | `from_cache` | `boolean NOT NULL` | |
-| `undocumented_behaviour` | `jsonb NOT NULL` | List of strings; becomes `findings` rows in M3 |
+| `undocumented_behaviour` | `jsonb NOT NULL` | List of strings; becomes `findings` rows when that table is built |
+| `code_selection` | `jsonb NULL` | Only for a check on retrieved code (ADR-0025): per `req_id` the hash, path, lines, changed mark and score of each chosen chunk, never its code. Built in revision `0014`; `NULL` for a check of the whole diff |
 
 - `UNIQUE (tenant_id, run_id, requirement_set_id)`. A PRD named in two `.prdrift.yml` entries
   gives the same set twice in one run; the run keeps one check per set
@@ -231,7 +237,7 @@ One row per run × linked document: which approved set the PR was checked agains
 | `run_document_check_id` | `bigint NOT NULL` | Gives the run |
 | `requirement_set_id` | `bigint NOT NULL` | Copy of the check's set; the two FKs below make it equal to the requirement's set |
 | `requirement_id` | `bigint NOT NULL` | |
-| `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NEEDS_DECISION')` | `NOT_VERIFIED` added in M3 (ADR-0015) |
+| `status` | `text NOT NULL` CHECK `IN ('DONE','CONTRADICTED','MISSING','NOT_IN_THIS_PR','NOT_VERIFIED','NEEDS_DECISION')` | `NOT_VERIFIED` (ADR-0015) built in revision `0011` |
 | `reason` | `text NOT NULL` | Model text, untrusted |
 | `diff_quote` | `text NULL` | Verbatim diff lines = evidence quote (ADR-0016) |
 | `evidence_file`, `evidence_symbol` | `text NULL` | ADR-0016; **not built**: added by the revision whose check prompt version returns them (AP-4) |
@@ -253,7 +259,8 @@ One row per run × linked document: which approved set the PR was checked agains
 - `INDEX (tenant_id, requirement_id)` — query: *history of one requirement across PRs* (ADR-0016
   feature state, together with `pull_request_merges`, see "What waits").
 - Built 2026-11-30, no new column: the living checklist reads the latest statuses of a document
-  with one query over §2.3–§2.9 and a LEFT JOIN of §2.16 (`make_latest_statuses_query()`).
+  with one query over §2.3–§2.9 and a LEFT JOIN of §2.16 (`make_latest_statuses_query()`). It takes
+  the newest run of each PR first and compares the PRs after that (ADR-0016).
 
 ### 2.10 `llm_calls` — INSERT only (the ledger)
 
@@ -272,6 +279,9 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
 | `duration_ms` | `integer NOT NULL` |
 | `cost_usd` | `numeric(12,6) NULL` |
 | `ok` | `boolean NOT NULL` |
+| `call_kind` | `text NOT NULL DEFAULT 'llm'` CHECK `IN ('llm', 'embedding')`: a run that embeds texts writes one row for its search queries and one for its code (ADR-0023). This and the two columns below are built in revision `0009` |
+| `text_count` | `integer NULL`: how many texts an embedding row sent |
+| `token_count_note` | `text NULL`: set when `input_tokens` is an estimate, says how it was made |
 
 - `INDEX (tenant_id, run_id)` — query: *calls of one run* (support, audit). The PR comment footer
   does not read it: it sums the run's entries in memory.
@@ -312,6 +322,8 @@ Same fields as `LedgerEntry` (`application/accounting.py`), so `ledger.jsonl` ca
 
 - PK `(tenant_id, cache_key)` — query: *exact cache hit* (`load_cached_check_result()`); write:
   `INSERT ... ON CONFLICT DO UPDATE` (a damaged entry is overwritten, as today).
+- A PR over the size cap has one entry per requirement, with the search model in its key (ADR-0025),
+  so a run sent again pays only for the calls that failed.
 - `INDEX (last_used_at)` — query: *delete entries unused for 90 days*.
 
 ### 2.13 Parallel runs of one PR — built (ADR-0019)
@@ -422,6 +434,23 @@ delivery with `action = closed` and `merged = true`; it starts no check.
   needs no `webhook_deliveries` row.
 - Query: *merged PRs of a repository* and the join *statuses of merged PRs* (feature state, later).
 
+### 2.17 `search_queries` — mutable: upsert (revision `0013`, ADR-0025)
+
+The code search of a PR over the size cap looks for each requirement with its English text and code
+keywords, written by one LLM call. The answer is kept, so the next run makes no call for it.
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | `text NOT NULL` | |
+| `query_key` | `text NOT NULL` (sha256) | `make_search_query_key()`: requirement text, prompt version, provider, model |
+| `prompt_version`, `provider`, `model` | `text NOT NULL` | Key parts kept as columns, as in §2.12 |
+| `english_text` | `text NOT NULL` | |
+| `keywords` | `jsonb NOT NULL` | List of strings |
+| `created_at` | `timestamptz NOT NULL` | |
+
+- PK `(tenant_id, query_key)` — query: *the search query of this text*; write: `INSERT ... ON
+  CONFLICT DO UPDATE`. No vector is stored: the query is embedded again in every run.
+
 ---
 
 ## 3. ER diagram
@@ -446,6 +475,7 @@ erDiagram
     tenants ||--o{ check_cache : owns
     repositories ||--o{ pull_request_comments : "our comment per PR"
     repositories ||--o{ pull_request_merges : "merged PRs"
+    tenants ||--o{ search_queries : owns
 
     tenants {
         text tenant_id PK
@@ -549,6 +579,12 @@ erDiagram
         timestamptz merged_at
         text merge_commit_sha
     }
+    search_queries {
+        text tenant_id PK
+        text query_key PK
+        text english_text
+        jsonb keywords
+    }
 ```
 
 ---
@@ -558,16 +594,16 @@ erDiagram
 | # | §7 says | This draft | Why |
 |---|---|---|---|
 | D-1 | `response_cache` | `check_cache`, key parts as columns | The name the code uses (`check_cache/`); columns make invalidation by prompt or model one `DELETE` |
-| D-2 | `doc_comments` table with embedding | `snapshots.comments` JSONB | Nothing reads one comment on its own before M5 (conflicts) and no embeddings before M3. A table now = columns with no product behind them (AP-4) |
+| D-2 | `doc_comments` table with embedding | `snapshots.comments` JSONB | Nothing reads one comment on its own before M5 (conflicts), and nothing embeds comments yet. A table now = columns with no product behind them (AP-4) |
 | D-3 | `snapshots`: "file key" | Markdown in a `text` column | No S3 before M7. A snapshot is tens of KB; Postgres stores it compressed (TOAST) |
 | D-4 | `source_documents`: name, kind, location, feature | + `repository_id` for `prd:` files, + `next_requirement_number`; no `location`, no `feature` | `prd:` files stay supported (ADR-0017). The counter makes "never reused" safe under two parallel ingests (ADR-0014). `location` arrives with Drive links (M6), `features` with the tracker (M5) |
-| D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence (M3) |
+| D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence |
 | D-6 | `llm_calls` (ledger) | `run_id` without a FK to `analysis_runs` | Calls are written during the run, the run row at its end (INSERT only); `prdrift ingest` makes calls with no PR run at all |
 | D-7 | `requirement_sets`: "per snapshot; approval" | Generation key (prompt version, provider, model), `source_document_id` copy; no approval columns since revision `0002` (decisions per requirement, §2.15) | Today one snapshot can have several extractions (another prompt or model, PRD F-15); the PR check reads the newest set and the decisions of the document |
-| D-8 | `webhook_deliveries`: DynamoDB with TTL from M7 | Postgres table, deleted after 30 days | The run claims the delivery in this table, also from M7; DynamoDB may only drop copies that come seconds apart (ARCHITECTURE §3) |
+| D-8 | `webhook_deliveries` (DynamoDB with TTL from M7 until 2026-12-13) | Postgres table, deleted after 30 days | The run claims the delivery in this table, also from M7; DynamoDB was cut (PRD 2.21.0, ARCHITECTURE §3) |
 | D-9 | "All tables carry `tenant_id`" | + composite FKs `(tenant_id, id)`; `tenant_id` is a text slug | The FK pair makes a cross-tenant reference impossible, not only unlikely (AP-6). The slug keeps old ledger lines and cache keys (`local`) valid |
 | D-11 | — | Copied parent ids pinned by a shared composite FK (`requirement_statuses.requirement_set_id`, `requirement_sets.source_document_id`) | Two paths to one parent must agree inside a tenant too; found in review 2026-11-12 (a status could name a requirement of another set) |
-| D-10 | — | `data/sources/` copies are not moved to the database | A `prd:` file is read from the base commit on every check; the snapshot keeps what matters. Original `.docx` bytes are not stored (only `source_hash`); tracked-change write-back (week 20) re-reads the original |
+| D-10 | — | `data/sources/` copies are not moved to the database | A `prd:` file is read from the base commit on every check; the snapshot keeps what matters. Original `.docx` bytes are not stored (only `source_hash`); tracked-change write-back (Later, PRD F-29) re-reads the original |
 
 ---
 
@@ -576,15 +612,15 @@ erDiagram
 | Table or column | When | Trigger |
 |---|---|---|
 | `features` | M5 | tracker link |
-| `doc_comments`, `tracker_comments` | M5 / M3 | conflicts, embeddings |
+| `doc_comments`, `tracker_comments` | M5 | conflicts |
 | `requirement_matches` | M5 | PM-confirmed match when the quote changed |
-| `findings` | M3 | evidence + confidence + tier |
+| `findings` | not planned in a milestone yet | evidence + confidence + tier |
 | `jobs` | M7 | SQS worker |
 | `conflicts`, `clarification_requests`, `decisions`, `actions` | M5 | decision loop |
 | `checklist_ticks` | M8 | manual ticks of F-45; the checklist built in M3 needs no table |
 | `test_cases` | M5 | |
-| `figure_transcripts` | M3 / M6 | F-46 |
-| `code_chunks`, `snapshot_sections` | M3 | retrieval; code text is not stored at all (decision 2 in §6), only PRD sections may be; each vector keeps its model name and revision (ADR-0022) |
+| `figure_transcripts` | M4 | F-46 |
+| `code_chunks`, `snapshot_sections` | none | code and its vectors live in memory for one run (decision 2 in §6); the PRD sections had a table until revision `0015`. A table with vectors that comes later keeps model name and revision next to each one (ADR-0022) |
 | `feedback_signals` | M7 (GitHub App) | acceptance |
 | `tenants.retain_diff`, `allowed_providers`, `tenant_llm_credentials` | when a tenant needs them | ADR-0003 §7.4, §7.6, §7.7 |
 | Budget columns | M6 | PRD budget per PR |
@@ -616,6 +652,9 @@ Filled in from the owner's answers.
    measurements show re-embedding is slow or costly: then a TTL table keyed by
    `(tenant_id, repository_id, blob_sha)` can be added without changing the other tables.
    `snapshot_sections` (the client's PRD, not code) is not covered by this decision.
+   **Since then:** the code part is built as decided, in memory. Hybrid search and reranking were
+   measured and rejected (ADR-0025), `snapshot_sections` was built and dropped again (revision `0015`),
+   and embedding 300 chunks through Cloudflare takes about 18 s, so no TTL table is needed.
 3. **Postgres Row-Level Security (RLS) — later, at M7**, before a second real tenant. Until then
    tenant isolation (AP-6, NFR-8) rests on two layers: every adapter query takes `tenant_id`, and
    composite FKs `(tenant_id, id)` make a cross-tenant reference impossible; the NFR-8

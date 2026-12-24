@@ -2,7 +2,7 @@
 
 An embedding is a list of numbers that stands for the meaning of a text: texts with a similar
 meaning get vectors that point in a similar direction, in any of the languages the model knows.
-Retrieval over code and PRD sections (PRD F-10) is built on this. Adapters in
+The code search for a large PR (PRD F-10) is built on this. Adapters in
 prdrift.adapters.retrieval implement Embedder; NumPy stays out of domain/, which keeps only rules.
 """
 

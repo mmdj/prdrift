@@ -2,7 +2,8 @@
 
 **Date:** 2026-11-05 · **Status:** accepted · **PRD:** 2.10.0 (F-07, F-08, flow B) · **Related:**
 ADR-0003 (cost layer, noise filter and structural skip), ARCHITECTURE §11 (no cloning)
-**Amended:** 2026-12-15 (decision 4: the file type decides what an unread file may hold)
+**Amended:** 2026-12-15 (decision 4: the file type decides what an unread file may hold), 2026-12-24
+(how decisions 2, 4 and 5 are built)
 
 ## Context
 
@@ -53,6 +54,16 @@ noise that makes teams switch AI reviewers off (ADR-0003, "noise per PR").
 5. **Asset-driven repositories keep their config files.** The default noise filter drops serialized
    scene and animation assets and binaries, but keeps `.json` and `.asset` (numbers and limits often
    live there); a client widens or narrows this with `ignored_paths`.
+
+**Amendment 2026-12-24: how this is built.**
+
+- Decision 2: after the filter the diff goes to the check whole. Retrieval starts only when the
+  filtered diff is still over 200,000 characters (ADR-0025). The structural skip is not built yet.
+- Decision 4: the comment names the unread files where they matter, not in every PR: under a
+  requirement that became `NOT_VERIFIED`, and when no file is left to check (10 names, the rest
+  counted). A file of a PR over the cap that cannot be read at the PR head counts as unread too.
+- Decision 5: `ignored_paths` can only widen the filter today. Bringing back a file that a built-in
+  rule drops is planned (DRIFT-92).
 
 ## Consequences
 

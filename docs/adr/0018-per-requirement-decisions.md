@@ -33,7 +33,10 @@ be asked again (it can be shown on request), and a doubtful item must not block 
 3. **A check uses every requirement in force:** accepted with the same content, accepted with an
    unchanged quote and a new reading (the accepted content is sent), and lost ones. Waiting ones
    are listed in the comment with their PRD sentence and flags, and not checked; the rest of the
-   document is checked at once. A document with nothing in force is not checked.
+   document is checked at once. A document with nothing in force is not checked. A requirement
+   whose quote is not in the newest snapshot has no sentence a decision could follow, so "accepted"
+   never counts for it, also a stored one: it is not checked, cannot be accepted and is listed
+   apart. A reject counts (DRIFT-107).
 4. **Lost requirements are told apart from removed ones by code.** An accepted requirement that
    the newest extraction no longer has, while its quote is still in the newest snapshot, stays
    checked with the accepted content and is shown as a warning: the model lost it, the PRD did not
@@ -47,9 +50,11 @@ be asked again (it can be shown on request), and a doubtful item must not block 
    `/drift reject {name} REQ-006 {reason}` marks them not a requirement. The example commands in the
    comment use ids that really wait. The same people as `/drift check`;
    the answer lists the ids it decided, and an id that has this decision already is not stored
-   again. A command that cannot be done (unknown name or id, reject without ids) is said as
+   again. A command that cannot be done (unknown name or id, reject without ids, accepting a
+   requirement whose quote is not in the snapshot) is said as
    "Nothing decided" above the check and never replaces it.
-6. **Ids** are carried over from the accepted requirements first, then from the last stored set
+6. **Ids** are carried over from the accepted requirements first, then from the rejected ones, then
+   from the last stored set; of two requirements in one sentence, the one with the same text first
    (ADR-0014; the owner's case v1 `a, b` accepted, v2 `a, c`, v3 `a, b, c` gives b = REQ-002 and
    c = REQ-003).
 7. The set-level approval columns of `requirement_sets` are dropped (revision `0002`, which also
@@ -75,6 +80,6 @@ be asked again (it can be shown on request), and a doubtful item must not block 
   decision table already has room for more decision values.
 - "Drop it from the product" is a change of the PRD itself; in PRDrift it is "not a requirement"
   until the PRD is edited (write-back, F-29, M7).
-- File storage keeps no decisions: there checks use the newest list and the comment says that
-  nobody approved it.
+- File storage keeps no decisions: there checks use the newest list, without the requirements whose
+  quote is not in the snapshot, and the comment says that nobody approved it.
 - A cancelled requirement keeps its id (ADR-0014): its number is never given to another one.

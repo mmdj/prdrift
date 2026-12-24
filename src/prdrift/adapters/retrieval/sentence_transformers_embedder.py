@@ -152,8 +152,8 @@ class SentenceTransformersEmbedder(Embedder):
     def model_revision(self) -> str:
         """Return the commit hash of the weights, without loading them for it.
 
-        Loading takes seconds and gigabytes, and a document whose sections are embedded already
-        needs only the hash. Once the model is loaded, the answer is the hash it was loaded with.
+        Loading takes seconds and gigabytes, and a caller whose vectors are stored already needs
+        only the hash. Once the model is loaded, the answer is the hash it was loaded with.
         """
         if self.model is None:
             revision = self.find_revision(self.model_name)

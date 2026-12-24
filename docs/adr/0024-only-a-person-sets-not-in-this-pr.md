@@ -40,8 +40,8 @@ no model at all. Both are guesses about the PR's scope made by a machine:
 
 - Honest by default: a gap is never hidden by the machine. The cost is more `MISSING` on a PR of
   a large PRD shared by many PRs. Until the PM command exists, the PR comment keeps `MISSING` in
-  its own neutral section (OQ-9), and the "no code of this PR relates to it" items are counted and
-  folded there (DRIFT-76).
+  its own neutral section (OQ-9), and the "no code of this PR relates to it" items will be counted and
+  folded there (planned, DRIFT-76).
 - A retrieval miss now always becomes a false `MISSING`, so the recall threshold of the DRIFT-49
   gate is measured with this rule and is expected to be higher.
 - Phases of one feature (OQ-15) and the PM command for `NOT_IN_THIS_PR` become the main noise

@@ -42,4 +42,5 @@ holes:
   helper the evidence calls is not noticed without a call graph. The feature-completion check before
   release (OQ-9) is what re-checks everything against the full code.
 - Evidence stores short code quotes. How long client code text may be kept is OQ-11.
-- `RequirementStatus` in code has only `diff_quote` today; the fields are added with the database schema.
+- `RequirementStatus` in code has only `diff_quote` today, and the run keeps the head sha. File and
+  symbol come with a check prompt that returns them (`db_schema_draft.md` §2.9).

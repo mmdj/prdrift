@@ -3,8 +3,8 @@
 **Date:** 2026-12-02 · **Status:** accepted · **PRD:** 2.18.0 (F-10, NFR-11, R-5) ·
 **Related:** ADR-0002 (architecture style), ADR-0008 (language-agnostic code analysis),
 ADR-0013 (port files and config checks) ·
-**Amended by:** ADR-0025 (2026-12-16: measured on code; code search gets its own models, bge-m3 stays
-for PRD sections and as the fallback for code)
+**Amended by:** ADR-0025 (2026-12-16: measured on code; code search gets its own models) ·
+**Amended:** 2026-12-24 (where the model is used now, see the end of Decision)
 
 ## Context
 
@@ -77,6 +77,15 @@ against 0.97 is not.
   `VectorSizeError`.
 - The models run locally on the CPU: no text leaves the machine for embeddings, and there is no
   per-call price.
+
+**Amendment (2026-12-24): where these models are used now.** The PRD section vectors were removed
+(migration `0015`, ADR-0023), and the code search has models of its own (ADR-0025), so bge-m3 and
+MiniLM run only in the experiments, through `SentenceTransformersEmbedder` and
+`PRDRIFT_EMBEDDING_MODEL`. No flow of the product loads a local model, so a small machine needs no
+fallback to run PRDrift; MiniLM is only the smaller choice for an experiment on short texts. The
+revision is on the `Embedder` port since the vector tables came (`model_revision`), and it stayed
+there after they were removed: no table stores vectors today. The rule holds for any vectors a later
+change stores: name and revision next to each one, and two models or two revisions never compared.
 
 ## Re-check when
 
