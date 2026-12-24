@@ -29,14 +29,14 @@ DECISION_COMMAND_PREFIXES: dict[str, Decision] = {
     "/drift approve ": "accepted",
     "/drift reject ": "not_a_requirement",
 }
-# The name, then the ids, then a reason. A reason only after ids: a name may hold spaces itself
-# ("price list"), so words after a name without ids belong to the name.
+# Room for a document name, about 400 ids and a reason. A longer first line is no command a person
+# writes, and anyone can send one: GitHub allows 65,536 characters in a comment.
+MAX_COMMAND_LINE_CHARACTERS = 4_000
 # Ids may be separated by spaces or commas, as people write them: "REQ-001, REQ-002".
-DECISION_ARGUMENTS = re.compile(
-    r"(?P<name>.*?)(?:(?P<ids>(?:[\s,]+REQ-[0-9]{3,})+)(?:[\s,]+(?P<reason>.+?))?)?\s*",
-    re.IGNORECASE,
-)
-REQ_ID_IN_TEXT = re.compile(r"REQ-[0-9]{3,}", re.IGNORECASE)
+# One simple pattern per word, not one for the whole line: nested repeats would need time that
+# grows with the square of the length, and the webhook route answers nobody else meanwhile.
+COMMAND_WORD = re.compile(r"[^\s,]+")
+REQ_ID_WORD = re.compile(r"REQ-[0-9]{3,}", re.IGNORECASE)
 # A reason is a short note; a longer text is cut, because it goes into the comment and the database.
 MAX_REASON_CHARACTERS = 200
 # People with access to the repository; anyone else could spend our money on model calls, or
@@ -80,6 +80,28 @@ def is_comment_command(comment_body: str) -> bool:
     return read_first_line(comment_body).lower() == CHECK_COMMAND_TEXT
 
 
+def split_decision_arguments(arguments: str) -> tuple[str, tuple[str, ...], str | None]:
+    """Split the text after the command into the document name, the ids and the reason.
+
+    A reason is read only after ids: a name may hold spaces itself ("price list"), so words after
+    a name without ids belong to the name.
+    """
+    name_end = 0
+    req_ids: list[str] = []
+    for word in COMMAND_WORD.finditer(arguments):
+        # An id at the very start stands in the place of the name.
+        if word.start() > 0 and REQ_ID_WORD.fullmatch(word.group()):
+            req_ids.append(word.group().upper())
+        elif req_ids:
+            # The first word after the ids starts the reason; it keeps its own spaces and commas.
+            return arguments[:name_end].strip(), tuple(req_ids), arguments[word.start() :]
+        else:
+            name_end = word.end()
+    if not req_ids:
+        return arguments.strip(), (), None
+    return arguments[:name_end].strip(), tuple(req_ids), None
+
+
 def read_decision_command(comment_body: str) -> DecisionCommand | None:
     """Return the parts of a "/drift approve" or "/drift reject" comment, or None otherwise."""
     first_line = read_first_line(comment_body)
@@ -88,14 +110,17 @@ def read_decision_command(comment_body: str) -> DecisionCommand | None:
         # because it must match a name in .prdrift.yml.
         if not first_line.lower().startswith(prefix):
             continue
-        arguments = DECISION_ARGUMENTS.fullmatch(first_line[len(prefix) :])
-        if arguments is None:
+        if len(first_line) > MAX_COMMAND_LINE_CHARACTERS:
+            # Logged, because the author of a real command would otherwise find no trace of it.
+            logger.info(
+                "a decision command of %d characters is not read: the limit is %d",
+                len(first_line),
+                MAX_COMMAND_LINE_CHARACTERS,
+            )
             return None
-        name = arguments["name"].strip()
-        req_ids = tuple(req_id.upper() for req_id in REQ_ID_IN_TEXT.findall(arguments["ids"] or ""))
+        name, req_ids, reason = split_decision_arguments(first_line[len(prefix) :])
         if not name:
             return None
-        reason = arguments["reason"]
         if reason is not None:
             reason = reason[:MAX_REASON_CHARACTERS]
         return DecisionCommand(

@@ -26,7 +26,12 @@ from prdrift.application.ingest_webhook import (
 )
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.application.task_documents import TaskReader
-from prdrift.application.triggers import PULL_REQUEST_ACTIONS, read_comment_trigger
+from prdrift.application.triggers import (
+    COMMAND_AUTHOR_ASSOCIATIONS,
+    PULL_REQUEST_ACTIONS,
+    log_skipped,
+    read_comment_trigger,
+)
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
 from prdrift.entrypoints.api.dependencies import (
     ApiSettings,
@@ -291,6 +296,14 @@ async def receive_github_webhook(
             # and "/drift reject" pass too: they decide on requirements and then check.
             if read_comment_trigger(comment_event.comment.body) is None:
                 return make_ignored_response("comment is not a PRDrift command")
+            # The background run checks the author too; here a stranger's command stops before it
+            # takes a place in the delivery record and a worker thread.
+            association = comment_event.comment.author_association
+            if association not in COMMAND_AUTHOR_ASSOCIATIONS:
+                reason = f"comment author association {association!r} may not run a command"
+                # Names the pull request: a colleague may ask why their command did nothing.
+                log_skipped(comment_event.repository.full_name, comment_event.issue.number, reason)
+                return make_ignored_response(reason)
             checked_event = comment_event
         else:
             return make_ignored_response(f"event {event!r} is not handled")

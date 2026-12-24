@@ -294,6 +294,33 @@ def test_comment_that_is_not_the_command_is_ignored_and_not_recorded(client, git
     assert not (settings.data_dir / "webhook_deliveries.jsonl").exists()
 
 
+@pytest.mark.parametrize("body", ["/drift check", "/drift approve pricing"])
+@pytest.mark.parametrize("association", ["CONTRIBUTOR", "NONE"])
+def test_command_from_a_stranger_starts_no_background_work(
+    client, monkeypatch, caplog, body, association
+):
+    caplog.set_level(logging.INFO)
+    started_runs = []
+    monkeypatch.setattr(
+        webhooks, "run_check_in_background", lambda *arguments: started_runs.append(arguments)
+    )
+    payload = make_comment_payload()
+    payload["comment"]["body"] = body
+    payload["comment"]["author_association"] = association
+
+    response = post_delivery(client, "issue_comment", payload)
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "status": "ignored",
+        "reason": f"comment author association {association!r} may not run a command",
+    }
+    assert started_runs == []
+    assert f"skipped octo-org/shop#7: comment author association {association!r}" in caplog.text
+    settings = app.dependency_overrides[get_settings]()
+    assert not (settings.data_dir / "webhook_deliveries.jsonl").exists()
+
+
 def test_comment_on_a_plain_issue_is_ignored(client):
     response = post_delivery(
         client, "issue_comment", make_comment_payload(is_on_pull_request=False)

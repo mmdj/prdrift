@@ -1,11 +1,14 @@
 import logging
+import time
 
 import pytest
 
 from prdrift.application.triggers import (
+    MAX_COMMAND_LINE_CHARACTERS,
     DecisionCommand,
     Trigger,
     decide_trigger,
+    read_comment_trigger,
     read_decision_command,
 )
 from prdrift.application.webhook_events import IssueCommentEvent, PullRequestEvent
@@ -137,6 +140,32 @@ def test_any_other_comment_starts_nothing(body):
                 "not_a_requirement", "pricing", ("REQ-006", "REQ-007"), "both are goals"
             ),
         ),
+        (
+            "/drift approve pricing\tREQ-001\t,\tREQ-002\r\nthanks",
+            DecisionCommand("accepted", "pricing", ("REQ-001", "REQ-002")),
+        ),
+        # Hebrew: the reason keeps its own spaces, commas and later ids.
+        (
+            "/drift reject pricing REQ-006 \u05de\u05d8\u05e8\u05d4,  \u05dc\u05d0 REQ-007",
+            DecisionCommand(
+                "not_a_requirement",
+                "pricing",
+                ("REQ-006",),
+                "\u05de\u05d8\u05e8\u05d4,  \u05dc\u05d0 REQ-007",
+            ),
+        ),
+        # Not ids: too few digits, or glued to other letters.
+        (
+            "/drift approve pricing REQ-01 REQ-001x REQ-002",
+            DecisionCommand("accepted", "pricing REQ-01 REQ-001x", ("REQ-002",)),
+        ),
+        # A comma after the last id starts no reason.
+        (
+            "/drift approve pricing REQ-001, REQ-002,",
+            DecisionCommand("accepted", "pricing", ("REQ-001", "REQ-002")),
+        ),
+        # The first word is the name, whatever it looks like.
+        ("/drift approve REQ-001 REQ-002", DecisionCommand("accepted", "REQ-001", ("REQ-002",))),
         # Words after a name without ids belong to the name, not to a reason.
         ("/drift approve price list", DecisionCommand("accepted", "price list", ())),
         # Read here; the webhook answers that the ids are missing.
@@ -156,6 +185,7 @@ def test_a_decision_command_names_a_document_and_maybe_ids(body, command):
         "please /drift approve pricing",
         "/drift approved x",
         "/drift reject",
+        "/drift approve  REQ-001",
     ],
 )
 def test_a_decision_command_without_a_name_starts_nothing(body):
@@ -258,3 +288,43 @@ def test_a_long_reason_is_cut():
     assert command is not None
     assert command.reason is not None
     assert len(command.reason) == 200
+
+
+def make_command_line(length: int) -> str:
+    """Return an approve command of exactly this many characters."""
+    return "/drift approve ".ljust(length, "x")
+
+
+def test_a_command_line_of_exactly_the_limit_is_read():
+    assert read_decision_command(make_command_line(MAX_COMMAND_LINE_CHARACTERS)) is not None
+
+
+def test_a_command_line_over_the_limit_is_not_read_and_the_log_says_so(caplog):
+    with caplog.at_level(logging.INFO, logger=TRIGGERS_LOGGER):
+        command = read_decision_command(make_command_line(MAX_COMMAND_LINE_CHARACTERS + 1))
+
+    assert command is None
+    assert "is not read: the limit is" in caplog.text
+    assert "xxx" not in caplog.text
+
+
+def test_long_text_under_the_command_does_not_count_for_the_limit():
+    body = "/drift approve pricing\n" + "x" * MAX_COMMAND_LINE_CHARACTERS
+
+    assert read_decision_command(body) == DecisionCommand("accepted", "pricing", ())
+
+
+@pytest.mark.parametrize("filler", [" ", ",", ", ", "\t", "REQ-", " REQ-", " REQ-001", " REQ-001x"])
+@pytest.mark.parametrize("start", ["", "/drift check", "/drift approve x"])
+def test_a_comment_of_the_largest_size_is_read_fast(monkeypatch, start, filler):
+    # Without the limit, so the parser itself is measured. 65,536 is GitHub's largest comment.
+    monkeypatch.setattr("prdrift.application.triggers.MAX_COMMAND_LINE_CHARACTERS", 65_536)
+    body = (start + filler * 65_536)[:65_535] + "x"
+
+    started_at = time.perf_counter()
+    read_comment_trigger(body)
+    seconds = time.perf_counter() - started_at
+
+    # Takes a few milliseconds; the old pattern took about 18 seconds. The limit is generous,
+    # because a CI machine can be slow.
+    assert seconds < 1
