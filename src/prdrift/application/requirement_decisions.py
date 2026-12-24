@@ -56,8 +56,9 @@ def choose_decided_requirements(
 ) -> tuple[list[Requirement], list[Requirement]]:
     """Return the requirements to decide on and those that have this decision already.
 
-    Raises DecisionError for an id the newest version does not have, and for "/drift reject"
-    without ids: rejecting every waiting requirement at once is never what a PM means.
+    Raises DecisionError for an id the newest version does not have, for accepting a requirement
+    whose quote is not in the PRD, and for "/drift reject" without ids: rejecting every waiting
+    requirement at once is never what a PM means.
     """
     if not command.req_ids:
         if command.decision == "not_a_requirement":
@@ -75,6 +76,17 @@ def choose_decided_requirements(
         raise DecisionError(
             f"{command.document_name}: the newest version has no {', '.join(unknown_ids)}"
         )
+    if command.decision == "accepted":
+        ungrounded_ids = [
+            requirement.req_id
+            for requirement in review.ungrounded
+            if requirement.req_id in command.req_ids
+        ]
+        if ungrounded_ids:
+            raise DecisionError(
+                f"{command.document_name}: cannot accept {', '.join(ungrounded_ids)}: "
+                "the quote is not in the PRD word for word, so nothing proves the requirement"
+            )
     already_ids = {requirement.req_id for requirement in list_decided_already(command, review)}
     to_decide = []
     decided_already = []

@@ -139,6 +139,52 @@ def test_check_prints_each_undocumented_behaviour(tmp_path, monkeypatch, capsys)
     assert "  none" not in output
 
 
+def make_extraction_answer(*quotes):
+    """Return an extraction answer with one requirement per quote."""
+    requirements = [
+        {"text": f"Rule: {quote}", "quote": quote, "category": "functional"} for quote in quotes
+    ]
+    return json.dumps({"requirements": requirements})
+
+
+def test_check_leaves_out_a_requirement_with_an_invented_quote(tmp_path, monkeypatch, capsys):
+    prd_path, diff_path = write_inputs(tmp_path)
+    extraction_answer = make_extraction_answer(
+        "Orders of 100 or more get a 10% discount.", "Refunds are paid\nwithin 3 days."
+    )
+    fake_client = ScriptedLLMClient([extraction_answer, CHECK_ANSWER])
+    use_fake_client(monkeypatch, fake_client)
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert (
+        'not checked: REQ-002, its quote is not in the PRD: "Refunds are paid within 3 days."\n'
+    ) in output
+    assert "REQ-001 | DONE" in output
+    # Without the filter the gate would add a status line for it: "no status from the model".
+    assert "REQ-002 | " not in output
+    assert "Refunds" not in fake_client.prompts[-1]
+
+
+def test_check_with_only_invented_quotes_exits_1_and_pays_for_no_check(
+    tmp_path, monkeypatch, capsys
+):
+    prd_path, diff_path = write_inputs(tmp_path)
+    # Only the extraction answer: a check call would find no answer left.
+    fake_client = ScriptedLLMClient([make_extraction_answer("Refunds are paid within 3 days.")])
+    use_fake_client(monkeypatch, fake_client)
+
+    exit_code = cli.main(["check", str(prd_path), "--diff", str(diff_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "nothing to check: no requirement of prd.md has its quote in the PRD" in captured.err
+    assert captured.out == ""
+    assert fake_client.call_count == 1
+
+
 def test_repo_without_head_is_a_usage_error(tmp_path, capsys):
     prd_path, _ = write_inputs(tmp_path)
 
@@ -296,6 +342,25 @@ def test_ingest_prints_requirements_and_what_was_reused(tmp_path, monkeypatch, c
     assert lines[0].startswith("REQ-001 | functional | - | ")
     assert lines[0].endswith(" | Orders of 100 or more get 10% off.")
     assert lines[1] == "snapshot: new | requirements: new | ungrounded: none"
+    assert cli.UNGROUNDED_NOTE not in lines
+
+
+def test_ingest_says_what_happens_to_a_requirement_with_an_invented_quote(
+    tmp_path, monkeypatch, capsys
+):
+    prd_path, _ = write_inputs(tmp_path)
+    extraction_answer = make_extraction_answer(
+        "Orders of 100 or more get a 10% discount.", "Refunds are paid within 3 days."
+    )
+    use_fake_client(monkeypatch, ScriptedLLMClient([extraction_answer]))
+
+    assert cli.main(["ingest", str(prd_path)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2:] == [
+        "snapshot: new | requirements: new | ungrounded: REQ-002",
+        cli.UNGROUNDED_NOTE,
+    ]
 
 
 def record_document_names(monkeypatch):
@@ -596,12 +661,20 @@ def test_ledger_does_not_call_a_paid_ollama_cloud_model_free(data_dir, capsys):
 
 # prdrift approve (PRD F-04, ADR-0018)
 
-PRD_MARKDOWN = "# Pricing\n\nOrders get 10% off.\n\nGift cards get no discount.\n"
+PRD_MARKDOWN = (
+    "# Pricing\n\nOrders get 10% off.\n\nGift cards get no discount.\n\n"
+    "The checkout should feel fast.\n"
+)
 KEEP = make_requirement("REQ-001", text="Orders get 10% off.", quote="Orders get 10% off.")
 GIFT_CARDS = make_requirement(
     "REQ-002", text="Gift cards get no discount.", quote="Gift cards get no discount."
 )
-FAST = make_requirement("REQ-003", text="The checkout should feel fast.", quote="Fast.")
+FAST = make_requirement(
+    "REQ-003", text="The checkout should feel fast.", quote="The checkout should feel fast."
+)
+INVENTED = make_requirement(
+    "REQ-004", text="Refunds take 3 days.", quote="Refunds are paid within 3 days."
+)
 
 
 class DecisionOnlyStore(UnusedSnapshotStore):
@@ -681,9 +754,10 @@ def test_approve_asks_only_about_waiting_requirements(monkeypatch, capsys):
     assert cli.main(["approve", "pricing"]) == 0
 
     output = capsys.readouterr().out
-    assert "pricing version 2: 1 checked, 2 waiting, 0 not a requirement, 0 read anew, 0 lost" in (
-        output
-    )
+    assert (
+        "pricing version 2: 1 checked, 2 waiting, 0 not a requirement, 0 read anew, 0 lost, "
+        "0 without a quote in the PRD"
+    ) in output
     assert "[1/2]" in output
     assert "new       REQ-002 | functional | - | Gift cards get no discount." in output
     # Accepted and unchanged: not shown without --all.
@@ -798,6 +872,42 @@ def test_a_lost_requirement_is_reported_and_not_asked(monkeypatch, capsys):
     assert "lost      REQ-002" in output
     assert "nothing waits for a decision" in output
     assert store.saved == []
+
+
+def test_a_requirement_with_an_invented_quote_is_told_and_not_asked(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, INVENTED]), ["A"])
+
+    assert cli.main(["approve", "pricing"]) == 0
+
+    output = capsys.readouterr().out
+    assert "1 waiting" in output
+    assert "1 without a quote in the PRD" in output
+    assert "no quote  REQ-004 | functional | - | Refunds take 3 days." in output
+    assert (
+        "not checked, cannot be accepted; its quote is not in the PRD: "
+        '"Refunds are paid within 3 days."'
+    ) in output
+    # "accept all remaining" accepts only what was asked.
+    assert [item[1] for item in store.saved] == ["REQ-001"]
+
+
+def test_approve_by_id_refuses_an_invented_quote_in_one_line(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, INVENTED]), [])
+
+    assert cli.main(["approve", "pricing", "REQ-001", "REQ-004"]) == 1
+
+    error_lines = capsys.readouterr().err.splitlines()
+    assert len(error_lines) == 1
+    assert "pricing: cannot accept REQ-004: the quote is not in the PRD" in error_lines[0]
+    assert store.saved == []
+
+
+def test_an_invented_quote_can_be_rejected_by_id(monkeypatch, capsys):
+    store = use_decision_store(monkeypatch, make_review_state([KEEP, INVENTED]), [])
+
+    assert cli.main(["reject", "pricing", "REQ-004"]) == 0
+
+    assert [item[1:3] for item in store.saved] == [("REQ-004", "not_a_requirement")]
 
 
 def test_approve_of_an_unknown_name_is_an_error(monkeypatch, capsys):
@@ -1191,7 +1301,7 @@ def test_checklist_without_an_approved_list_prints_one_line(monkeypatch, capsys)
 
 def test_checklist_out_writes_the_markdown_as_utf_8(tmp_path, monkeypatch, capsys):
     use_checklist_stores(
-        monkeypatch, make_state(1, [HEBREW_REQUIREMENT], accept(HEBREW_REQUIREMENT))
+        monkeypatch, make_state(1, [HEBREW_REQUIREMENT], accept(HEBREW_REQUIREMENT), HEBREW_TEXT)
     )
     out_path = tmp_path / "checklist.md"
 
@@ -1250,7 +1360,7 @@ def test_checklist_of_a_version_never_approved_exits_1(monkeypatch, capsys):
 
     assert cli.main(["checklist", "pricing", "--version", "1"]) == 1
 
-    assert capsys.readouterr().err == "error: version 1 of pricing was never approved\n"
+    assert capsys.readouterr().err == "error: version 1 of pricing has no approved requirements\n"
 
 
 def test_checklist_of_a_version_the_document_does_not_have_exits_1(monkeypatch, capsys):
@@ -1286,7 +1396,7 @@ def test_checklist_with_file_storage_is_a_usage_error(monkeypatch, capsys):
 
 def test_checklist_with_hebrew_on_a_windows_console_does_not_crash(monkeypatch):
     use_checklist_stores(
-        monkeypatch, make_state(1, [HEBREW_REQUIREMENT], accept(HEBREW_REQUIREMENT))
+        monkeypatch, make_state(1, [HEBREW_REQUIREMENT], accept(HEBREW_REQUIREMENT), HEBREW_TEXT)
     )
     # A Windows console code page that has no Hebrew letters; main() switches it to UTF-8.
     console_bytes = io.BytesIO()

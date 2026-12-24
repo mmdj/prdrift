@@ -202,9 +202,9 @@ is read before the first one is checked, so a bad last PRD costs nothing either)
 - a PR whose every changed file is left out, so nothing is left to check.
 
 A decision command that cannot be done (a name that no `documents` entry has, an id the newest
-version does not have, `/drift reject` without ids, a server with file storage, a document with no
-stored list yet) is answered with "Nothing decided: {reason}" on top of the normal check, so a typo
-never hides the check. A decision stored before a later problem is still named in that comment.
+version does not have, `/drift approve` of a requirement whose quote is not in the PRD,
+`/drift reject` without ids, a server with file storage, a document with no stored list yet) is
+answered with "Nothing decided: {reason}" on top of the normal check, so a typo never hides the check. A decision stored before a later problem is still named in that comment.
 
 Any other failure publishes nothing, a wrong token or GitHub being down included, because the PR
 cannot fix it: the server log has the run id, repository and PR number, and a new push or
@@ -326,7 +326,7 @@ revision `0002`).
   ```
 
   ```
-  discounts version 2: 6 checked, 1 waiting, 0 not a requirement, 0 read anew, 0 lost
+  discounts version 2: 6 checked, 1 waiting, 0 not a requirement, 0 read anew, 0 lost, 0 without a quote in the PRD
   [1/1]
     new       REQ-008 | functional | - | Gift cards get no discount.
               quote: "Gift cards get no discount."
@@ -366,6 +366,12 @@ and its example commands use ids that really wait. A document with nothing accep
 checked. A `prd:` file is still extracted on the first run, so that there is something to decide
 on.
 
+Every requirement comes with the PRD sentence it was read from. When that sentence is not in the
+PRD word for word, the model shortened it or invented the requirement: it is never checked and
+cannot be accepted, also if it was accepted before. The PR comment lists it under "Quote not in the PRD", and
+`/drift reject {name} {id}` stops listing it. Letter case, typography and Markdown marks do not
+count as a difference.
+
 Any change of the PRD extracts the whole document again, and the model may word an unchanged
 requirement differently or drop it. That never switches a check off: while the PRD sentence is
 the same, the accepted requirement stays checked. A new wording is shown as "new reading" with
@@ -373,8 +379,8 @@ what it changes (`/drift approve {name} {id}` takes it instead), and a dropped o
 (still checked; it can be rejected by its id). A changed mind is a new decision; the earlier ones
 stay for the audit.
 
-The default file storage keeps no decisions: there a check uses the newest list, and the comment
-says that nobody approved it.
+The default file storage keeps no decisions: there a check uses the newest list,
+without the requirements whose quote is not in the PRD, and the comment says that nobody approved it.
 
 ## Requirements checklist
 

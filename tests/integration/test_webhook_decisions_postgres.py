@@ -10,6 +10,7 @@ from dataclasses import replace
 from prdrift.adapters.storage.postgres import PostgresSnapshotStore
 from tests.fakes import FakeLLMClient
 from tests.unit.test_process_pull_request_event import (
+    ANSWER_WITH_AN_INVENTED_QUOTE,
     BASE_SHA,
     FULL_ANSWER,
     PRD_PATH,
@@ -121,3 +122,52 @@ def test_a_changed_card_becomes_a_new_version_and_keeps_its_approvals(connection
     assert "Checked 2 requirements of version 2, accepted by the PM." in new_version_body
     assert "Version 2: 1 requirement waiting for a decision" in new_version_body
     assert "- New REQ-003: Gift cards get no discount." in new_version_body
+
+
+def test_an_invented_quote_can_be_rejected_but_never_accepted_or_checked(connection, tmp_path):
+    github = make_github()
+    llm_client = FakeLLMClient(ANSWER_WITH_AN_INVENTED_QUOTE)
+    storage = make_postgres_storage(connection, tmp_path)
+
+    # 1. Accept all: the two real requirements are checked, the invented one is only listed.
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+    )
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+        event=make_comment_event(body=f"/drift approve {PRD_PATH}"),
+    )
+    accepted_body = github.published[-1][2]
+    assert "Accepted REQ-001, REQ-002" in accepted_body
+    assert "Checked 2 requirements of version 1, accepted by the PM." in accepted_body
+    assert "- REQ-003: Refunds take 3 days." in accepted_body
+    assert "Refunds" not in llm_client.prompts[-1]
+
+    # 2. Accept it by its id: refused.
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+        event=make_comment_event(body=f"/drift approve {PRD_PATH} REQ-003"),
+    )
+    assert "Nothing decided:" in github.published[-1][2]
+    assert "cannot accept REQ-003" in github.published[-1][2]
+
+    # 3. Reject it: it is not listed any more.
+    run_event(
+        github,
+        llm_client,
+        tmp_path,
+        storage=storage,
+        event=make_comment_event(body=f"/drift reject {PRD_PATH} REQ-003"),
+    )
+    rejected_body = github.published[-1][2]
+    assert "Marked REQ-003" in rejected_body
+    assert "Quote not in the PRD" not in rejected_body

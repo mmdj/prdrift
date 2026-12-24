@@ -81,6 +81,7 @@ from prdrift.application.task_documents import (
 from prdrift.application.triggers import MAX_REASON_CHARACTERS, DecisionCommand
 from prdrift.domain.checklist_markdown import render_checklist_markdown
 from prdrift.domain.cost import format_cost
+from prdrift.domain.grounding import separate_ungrounded
 from prdrift.domain.models import (
     CheckResult,
     Decision,
@@ -427,10 +428,17 @@ def run_ingest(arguments: argparse.Namespace) -> None:
         f" | requirements: {describe_step(result.reused_requirements)}"
         f" | ungrounded: {ungrounded}"
     )
+    if result.ungrounded_ids:
+        print(UNGROUNDED_NOTE)
     if result.snapshot.source_kind == "jira":
         print(JIRA_SOURCE_NOTE.format(key=result.snapshot.source_name))
 
 
+# Said when the list has ungrounded ids: the word alone does not tell what follows from it.
+UNGROUNDED_NOTE = (
+    "ungrounded: the quote is not in the document word for word, so the requirement is never "
+    "checked and cannot be accepted"
+)
 # Said after every list from a Jira card (PRD F-05): a person reads them before they are checked.
 JIRA_SOURCE_NOTE = (
     "source: Jira card {key}, 'Done when' section; requirements AI-extracted from task text, "
@@ -450,6 +458,11 @@ def format_requirement_line(label: str, requirement: Requirement) -> str:
     )
 
 
+def describe_missing_quote(requirement: Requirement) -> str:
+    """Return the words that say the quote of a requirement is not in the PRD, with the quote."""
+    return f'its quote is not in the PRD: "{collapse_whitespace(requirement.quote)}"'
+
+
 def load_review_state(snapshot_store: SnapshotStore, name: str) -> DocumentReviewState:
     """Return the newest set and the decisions of a registered document; ValueError if unknown."""
     review_state = snapshot_store.load_document_review(LOCAL_TENANT_ID, DocumentKey(name=name))
@@ -464,11 +477,12 @@ def load_review_state(snapshot_store: SnapshotStore, name: str) -> DocumentRevie
 def print_review_summary(
     name: str, version_number: int, review: RequirementReview, is_listing_all: bool
 ) -> None:
-    """Print the counts, the requirements in force with --all, new readings and lost ones."""
+    """Print the counts, those in force with --all, new readings, lost and ungrounded ones."""
     print(
         f"{name} version {version_number}: {len(review.checked)} checked, "
         f"{len(review.waiting)} waiting, {len(review.not_a_requirement)} not a requirement, "
-        f"{len(review.new_readings)} read anew, {len(review.lost)} lost"
+        f"{len(review.new_readings)} read anew, {len(review.lost)} lost, "
+        f"{len(review.ungrounded)} without a quote in the PRD"
     )
     if is_listing_all:
         for requirement in review.accepted:
@@ -482,6 +496,9 @@ def print_review_summary(
     for requirement in review.lost:
         print(format_requirement_line("lost", requirement))
         print("            still checked; the PRD has its sentence, the new extraction dropped it")
+    for requirement in review.ungrounded:
+        print(format_requirement_line("no quote", requirement))
+        print(f"            not checked, cannot be accepted; {describe_missing_quote(requirement)}")
 
 
 def ask_answer(question: str) -> str:
@@ -661,12 +678,21 @@ def run_check(arguments: argparse.Namespace) -> None:
         arguments.prd, llm_client, choose_document_name(arguments.prd, name=None)
     )
 
+    # The model may have invented a requirement whose quote is not in the PRD: never checked.
+    requirements, ungrounded = separate_ungrounded(
+        ingest_result.requirements, ingest_result.snapshot.markdown
+    )
+    if ungrounded and not requirements:
+        raise ValueError(
+            f"nothing to check: no requirement of {arguments.prd.name} has its quote in the PRD"
+        )
+
     # A run id of its own, so the ledger can tell what this PR check cost; extraction is not in
     # it, because one extraction serves many PRs.
     run_id = new_run_id()
     run_entries: list[LedgerEntry] = []
     check_result = check_pr(
-        ingest_result.requirements,
+        requirements,
         diff,
         llm_client,
         run_id=run_id,
@@ -680,6 +706,8 @@ def run_check(arguments: argparse.Namespace) -> None:
         print("requirements: reused")
     else:
         print("requirements: new (extracted now; its cost is in the ledger, not in this run)")
+    for requirement in ungrounded:
+        print(f"not checked: {requirement.req_id}, {describe_missing_quote(requirement)}")
     print_check_result(check_result)
 
     # The entries in memory, not the ledger read back: an entry that could not be written

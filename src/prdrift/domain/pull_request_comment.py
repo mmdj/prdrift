@@ -60,6 +60,15 @@ NOTHING_ACCEPTED_NOTE = "Not checked: no requirement of this document is accepte
 ALL_REJECTED_NOTE = (
     "Not checked: every requirement of this document is marked as not a requirement."
 )
+NO_QUOTE_FOUND_NOTE = (
+    "Not checked: the PRD does not have the quote of any requirement that is left to check."
+)
+# Above the requirements whose quote is not in the PRD (PRD F-09).
+UNGROUNDED_SECTION_NOTE = (
+    "the sentence the AI quoted is not in the PRD word for word. The AI shortened it or invented "
+    "the requirement, so it cannot be accepted. PRDrift reads the next version of the document "
+    "anew."
+)
 # Above the sections when the branch links a Jira card: the documents linked by paths are not
 # checked then, and a reviewer must see it (the branch name is written by the PR author, R-17).
 SKIPPED_DOCUMENTS_NOTE = (
@@ -365,15 +374,41 @@ def render_waiting_requirements(
     return lines
 
 
+def render_ungrounded_requirements(document_check: DocumentCheckResult) -> list[str]:
+    """Return the part about requirements whose quote is not in the PRD, or nothing without any."""
+    ungrounded = document_check.ungrounded
+    if not ungrounded:
+        return []
+    summary = f"{count_requirements(len(ungrounded))} not checked: {UNGROUNDED_SECTION_NOTE}"
+    # File storage keeps no decisions, so there is no command to offer.
+    if document_check.is_approval_kept:
+        safe_name = make_list_item(document_check.document_name)
+        summary += (
+            " To stop listing one that is not a requirement, comment "
+            f"**/drift reject {safe_name} {ungrounded[0].req_id} {{reason}}**."
+        )
+    lines = ["", "##### Quote not in the PRD", "", summary, ""]
+    lines.extend(["<details><summary>Requirements without a PRD sentence</summary>", ""])
+    for requirement in ungrounded:
+        lines.append(f"- {render_requirement_text(requirement)} ({describe_flags(requirement)})")
+        # Never "PRD:", as for a waiting requirement: this sentence is the model's own.
+        lines.append(f'  Not in the PRD: "{make_list_item(requirement.quote)}"')
+    lines.extend(["", "</details>"])
+    return lines
+
+
 def describe_requirement_source(document_check: DocumentCheckResult) -> str | None:
     """Return the line that says which requirements the check used, or None."""
-    if not document_check.is_approval_kept:
-        return NOT_APPROVED_NOTE
     review = document_check.review
     if document_check.check_result is None:
-        if review is not None and review.not_a_requirement and not review.waiting:
+        has_waiting = review is not None and bool(review.waiting)
+        if document_check.ungrounded and not has_waiting:
+            return NO_QUOTE_FOUND_NOTE
+        if review is not None and review.not_a_requirement and not has_waiting:
             return ALL_REJECTED_NOTE
         return NOTHING_ACCEPTED_NOTE
+    if not document_check.is_approval_kept:
+        return NOT_APPROVED_NOTE
     if review is None or document_check.version_number is None:
         return None
     checked = count_requirements(len(review.checked))
@@ -412,6 +447,7 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
     check_result = document_check.check_result
     if check_result is None:
         lines.extend(render_review_lines(document_check))
+        lines.extend(render_ungrounded_requirements(document_check))
         return "\n".join(lines).rstrip()
 
     listed_statuses = ("MISSING", "NOT_VERIFIED")
@@ -443,6 +479,7 @@ def render_document_section(document_check: DocumentCheckResult) -> str:
     if not_verified_statuses:
         lines.extend(render_not_verified_items(not_verified_statuses))
     lines.extend(render_review_lines(document_check))
+    lines.extend(render_ungrounded_requirements(document_check))
     return "\n".join(lines)
 
 

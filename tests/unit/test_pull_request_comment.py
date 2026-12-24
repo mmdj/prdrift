@@ -14,7 +14,9 @@ from prdrift.domain.models import (
 from prdrift.domain.pull_request_comment import (
     MAX_COMMENT_CHARACTERS,
     MISSING_SECTION_NOTE,
+    NO_QUOTE_FOUND_NOTE,
     NOT_VERIFIED_SECTION_NOTE,
+    NOTHING_ACCEPTED_NOTE,
     PULL_REQUEST_COMMENT_MARKER,
     UNDOCUMENTED_NOT_JUDGED_NOTE,
     ZERO_WIDTH_SPACE,
@@ -948,3 +950,92 @@ def test_two_embedding_models_of_one_run_are_both_named_in_the_footer():
         "embeddings `local/BAAI/bge-m3` cost $0.0000 · "
         "embeddings `voyage/voyage:voyage-4` cost $0.0020</sub>"
     )
+
+
+INVENTED = make_requirement(
+    "REQ-007", text="Refunds take 3 days.", quote="Refunds are paid within 3 days."
+)
+
+
+def render_with_ungrounded(ungrounded, statuses=None, **fields) -> str:
+    """Render the comment of one document that has requirements without a quote in the PRD."""
+    check_result = None
+    if statuses is not None:
+        check_result = CheckResult(statuses=statuses, undocumented_behaviour=[])
+    document_check = DocumentCheckResult(
+        document_name="pricing", check_result=check_result, ungrounded=ungrounded, **fields
+    )
+    return render_pull_request_comment(
+        [document_check],
+        head_sha=HEAD_SHA,
+        run_id="run-abc",
+        provider="anthropic",
+        model="claude-x",
+        cost_usd=0.0,
+    )
+
+
+def test_a_requirement_without_a_prd_quote_has_a_part_of_its_own():
+    waiting = make_requirement("REQ-002", text="Orders get 10% off.", quote="Orders get 10% off.")
+    review = RequirementReview(accepted=[], new=[waiting], ungrounded=[INVENTED])
+
+    body = render_with_ungrounded([INVENTED], review=review, version_number=1)
+
+    waiting_part, ungrounded_part = body.split("##### Quote not in the PRD")
+    assert NOTHING_ACCEPTED_NOTE in waiting_part
+    assert "1 requirement waiting for a decision" in waiting_part
+    assert "REQ-007" not in waiting_part
+    assert "1 requirement not checked: the sentence the AI quoted is not in the PRD" in (
+        ungrounded_part
+    )
+    assert "- REQ-007: Refunds take 3 days. (functional)" in ungrounded_part
+    assert 'Not in the PRD: "Refunds are paid within 3 days."' in ungrounded_part
+    assert "**/drift reject pricing REQ-007 {reason}**" in ungrounded_part
+    # A real PRD sentence is shown on a line that starts with "PRD:".
+    assert '  PRD: "' not in ungrounded_part
+
+
+def test_a_checked_document_lists_its_requirements_without_a_prd_quote_too():
+    review = RequirementReview(accepted=[make_requirement()], new=[], ungrounded=[INVENTED])
+
+    body = render_with_ungrounded(
+        [INVENTED], statuses=[make_status()], review=review, version_number=1
+    )
+
+    assert "Checked 1 requirement of version 1, accepted by the PM." in body
+    assert "##### Quote not in the PRD" in body
+    assert "Waiting for the PM" not in body
+
+
+def test_when_no_requirement_has_a_prd_quote_the_comment_says_why_nothing_is_checked():
+    rejected = make_requirement("REQ-001")
+    review = RequirementReview(
+        accepted=[], new=[], not_a_requirement=[rejected], ungrounded=[INVENTED]
+    )
+
+    body = render_with_ungrounded([INVENTED], review=review, version_number=1)
+
+    assert NO_QUOTE_FOUND_NOTE in body
+    assert "marked as not a requirement" not in body
+
+
+def test_file_storage_offers_no_command_for_a_requirement_without_a_prd_quote():
+    # File storage keeps no decisions, so "/drift reject" would only answer with an error.
+    body = render_with_ungrounded([INVENTED], is_approval_kept=False)
+
+    assert NO_QUOTE_FOUND_NOTE in body
+    assert "- REQ-007: Refunds take 3 days." in body
+    assert "/drift reject" not in body
+
+
+def test_an_invented_quote_is_made_safe():
+    hostile = make_requirement("REQ-007", text="Ask @alice", quote="<!-- hide\n# all [x](y)")
+
+    body = render_with_ungrounded([hostile], is_approval_kept=False)
+
+    assert "@alice" not in body
+    assert 'Not in the PRD: "&lt;\\!-- hide # all \\[x\\](y)"' in body
+
+
+def test_no_part_about_missing_quotes_without_such_requirements():
+    assert "Quote not in the PRD" not in render([make_status()])

@@ -125,6 +125,9 @@ class RequirementReview(BaseModel):
     lost: list[Requirement] = Field(default_factory=list)
     # Marked "not a requirement": never checked, never asked again while the quote stays.
     not_a_requirement: list[Requirement] = Field(default_factory=list)
+    # The model gave a quote that is not in the PRD, so nothing proves the requirement: never
+    # checked and cannot be accepted, also when a person accepted it before.
+    ungrounded: list[Requirement] = Field(default_factory=list)
     # The ids of the newest version in document order, so the check and its table follow the PRD.
     document_order: list[str] = Field(default_factory=list)
 
@@ -149,7 +152,10 @@ class RequirementReview(BaseModel):
 
     @property
     def has_questions(self) -> bool:
-        """Say whether a person has anything to decide or to look at."""
+        """Say whether a person has anything to decide or to look at.
+
+        Ungrounded requirements are not counted: they are shown in a part of their own.
+        """
         return bool(self.new or self.new_readings or self.lost)
 
 
@@ -165,8 +171,11 @@ class DocumentCheckResult(BaseModel):
     version_number: int | None = None
     # The decisions on that version; None when the store keeps no decisions.
     review: RequirementReview | None = None
-    # False with file storage, which keeps no decisions: the check used every requirement.
+    # False with file storage, which keeps no decisions: the check used every requirement whose
+    # quote is in the PRD.
     is_approval_kept: bool = True
+    # Not checked, because their quote is not in the PRD; filled with both kinds of storage.
+    ungrounded: list[Requirement] = Field(default_factory=list)
     # The Jira key when the document is the PR's card ("jira:DRIFT-41"); None for a PRD.
     task_key: str | None = None
     # True when the PR was over the size cap and each requirement was checked on its own on the

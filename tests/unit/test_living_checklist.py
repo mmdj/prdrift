@@ -147,14 +147,14 @@ def test_the_newest_version_without_decisions_has_no_approved_list():
 def test_a_version_asked_for_by_number_that_was_never_approved_is_an_error():
     store = VersionStore(make_state(1, [BIG_ORDERS]), make_state(2, [BIG_ORDERS]))
 
-    with pytest.raises(ChecklistError, match="version 1 of pricing was never approved"):
+    with pytest.raises(ChecklistError, match="version 1 of pricing has no approved requirements"):
         load_checklist(DOCUMENT, store, StatusHistory(), "local", 1)
 
 
 def test_the_newest_version_asked_for_by_number_that_was_never_approved_is_an_error():
     store = VersionStore(make_state(1, [BIG_ORDERS]))
 
-    with pytest.raises(ChecklistError, match="version 1 of pricing was never approved"):
+    with pytest.raises(ChecklistError, match="version 1 of pricing has no approved requirements"):
         load_checklist(DOCUMENT, store, StatusHistory(), "local", 1)
 
 
@@ -187,3 +187,23 @@ def test_a_version_the_document_does_not_have_is_an_error():
 
     with pytest.raises(ChecklistError, match="pricing has no version 4; the newest is version 1"):
         load_checklist(DOCUMENT, store, StatusHistory(), "local", 4)
+
+
+def test_an_accepted_requirement_without_a_prd_quote_is_not_in_the_checklist():
+    invented = make_requirement("REQ-003", text="Refunds take 3 days.", quote="Refunds: 3 days.")
+    state = make_state(1, [BIG_ORDERS, invented], accept(BIG_ORDERS, invented))
+
+    checklist = load_checklist(
+        DOCUMENT, VersionStore(state), StatusHistory([judge("REQ-003", "DONE")]), "local"
+    )
+
+    assert [item.req_id for item in checklist.items] == ["REQ-001"]
+
+
+def test_a_version_with_only_invented_quotes_accepted_has_no_approved_requirements():
+    invented = make_requirement("REQ-003", text="Refunds take 3 days.", quote="Refunds: 3 days.")
+    store = VersionStore(make_state(1, [invented], accept(invented)))
+
+    assert not load_checklist(DOCUMENT, store, StatusHistory(), "local").has_approved_list
+    with pytest.raises(ChecklistError, match="version 1 of pricing has no approved requirements"):
+        load_checklist(DOCUMENT, store, StatusHistory(), "local", 1)

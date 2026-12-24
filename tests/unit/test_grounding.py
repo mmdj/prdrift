@@ -7,6 +7,7 @@ from prdrift.domain.grounding import (
     is_quote_in_source,
     remove_deleted_lines,
     remove_diff_markers,
+    separate_ungrounded,
     split_diff_into_files,
 )
 from prdrift.domain.models import CheckResult, RequirementStatus
@@ -391,3 +392,22 @@ def test_done_quoting_an_added_line_with_a_rare_separator_is_found(separator):
         )
     )
     assert find_status_problems([make_requirement("REQ-001")], check_result, diff) == {}
+
+
+def test_separate_ungrounded_keeps_the_order_and_loses_nothing():
+    first = make_requirement("REQ-001", quote="Orders get 10% off.")
+    invented = make_requirement("REQ-002", quote="Refunds are paid within 3 days.")
+    without_a_quote = make_requirement("REQ-003", quote=" ")
+    last = make_requirement("REQ-004", quote="The discount is capped at 50.")
+
+    grounded, ungrounded = separate_ungrounded(
+        [first, invented, without_a_quote, last],
+        "Orders get 10% off. The discount is capped at 50.",
+    )
+
+    assert grounded == [first, last]
+    assert ungrounded == [invented, without_a_quote]
+
+
+def test_separate_ungrounded_of_nothing_is_nothing():
+    assert separate_ungrounded([], "Orders get 10% off.") == ([], [])

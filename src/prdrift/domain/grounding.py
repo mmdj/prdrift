@@ -24,20 +24,34 @@ def is_quote_in_source(quote: str, source_text: str) -> bool:
     # Models often lower the first letter of a quote ("The discount" → "the discount") or drop
     # the ** around a bold word; that is not an invented quote. The same function makes the
     # quote key, so a quote that passes this check also keeps its identity.
-    clean_quote = normalise_quote(quote)
+    return is_clean_quote_in_source(normalise_quote(quote), normalise_quote(source_text))
+
+
+def is_clean_quote_in_source(clean_quote: str, clean_source: str) -> bool:
+    """Return True if the quote appears in the source; both are in normalise_quote() form."""
     # An empty string is "in" any text, so an empty quote must fail explicitly.
-    if not clean_quote:
-        return False
-    return clean_quote in normalise_quote(source_text)
+    return bool(clean_quote) and clean_quote in clean_source
 
 
 def find_ungrounded_ids(requirements: list[Requirement], source_text: str) -> list[str]:
     """Return the ids of requirements whose quote is not found in the source text."""
+    # Once for all quotes: normalising a long PRD takes milliseconds, and it can have hundreds.
+    clean_source = normalise_quote(source_text)
     return [
         requirement.req_id
         for requirement in requirements
-        if not is_quote_in_source(requirement.quote, source_text)
+        if not is_clean_quote_in_source(normalise_quote(requirement.quote), clean_source)
     ]
+
+
+def separate_ungrounded(
+    requirements: list[Requirement], source_text: str
+) -> tuple[list[Requirement], list[Requirement]]:
+    """Return the requirements whose quote is in the source text, then those whose quote is not."""
+    ungrounded_ids = set(find_ungrounded_ids(requirements, source_text))
+    grounded = [item for item in requirements if item.req_id not in ungrounded_ids]
+    ungrounded = [item for item in requirements if item.req_id in ungrounded_ids]
+    return grounded, ungrounded
 
 
 def remove_diff_markers(diff: str) -> str:

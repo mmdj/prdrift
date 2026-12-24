@@ -8,7 +8,8 @@ its comment shows this run before the run is stored.
 The approved list is what a PR check of that version is sent (RequirementReview.checked): the
 requirements in force, read anew ones with their accepted content, and lost ones. A version is
 approved when a person decided on at least one of its requirements; a list where every one was
-marked "not a requirement" is approved and empty.
+marked "not a requirement" is approved and empty. An accepted requirement whose quote is not in the
+PRD is not in the list and does not make a version approved.
 """
 
 from collections.abc import Sequence
@@ -25,7 +26,7 @@ class ChecklistError(Exception):
 
 
 def list_approved_requirements(review: RequirementReview) -> list[Requirement] | None:
-    """Return the requirements in force of the version, or None when nobody decided on any."""
+    """Return the requirements in force of the version, or None when no decision on it counts."""
     if not review.checked and not review.not_a_requirement:
         return None
     return review.checked
@@ -95,7 +96,7 @@ def load_checklist(
     """Return the checklist of one version of the document; None means the newest version.
 
     The newest version without an approved list gives a checklist without items, which renders as
-    one line. A version asked for by number that was never approved raises ChecklistError: the
+    one line. A version asked for by number without an approved list raises ChecklistError: the
     person named a version that has nothing to show.
     """
     review_state = load_review_state(document, version_number, snapshot_store, tenant_id)
@@ -109,7 +110,7 @@ def load_checklist(
         if version_number is not None:
             # No hint to run "prdrift approve": it decides on the newest version only.
             raise ChecklistError(
-                f"version {shown_version_number} of {document.name} was never approved"
+                f"version {shown_version_number} of {document.name} has no approved requirements"
             )
         return build_checklist(document.name, None, None, [])
     judged_statuses = run_history.load_latest_statuses(

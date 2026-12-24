@@ -1,5 +1,7 @@
 """Sorting the newest requirements by the decisions a person made (ADR-0018)."""
 
+import pytest
+
 from prdrift.domain.models import RequirementDecision
 from prdrift.domain.requirement_review import review_requirements
 from tests.fakes import make_requirement
@@ -287,3 +289,124 @@ def test_a_stored_list_with_a_moved_id_keeps_both_accepted_requirements_checked(
     )
 
     assert review.checked == [EXPORT, DELETE]
+
+
+# The model gave a sentence that PRD_MARKDOWN does not have.
+INVENTED = make_requirement(
+    "REQ-003", text="Refunds take 3 days.", quote="Refunds are paid within 3 days."
+)
+
+
+def test_a_requirement_with_an_invented_quote_neither_waits_nor_is_checked():
+    review = review_requirements([DISCOUNT, INVENTED], [], PRD_MARKDOWN)
+
+    assert review.ungrounded == [INVENTED]
+    assert review.waiting == [DISCOUNT]
+    assert review.checked == []
+
+
+def test_an_invented_quote_accepted_before_is_not_checked_any_more():
+    review = review_requirements(
+        [DISCOUNT, INVENTED], [accept(DISCOUNT), accept(INVENTED)], PRD_MARKDOWN
+    )
+
+    assert review.checked == [DISCOUNT]
+    assert review.ungrounded == [INVENTED]
+    assert review.lost == []
+
+
+def test_ungrounded_requirements_follow_the_document_whatever_was_decided():
+    undecided = make_requirement("REQ-002", quote="Refunds are free.")
+
+    review = review_requirements([undecided, INVENTED], [accept(INVENTED)], PRD_MARKDOWN)
+
+    assert review.ungrounded == [undecided, INVENTED]
+
+
+def test_a_new_reading_of_an_accepted_invented_quote_is_ungrounded_too():
+    new_reading = INVENTED.model_copy(update={"text": "Refunds are fast."})
+
+    review = review_requirements([new_reading], [accept(INVENTED)], PRD_MARKDOWN)
+
+    assert review.ungrounded == [new_reading]
+    assert review.new_readings == []
+    assert review.checked == []
+
+
+@pytest.mark.parametrize("text", ["Refunds take 3 days.", "Refunds are fast."])
+def test_a_rejected_invented_quote_is_not_shown_again(text):
+    # The same content, then a new reading of the rejected quote.
+    in_new_version = INVENTED.model_copy(update={"text": text})
+
+    review = review_requirements([in_new_version], [reject(INVENTED)], PRD_MARKDOWN)
+
+    assert review.not_a_requirement == [in_new_version]
+    assert review.ungrounded == []
+
+
+def test_an_accepted_requirement_stays_checked_when_the_model_changes_its_quote():
+    # The real case: the model changed the ending of one word, so the quote is another one and
+    # the requirement got a new id. The PRD still has the accepted sentence.
+    changed_quote = make_requirement(
+        "REQ-003", text="The discount is capped.", quote="The discounts are capped at 50."
+    )
+
+    review = review_requirements(
+        [DISCOUNT, changed_quote], [accept(DISCOUNT), accept(CAP)], PRD_MARKDOWN
+    )
+
+    assert review.checked == [DISCOUNT, CAP]
+    assert review.lost == [CAP]
+    assert review.ungrounded == [changed_quote]
+
+
+@pytest.mark.parametrize(
+    ("prd_text", "quote"),
+    [
+        ("The **total** is final.", "the total is final."),
+        ("Orders of 100\u2013200 get\n10% off.", "Orders of 100-200 get 10% off."),
+        # Hebrew "a discount of 50 NIS", with the Hebrew mark and with a plain quote inside.
+        (
+            "\u05d4\u05e0\u05d7\u05d4 50 \u05e9\u05f4\u05d7",
+            '\u05d4\u05e0\u05d7\u05d4 50 \u05e9"\u05d7',
+        ),
+        # Russian "Discount 10%", with a capital and with a small first letter.
+        (
+            "\u0421\u043a\u0438\u0434\u043a\u0430 10%",
+            "\u0441\u043a\u0438\u0434\u043a\u0430 10%",
+        ),
+    ],
+    ids=["case and bold", "dash and new line", "Hebrew", "Cyrillic"],
+)
+def test_a_quote_that_differs_only_in_typography_is_accepted_and_checked(prd_text, quote):
+    requirement = make_requirement("REQ-001", quote=quote)
+
+    review = review_requirements([requirement], [accept(requirement)], prd_text)
+
+    assert review.checked == [requirement]
+    assert review.ungrounded == []
+
+
+@pytest.mark.parametrize(
+    ("prd_text", "quote"),
+    [
+        # Hebrew "a discount of 50" and "a discount of 500".
+        (
+            "\u05d4\u05e0\u05d7\u05d4 \u05e9\u05dc 50",
+            "\u05d4\u05e0\u05d7\u05d4 \u05e9\u05dc 500",
+        ),
+        # Russian "discount 10%" with another word ending.
+        (
+            "\u0441\u043a\u0438\u0434\u043a\u0430 10%",
+            "\u0441\u043a\u0438\u0434\u043a\u0438 10%",
+        ),
+    ],
+    ids=["Hebrew", "Cyrillic"],
+)
+def test_a_quote_with_another_number_or_word_is_ungrounded(prd_text, quote):
+    requirement = make_requirement("REQ-001", quote=quote)
+
+    review = review_requirements([requirement], [accept(requirement)], prd_text)
+
+    assert review.checked == []
+    assert review.ungrounded == [requirement]

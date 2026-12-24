@@ -5,9 +5,13 @@ stays in force while its quote is in the PRD: the same content in a later versio
 question, and a new reading of an unchanged quote, or a requirement the model dropped, does not
 undo it. One sentence can hold several requirements, so a new reading is matched by the quote and
 the id together: carry_over_requirement_ids() keeps the id of a requirement between versions.
+
+A requirement whose quote is not in the PRD is ungrounded: the model shortened the sentence or
+invented the requirement, and the code cannot tell which. So no "accepted" counts for it, not even
+one stored before. A "not a requirement" still counts.
 """
 
-from prdrift.domain.grounding import is_quote_in_source
+from prdrift.domain.grounding import find_ungrounded_ids, is_quote_in_source
 from prdrift.domain.models import (
     Requirement,
     RequirementDecision,
@@ -74,14 +78,16 @@ def review_requirements(
     decisions: list[RequirementDecision],
     snapshot_markdown: str,
 ) -> RequirementReview:
-    """Return which requirements are accepted, waiting, read anew or lost, given the decisions."""
+    """Return which requirements are accepted, waiting, read anew, lost or ungrounded."""
     latest_decisions = find_latest_decisions(decisions)
     decisions_in_force = find_decisions_in_force(latest_decisions)
+    ungrounded_ids = set(find_ungrounded_ids(newest_requirements, snapshot_markdown))
     # Decided requirements the newest extraction still has; the accepted ones left over are lost.
     found_keys: set[tuple[str, str]] = set()
 
     accepted = []
     not_a_requirement = []
+    ungrounded = []
     unmatched = []
     for requirement in newest_requirements:
         decision = latest_decisions.get(make_decision_key(requirement))
@@ -89,26 +95,33 @@ def review_requirements(
             unmatched.append(requirement)
             continue
         found_keys.add(make_requirement_key(decision.requirement))
-        if decision.decision == "accepted":
-            accepted.append(requirement)
-        else:
+        if decision.decision == "not_a_requirement":
             not_a_requirement.append(requirement)
+        elif requirement.req_id in ungrounded_ids:
+            ungrounded.append(requirement)
+        else:
+            accepted.append(requirement)
 
     new = []
     new_readings = []
     for requirement in unmatched:
         requirement_key = make_requirement_key(requirement)
         decision = decisions_in_force.get(requirement_key)
-        if decision is None:
+        if decision is not None:
+            found_keys.add(requirement_key)
+        if decision is not None and decision.decision == "not_a_requirement":
+            not_a_requirement.append(requirement)
+        elif requirement.req_id in ungrounded_ids:
+            ungrounded.append(requirement)
+        elif decision is None:
             new.append(requirement)
-            continue
-        found_keys.add(requirement_key)
-        if decision.decision == "accepted":
+        else:
             # The quote is unchanged, so the PRD did not change here: the model reads it anew.
             in_force = keep_reading_in_force(decision.requirement, requirement)
             new_readings.append(RewordedRequirement(before=in_force, after=requirement))
-        else:
-            not_a_requirement.append(requirement)
+
+    # The two loops found the accepted ones first; a reader expects the order of the document.
+    ungrounded.sort(key=newest_requirements.index)
 
     return RequirementReview(
         accepted=accepted,
@@ -116,6 +129,7 @@ def review_requirements(
         new_readings=new_readings,
         lost=find_lost_requirements(decisions_in_force, found_keys, snapshot_markdown),
         not_a_requirement=not_a_requirement,
+        ungrounded=ungrounded,
         document_order=[requirement.req_id for requirement in newest_requirements],
     )
 

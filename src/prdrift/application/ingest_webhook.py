@@ -11,7 +11,8 @@ are loaded by name inside the tenant.
 A PR is checked only against requirements a person accepted (PRD F-04, ADR-0018): the others of
 the newest version wait for "/drift approve" or "/drift reject" and are listed in the comment. File
 storage keeps no decisions, so there the newest list is used and the comment says that nobody
-approved it.
+approved it. With both, a requirement whose quote is not in the PRD is never checked: the model may
+have invented it, and the comment lists it in a part of its own.
 
 The whole run of one PR happens under the PullRequestLock (ADR-0019): a second delivery of the
 same PR waits, then takes the check from the cache or checks the newer head. Before publishing,
@@ -120,6 +121,7 @@ from prdrift.config import (
 )
 from prdrift.domain.checklist import JudgedStatus
 from prdrift.domain.checklist_markdown import render_checklist_cut_note, render_checklist_details
+from prdrift.domain.grounding import separate_ungrounded
 from prdrift.domain.models import (
     CheckResult,
     CodeChange,
@@ -197,6 +199,8 @@ class DocumentRequirements:
     review: RequirementReview | None = None
     # False with file storage: the requirements are the newest list, approved by nobody.
     is_approval_kept: bool = True
+    # Left out of requirements, because their quote is not in the PRD; the comment lists them.
+    ungrounded: Sequence[Requirement] = ()
     # The Jira key when the document is the PR's card, for the comment's heading.
     task_key: str | None = None
     # Which stored document the requirements belong to, for its living checklist; None when the
@@ -205,7 +209,7 @@ class DocumentRequirements:
 
     @property
     def has_accepted_requirements(self) -> bool:
-        """Say whether there is anything to check: file storage checks every requirement."""
+        """Say whether a person accepted anything to check; with file storage nobody has to."""
         return self.review is None or bool(self.review.checked)
 
 
@@ -377,12 +381,7 @@ def choose_requirements_for_check(
     document_name = document.name
     newest = review_state.newest
     if not keeps_approvals:
-        return DocumentRequirements(
-            document_name=document_name,
-            content_hash=newest.snapshot.content_hash,
-            requirements=newest.requirements,
-            is_approval_kept=False,
-        )
+        return choose_unapproved_requirements(document_name, newest.snapshot, newest.requirements)
     review = review_newest_version(review_state)
     # Only what a person accepted: no requirement gets a status from an AI extraction that no
     # person has read (R-2). The waiting ones are listed in the comment instead.
@@ -393,7 +392,22 @@ def choose_requirements_for_check(
         requirement_set_id=newest.set_id,
         version_number=newest.version_number,
         review=review,
+        ungrounded=review.ungrounded,
         document_key=document,
+    )
+
+
+def choose_unapproved_requirements(
+    document_name: str, snapshot: Snapshot, requirements: list[Requirement]
+) -> DocumentRequirements:
+    """Return what to check when the store keeps no decisions: every one with its quote in the PRD."""
+    grounded, ungrounded = separate_ungrounded(requirements, snapshot.markdown)
+    return DocumentRequirements(
+        document_name=document_name,
+        content_hash=snapshot.content_hash,
+        requirements=grounded,
+        ungrounded=ungrounded,
+        is_approval_kept=False,
     )
 
 
@@ -482,13 +496,10 @@ def choose_ingested_requirements(
     snapshot_store: SnapshotStore,
     tenant_id: str,
 ) -> DocumentRequirements:
-    """Return what to check after an ingest: the accepted requirements, or all of them on files."""
+    """Return what to check after an ingest: the accepted requirements, or on files the newest."""
     if not snapshot_store.keeps_approvals:
-        return DocumentRequirements(
-            document_name=document_name,
-            content_hash=ingest_result.snapshot.content_hash,
-            requirements=ingest_result.requirements,
-            is_approval_kept=False,
+        return choose_unapproved_requirements(
+            document_name, ingest_result.snapshot, ingest_result.requirements
         )
     review_state = snapshot_store.load_document_review(tenant_id, document)
     if review_state is None:
@@ -525,6 +536,12 @@ def check_document(
     requirements = document_requirements.requirements
     if not document_requirements.has_accepted_requirements:
         logger.info("run %s: %s has no accepted requirements: no check", run_id, document_name)
+        return make_document_check_result(document_requirements, check_result=None)
+    # Only file storage comes here: with decisions, the case above has returned already.
+    if not requirements and document_requirements.ungrounded:
+        logger.info(
+            "run %s: no requirement of %s has its quote in the PRD: no check", run_id, document_name
+        )
         return make_document_check_result(document_requirements, check_result=None)
     # A check with no requirements would pay for the whole diff and could report nothing.
     if not requirements:
@@ -639,6 +656,7 @@ def make_document_check_result(
         version_number=document_requirements.version_number,
         review=document_requirements.review,
         is_approval_kept=document_requirements.is_approval_kept,
+        ungrounded=list(document_requirements.ungrounded),
         task_key=document_requirements.task_key,
         is_checked_on_retrieved_code=is_checked_on_retrieved_code,
     )

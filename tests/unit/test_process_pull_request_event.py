@@ -84,7 +84,8 @@ CONFIG_PATH = ".prdrift.yml"
 PRD_PATH = "docs/pricing.md"
 SECOND_PRD_PATH = "docs/checkout.md"
 PRD_TEXT = "# Pricing\n\nOrders of 100 or more get 10% off.\n\nThe discount is capped at 50.\n"
-SECOND_PRD_TEXT = "# Checkout\n\nCheckout shows the discount.\n"
+# The fake model gives one answer for both PRDs, so both hold the sentences it quotes.
+SECOND_PRD_TEXT = PRD_TEXT.replace("# Pricing", "# Checkout")
 CONFIG_TEXT = f"documents:\n  - prd: {PRD_PATH}\n    paths: ['src/**']\n"
 DIFF = (
     "diff --git a/src/pricing.py b/src/pricing.py\n"
@@ -1351,6 +1352,14 @@ REGISTERED_CONFIG_TEXT = "documents:\n  - document: pricing\n    paths: ['src/**
 
 
 REPOSITORY_KEY = RepositoryKey(host="github", external_id=REPOSITORY_ID, full_name=REPOSITORY)
+GIFT_CARDS = make_requirement(
+    "REQ-003", text="Gift cards get no discount.", quote="Gift cards get no discount."
+)
+PRD_TEXT_WITH_GIFT_CARDS = PRD_TEXT + "\nGift cards get no discount.\n"
+# The model gave a sentence that no PRD of these tests has.
+INVENTED = make_requirement(
+    "REQ-003", text="Refunds take 3 days.", quote="Refunds are paid within 3 days."
+)
 FIRST_REQUIREMENTS = [
     make_requirement(
         "REQ-001",
@@ -1437,9 +1446,9 @@ class FileStoreWithRegisteredDocuments(DecisionStore):
     keeps_approvals = False
 
 
-def make_stored_set(set_id, version_number, requirements, tmp_path):
+def make_stored_set(set_id, version_number, requirements, tmp_path, prd_text=PRD_TEXT):
     prd_copy = tmp_path / f"pricing_v{version_number}.md"
-    prd_copy.write_text(PRD_TEXT, encoding="utf-8")
+    prd_copy.write_text(prd_text, encoding="utf-8")
     return StoredRequirementSet(
         set_id=set_id,
         version_number=version_number,
@@ -1449,15 +1458,20 @@ def make_stored_set(set_id, version_number, requirements, tmp_path):
 
 
 def make_registered_storage(
-    tmp_path, accepted=FIRST_REQUIREMENTS, newest_requirements=None, store_class=DecisionStore
+    tmp_path,
+    accepted=FIRST_REQUIREMENTS,
+    newest_requirements=None,
+    store_class=DecisionStore,
+    newest_prd_text=PRD_TEXT,
 ):
     """Return a store with the registered document "pricing" and a WebhookStorage around it.
 
-    accepted are accepted already; newest_requirements makes version 2 the newest one.
+    accepted are accepted already; newest_requirements makes version 2 the newest one, read from
+    newest_prd_text.
     """
     newest = make_stored_set(1, 1, FIRST_REQUIREMENTS, tmp_path)
     if newest_requirements is not None:
-        newest = make_stored_set(2, 2, newest_requirements, tmp_path)
+        newest = make_stored_set(2, 2, newest_requirements, tmp_path, newest_prd_text)
     review_state = DocumentReviewState(
         newest=newest, decisions=[accept(requirement) for requirement in accepted]
     )
@@ -1549,10 +1563,11 @@ def test_document_with_nothing_accepted_is_not_checked(tmp_path, llm_client):
 
 def test_accepted_requirements_are_checked_while_new_ones_wait(tmp_path, llm_client):
     # Owner decision: one waiting requirement does not hold the accepted ones back.
-    gift_cards = make_requirement("REQ-003", text="Gift cards get no discount.", quote="Gift.")
     github = make_github(config_text=REGISTERED_CONFIG_TEXT)
     _, storage = make_registered_storage(
-        tmp_path, newest_requirements=[*FIRST_REQUIREMENTS, gift_cards]
+        tmp_path,
+        newest_requirements=[*FIRST_REQUIREMENTS, GIFT_CARDS],
+        newest_prd_text=PRD_TEXT_WITH_GIFT_CARDS,
     )
 
     run_event(github, llm_client, tmp_path, storage=storage)
@@ -1876,9 +1891,12 @@ def test_accepted_requirements_stay_checked_when_the_model_rewords_or_drops_them
     # PM review of DRIFT-15: the PM changed one sentence, the model reworded REQ-001 and dropped
     # REQ-002. Both stay checked as accepted; only the new sentence waits.
     reworded = FIRST_REQUIREMENTS[0].model_copy(update={"text": "Every order of 100 gets 10% off."})
-    gift_cards = make_requirement("REQ-003", text="Gift cards get no discount.", quote="Gift.")
     github = make_github(config_text=REGISTERED_CONFIG_TEXT)
-    _, storage = make_registered_storage(tmp_path, newest_requirements=[reworded, gift_cards])
+    _, storage = make_registered_storage(
+        tmp_path,
+        newest_requirements=[reworded, GIFT_CARDS],
+        newest_prd_text=PRD_TEXT_WITH_GIFT_CARDS,
+    )
 
     run_event(github, llm_client, tmp_path, storage=storage)
 
@@ -2286,3 +2304,133 @@ def test_a_run_with_no_secret_records_empty_counts(tmp_path, llm_client):
 
     [(_, run)] = run_history.runs
     assert run.masked_secret_counts == {}
+
+
+# Requirements whose quote is not in the PRD (PRD F-09).
+ANSWER_WITH_AN_INVENTED_QUOTE = json.dumps(
+    {
+        "requirements": [
+            *EXTRACTION_ANSWER["requirements"],
+            {"text": INVENTED.text, "quote": INVENTED.quote, "category": "functional"},
+        ]
+    }
+    | CHECK_ANSWER
+)
+ANSWER_WITH_ONLY_INVENTED_QUOTES = json.dumps(
+    {
+        "requirements": [
+            {"text": INVENTED.text, "quote": INVENTED.quote, "category": "functional"},
+        ]
+    }
+    | CHECK_ANSWER
+)
+
+
+def test_file_storage_never_checks_an_invented_quote(tmp_path):
+    llm_client = FakeLLMClient(ANSWER_WITH_AN_INVENTED_QUOTE)
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    _, check_prompt = llm_client.prompts
+    assert "The discount is capped at 50." in check_prompt
+    assert "Refunds" not in check_prompt
+    body = github.published[0][2]
+    assert "| REQ-001 | DONE |" in body
+    assert "##### Quote not in the PRD" in body
+    assert "- REQ-003: Refunds take 3 days." in body
+
+
+def test_file_storage_with_only_invented_quotes_makes_no_check_call(tmp_path):
+    llm_client = FakeLLMClient(ANSWER_WITH_ONLY_INVENTED_QUOTES)
+    github = make_github()
+
+    run_event(github, llm_client, tmp_path)
+
+    # The extraction only.
+    assert llm_client.call_count == 1
+    body = github.published[0][2]
+    assert "Not checked: the PRD does not have the quote of any requirement" in body
+    assert "None found." not in body
+
+
+def test_a_registered_document_without_decisions_kept_leaves_an_invented_quote_out(
+    tmp_path, llm_client
+):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(
+        tmp_path,
+        accepted=[],
+        newest_requirements=[*FIRST_REQUIREMENTS, INVENTED],
+        store_class=FileStoreWithRegisteredDocuments,
+    )
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    [check_prompt] = llm_client.prompts
+    assert "Refunds" not in check_prompt
+    assert "- REQ-003: Refunds take 3 days." in github.published[0][2]
+
+
+def test_an_invented_quote_accepted_before_is_not_checked_and_costs_no_call(tmp_path, llm_client):
+    # Stored and accepted before this rule existed: the review runs on every read.
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(
+        tmp_path, accepted=[INVENTED], newest_requirements=[INVENTED]
+    )
+
+    run_event(github, llm_client, tmp_path, storage=storage)
+
+    assert llm_client.call_count == 0
+    body = github.published[0][2]
+    assert "Not checked: the PRD does not have the quote of any requirement" in body
+    assert "- REQ-003: Refunds take 3 days." in body
+
+
+def test_approve_without_ids_skips_an_invented_quote(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(
+        tmp_path, accepted=[], newest_requirements=[*FIRST_REQUIREMENTS, INVENTED]
+    )
+    event = make_comment_event(body="/drift approve pricing")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert [decision[1] for decision in store.saved_decisions] == ["REQ-001", "REQ-002"]
+    [check_prompt] = llm_client.prompts
+    assert "Refunds" not in check_prompt
+
+
+def test_approve_by_id_refuses_an_invented_quote_and_keeps_the_check(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(
+        tmp_path,
+        accepted=FIRST_REQUIREMENTS[:1],
+        newest_requirements=[*FIRST_REQUIREMENTS, INVENTED],
+    )
+    event = make_comment_event(body="/drift approve pricing REQ-002 REQ-003")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    # Like an unknown id: the whole command is refused, so nothing is accepted by half.
+    assert store.saved_decisions == []
+    body = github.published[0][2]
+    assert "Nothing decided: pricing: cannot accept REQ-003: the quote is not in the PRD" in body
+    assert "| REQ-001 | DONE |" in body
+
+
+def test_an_invented_quote_can_be_rejected_by_its_id(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(
+        tmp_path, newest_requirements=[*FIRST_REQUIREMENTS, INVENTED]
+    )
+    event = make_comment_event(body="/drift reject pricing REQ-003 the AI invented it")
+
+    run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert [decision[1:3] for decision in store.saved_decisions] == [
+        ("REQ-003", "not_a_requirement")
+    ]
+    body = github.published[0][2]
+    assert "Marked REQ-003 of pricing version 2 as not a requirement" in body
+    assert "Quote not in the PRD" not in body
