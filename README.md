@@ -351,6 +351,9 @@ revision `0002`).
   - `/drift reject {name} REQ-006 a goal, not a rule` marks them "not a requirement", with an
     optional reason: never checked, never asked again.
 
+  The command is the first line of the comment, at most 4,000 characters (about 400 ids); a longer
+  one is ignored without an answer in the PR.
+
   The check then runs, and the comment starts with the ids that were decided; an id that has this
   decision already is not stored again. At M2 anyone with
   access to the repository (owner, member, collaborator) may decide; roles come at M6. A comment
