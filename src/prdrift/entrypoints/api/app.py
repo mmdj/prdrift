@@ -11,7 +11,7 @@ Requests carry text only: the requirements and the diff themselves, never a file
 repository path. A path in a request would let a caller read any file the server can read (path
 traversal), so the server never opens a file named by a request.
 
-There is no authentication yet (PRD F-27, milestone M6): anyone who reaches the port spends the
+There is no authentication yet (PRD F-27, milestone M7): anyone who reaches the port spends the
 server's LLM money. Run it on 127.0.0.1 only (uvicorn's default), never with --host 0.0.0.0.
 The GitHub webhook route is the exception: GitHub signs every delivery with a shared secret.
 """

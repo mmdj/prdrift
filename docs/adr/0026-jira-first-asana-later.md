@@ -1,6 +1,7 @@
 # ADR-0026 — Tracker order: Jira first in M5, Asana later
 
-**Date:** 2026-12-21 · **Status:** accepted · **PRD:** 2.21.0 (F-19, F-35, OQ-12) ·
+**Date:** 2026-12-21 · **Status:** accepted; the order of trackers stands, its milestone moved from M5 to
+M7 (ADR-0028, 2026-12-25): read "M5" below as "M7" · **PRD:** 2.21.0 (F-19, F-35, OQ-12) ·
 **Amends:** ADR-0021 (scope: what replaces the one-card stopgap and when) ·
 **Related:** ADR-0002 (ports only with a second implementation)
 

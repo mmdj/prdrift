@@ -1,7 +1,8 @@
 # ADR-0010 — Living requirements checklist
 
 **Date:** 2026-09-25 · **Status:** accepted · **PRD:** 2.5.0 (F-45, G-9, US-10) ·
-**Amended:** 2026-11-30 (decision 4: the PR comment carries the checklist itself, not a link)
+**Amended:** 2026-11-30 (decision 4: the PR comment carries the checklist itself, not a link),
+2026-12-25 (decision 4: the dashboard view is Later, ADR-0028)
 
 ## Context
 
@@ -40,7 +41,7 @@ classic traceability tools, where a human ticks a box and nobody reads the code.
    - M4: a view in the Streamlit demo.
    - M5: MCP tool `get_requirements_checklist` on the existing MCP server (F-37), so AI coding
      agents read the approved requirements before writing code. Read-only.
-   - M8: dashboard view with manual ticks.
+   - Later (was M8 until ADR-0028): dashboard view with manual ticks.
 5. No new container and no new external write path.
 
 ## Consequences

@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.18.0 · **Date:** 2026-12-24 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.22.0 (what and why) ·
+**Version:** 2.19.0 · **Date:** 2026-12-25 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.0 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, May 2027)**
@@ -38,7 +38,7 @@ flowchart LR
     pm["Product manager"] -->|writes, comments| docs["Source PRD<br/>(docx, Google Docs)"]
     pm -->|answers questions, approves| trk["Tracker<br/>(Jira; Asana later)"]
     dev["Developer"] -->|opens PR, runs tests| gh["GitHub<br/>(PRs, Actions CI)"]
-    lead["Eng lead / QA"] --> dash["Dashboard"]
+    lead["Eng lead / QA"] --> dash["Browser page<br/>(Streamlit; full dashboard later)"]
     pm --> dash
     docs -->|content, comments, revisions| dd["PRDrift"]
     trk -->|tasks, comments incl. Hebrew| dd
@@ -57,6 +57,12 @@ flowchart LR
 
 ## 3. Containers (C4 level 2) — deployed state
 
+The diagram shows the end of M7. The first deployment (M6, ADR-0028) is smaller: one container with the
+demo page in Amazon ECS Express Mode (Fargate behind a load balancer with an HTTPS address), PostgreSQL
+in the cloud (its own ADR), Langfuse, and a deploy from GitHub Actions. The REST API is not reachable from
+outside until it has a login (M7). `web` exists only if job adverts ask for React (M8, PRD F-33); until
+then the Streamlit page is the user interface.
+
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TB
@@ -65,7 +71,7 @@ flowchart TB
     apigw --> ingress["ingress (Lambda)<br/>verify, enqueue"]
     ingress --> sqs[["SQS jobs + DLQ"]]
     sched["scheduler (EventBridge)<br/>poll document revisions,<br/>reminders for blocked items"] --> sqs
-    sqs --> worker["worker (ECS Fargate / App Runner)<br/>document, PR, decision, test flows<br/>+ LangGraph"]
+    sqs --> worker["worker (ECS Fargate)<br/>document, PR, decision, test flows<br/>+ LangGraph"]
     worker --> pg[("RDS PostgreSQL + pgvector")]
     worker --> s3[("S3<br/>original files, snapshots")]
     worker --> llm["Bedrock / Anthropic"]
@@ -74,7 +80,7 @@ flowchart TB
     worker --> trk["Jira<br/>(API or MCP)"]
     worker --> gdocs["Google Docs / Drive API"]
     api["api (FastAPI)"] --> pg
-    web["web (Next.js + Auth.js)"] -->|JWT| api
+    web["web (one React screen,<br/>only if asked)"] -->|JWT| api
     mcp["mcp-server"] --> api
     worker -.-> lf["Langfuse"]
     worker -.-> dd["CloudWatch"]
@@ -83,17 +89,17 @@ flowchart TB
 | Container | Responsibility | Tech | First appears |
 |---|---|---|---|
 | `cli` | Local analysis, document ingestion, approval, checklist, ledger (evals have their own command, `python -m evals.run_evals`); local test generation Later (PRD F-31) | Python (`argparse`) | week 3–4 |
-| `api` | REST for dashboard and MCP; webhook endpoint until week 21; PM answers from dashboard | FastAPI, Pydantic | week 5 |
-| `worker` | Runs the four flows (§6) | Python; in-process tasks → SQS consumer; LangGraph from week 14 | week 6 → 21 |
-| `ingress` | Verify signature, enqueue, answer < 2 s; never the duplicate decision | Lambda + API Gateway (SAM) | week 21 |
-| `scheduler` | Poll document revisions where push is unavailable; reminders for `NEEDS_DECISION` | APScheduler locally → EventBridge | week 14 → 21 |
+| `api` | REST for the user interface and MCP; webhook endpoint until week 22; PM answers from the browser page | FastAPI, Pydantic | week 5 |
+| `worker` | Runs the four flows (§6) | Python; in-process tasks → SQS consumer; LangGraph from M5 | week 6 → 22 |
+| `ingress` | Verify signature, enqueue, answer < 2 s; never the duplicate decision | Lambda + API Gateway (SAM) | week 22 |
+| `scheduler` | Poll document revisions where push is unavailable; reminders for `NEEDS_DECISION` | APScheduler locally → EventBridge | week 21 → 22 |
 | `db` | System of record, cache, ledger, decisions; no vectors today (the vectors of the code search live in memory, ADR-0025) | PostgreSQL 17 + pgvector (extension kept, unused) | week 7 |
-| `object store` | Original files and snapshots per tenant | local folder → S3 | week 4 → 20 |
-| `mcp-server` | Expose `check_pr_drift` and `get_requirements_checklist` (ADR-0010) | MCP Python SDK | week 15 → 22 |
-| `demo` / interim dashboard | Demo, then statuses and reports before Next.js | Streamlit | week 12, 21 |
-| `web` | Dashboard: coverage, colour statuses, decision queue, approvals, reports | Next.js, React, TS, Auth.js | weeks 26–29 |
+| `object store` | Original files and snapshots per tenant | local folder → S3 | week 4 → 22 |
+| `mcp-server` | Expose `check_pr_drift` and `get_requirements_checklist` (ADR-0010) | MCP Python SDK | week 14 → 22 |
+| `demo` | Demo, then the page where a person decides and answers; the user interface of the prototype; at a public URL from M6 | Streamlit | week 12 → 15 |
+| `web` | One screen: statuses and the decision queue, only if job adverts ask for it (M8). The full dashboard (coverage, approvals, manual ticks, reports; Next.js, Auth.js) is Later | React, TypeScript | weeks 24–26 |
 
-**Deduplication with SQS (from week 21).** SQS delivers a message at least once, and the ingress
+**Deduplication with SQS (from M7).** SQS delivers a message at least once, and the ingress
 cannot know whether the worker finished a job. So the duplicate decision moves to the worker: it is
 an idempotent consumer that claims the delivery id in `webhook_deliveries` (`received` → `done` /
 `failed`; a new id is inserted, and a `failed` row or a stale `received` row is claimed again, by
@@ -129,7 +135,7 @@ prdrift/
 ├── alembic.ini · alembic/          # database migrations: env.py (URL from config, Base.metadata),
 │                                   #   versions/NNNN_*.py (0001 = tenants … requirements)
 ├── docs/                           # PRD.md, PRD.ru.md, ARCHITECTURE.md, FLOW.md (as built), adr/,
-│                                   #   scaling_notes.md, THREAT_MODEL.md (week 17)
+│                                   #   scaling_notes.md, THREAT_MODEL.md (M7)
 ├── prompts/<name>/vN.md            # versioned prompts: extract_requirements, check_pr,
 │                                   #   rewrite_query (search query of a requirement),
 │                                   #   detect_conflicts, draft_question, draft_subtask,
@@ -208,8 +214,8 @@ prdrift/
 │   │   ├── documents/              #   markdown_reader.py, docx_reader.py (→ snapshot + comments),
 │   │   │                           #   snapshot_readers.py (file suffix → reader),
 │   │   │                           #   gdocs.py (read, comment),
-│   │   │                           #   diagrams.py (Mermaid / PlantUML text → figure transcript, ADR-0011, M4)
-│   │   ├── trackers/               #   jira.py (reads one card; full adapter M5, ADR-0026); Later: asana.py, github_issues.py
+│   │   │                           #   diagrams.py (Mermaid / PlantUML text → figure transcript, ADR-0011, M7)
+│   │   ├── trackers/               #   jira.py (reads one card; full adapter M7, ADR-0028); Later: asana.py, github_issues.py
 │   │   ├── vcs/                    #   local_git.py, github.py (diff, changed files with per-file
 │   │   │                           #   patches, comments by stored id + GraphQL minimize,
 │   │   │                           #   check runs; ADR-0015, ADR-0020)
@@ -257,8 +263,8 @@ prdrift/
 │                                   #   pull_request_comments/, sources/ (PRD copies, in both
 │                                   #   storages), snapshots/<content_hash>/snapshot.json,
 │                                   #   snapshot.md, requirements/<prompt>__<provider>__<model>.json
-├── demo/streamlit_app.py           # weeks 12–21, removed when web/ ships
-├── web/                            # Next.js (weeks 26–29)
+├── demo/streamlit_app.py           # from M4, the user interface of the prototype
+├── web/                            # one React screen (M8), only if job adverts ask
 ├── infra/                          # SAM template, Dockerfiles, compose.yaml
 ├── experiments/                    # learning spikes, not imported by src/
 └── .github/workflows/              # ci.yml; planned: evals.yml (smoke gate on PR), deploy.yml
@@ -284,11 +290,11 @@ code search `Qwen3-Embedding-0.6B` through Cloudflare (free mode, default) or `v
 mode), chosen by `PRDRIFT_CODE_SEARCH_MODE`, one model per index (ADR-0023, ADR-0025); for the
 experiments a local sentence-transformers model (default `BAAI/bge-m3`, ADR-0022); a test fake;
 `CodeChunker` — a function type: the tree-sitter chunker and test fakes; `DiffSource` — local git,
-GitHub; `Publisher` — GitHub PR comment, the dashboard at M8 (until then both ports have one adapter
+GitHub; `Publisher` — GitHub PR comment, the full dashboard Later (until then both ports have one adapter
 and get their test fakes with the webhook flow); `JobQueue` — in-process, SQS; `FileStore` — local
 files, S3; `Repository` — Postgres + in-memory fake for tests. `triage`, `grounding`, `skip` stay
 plain functions, as do the decision-model insertion points `is_relevant` (code chunk ↔ requirement)
-and `is_decision_comment` (ADR-0006). A `DecisionModel` port appears at week 18 only if Jev, Laya,
+and `is_decision_comment` (ADR-0006). A `DecisionModel` port appears with the cascade (M7) only if Jev, Laya,
 Ollama System One or another decision model ships next to own rules.
 
 ---
@@ -308,7 +314,7 @@ Ollama System One or another decision model ships next to own rules.
 | `CodeChunk` | path, symbol name, kind (`function`, `method`, `class`, `top_level`, `window`), lines, text | Only for a PR over the size cap, in memory for one run; the run history keeps hash, path, lines and score of the chosen chunks, never code (ADR-0025) |
 | `Finding` | kind (`CONTRADICTION`, `MISSING`, `UNDOCUMENTED_BEHAVIOUR`), requirement?, evidence (PRD quote + diff lines), confidence, tier | |
 | `Conflict` | requirement, sources in disagreement (PRD anchor, comment, decision, code), summary | Produced by flow B or A |
-| `ClarificationRequest` | conflict or ambiguity, question, options, links, addressee, status (`open`, `answered`, `expired`) | Posted to tracker + dashboard |
+| `ClarificationRequest` | conflict or ambiguity, question, options, links, addressee, status (`open`, `answered`, `expired`) | Shown on the browser page (M5), posted to the tracker too (M7) |
 | `Decision` | request, chosen option (`FIX_CODE`, `CHANGE_PRD`, `WAIT`, `DEFER(phase)`), author, time, note | Append-only log |
 | `TestCase` | `req_id`, title, steps, data, expected result, kind (`manual`, `auto`) | |
 
@@ -340,7 +346,7 @@ document, so one new version is extracted and billed once (ADR-0019). Ids are ke
 hash, and by the text for two requirements of one sentence (ADR-0014). Matching by meaning, marking
 PRs for a re-check, clarification requests, Drive notifications and the scheduler are planned.
 
-### B. PR check (`application/check_pr.py`; LangGraph from week 14)
+### B. PR check (`application/check_pr.py`; LangGraph from M5)
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
@@ -376,13 +382,16 @@ are planned.
 
 ### C. Decision loop (`application/resolve_decision.py`; LangGraph `interrupt`)
 
-Planned, nothing of this flow is built yet.
+Planned, nothing of this flow is built yet. M5 builds it without a tracker: the question is shown on the
+browser page, the person answers there, and the check goes on; the actions are `DEFER(n)` and `WAIT`. Tracker
+comments, subtasks, conflicts, the digest and the limits come in M7 (ADR-0028). Until the rules of phases
+are decided (PRD OQ-15, M7), a deferred requirement is not checked until a person brings it back by hand.
 
 1. A conflict or ambiguity creates a `ClarificationRequest`: every quote, a link per source,
-   numbered options. Posted as a tracker comment mentioning the PM and shown in the dashboard queue.
+   numbered options. Posted as a tracker comment mentioning the PM and shown on the browser page.
    The graph pauses (human in the loop). Anti-fatigue (PRD F-21, R-15): ≤ 3 questions per PR, the
    rest batched; one daily digest per PM; expiry with default `WAIT`.
-2. The PM answers with an option number, a reaction or a dashboard button; a free-text reply is
+2. The PM answers with an option number, a reaction or a button on the page; a free-text reply is
    interpreted and confirmed back before anything is written. The answer is stored as a `Decision`.
 3. Deterministic action per decision: `FIX_CODE` → developer subtask with the exact change and
    evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, scheduler reminds;
@@ -468,12 +477,14 @@ the ledger, `0010` the counts of masked secrets, `0011` the status `NOT_VERIFIED
 ## 8. Cross-cutting concerns
 
 **Security** — webhook HMAC; OAuth with least-privilege scopes for Google (`drive.file` + Picker,
-ADR-0007) and Jira (week 16+); OAuth refresh tokens stored encrypted; until then Jira uses an API
+ADR-0007) and Jira (M7); OAuth refresh tokens stored encrypted; until then Jira uses an API
 token from the environment, read scope only for one GET per card (ADR-0021), plus the write scope
-from M5 for comments and subtasks (ADR-0026); the account sees only the checked projects; GitHub App
+from M7 for comments and subtasks (ADR-0028); the account sees only the checked projects; GitHub App
 installation tokens in production, fine-grained PAT only on the sandbox repo before week 23; JWT for
-the API; secrets from env / Secrets Manager; repositories never cloned; client code never executed
-on our infrastructure (AP-13); OWASP API Top 10 review at week 16. Built: before a diff or code goes
+the API (M7); secrets from env / Secrets Manager; repositories never cloned; client code never executed
+on our infrastructure (AP-13); OWASP API Top 10 review and threat model in M7. **Public URL (M6), before
+it opens** (ADR-0028): keys in Secrets Manager, an access code for every run that costs money, a daily cap
+on such runs, a billing alarm, cloud roles with only the rights they need. Built: before a diff or code goes
 to an LLM or an embedding provider, secret-store files are dropped and known secret formats masked
 (`domain/secret_filter.py`, PRD NFR-6); a `/drift` comment of an author without access is ignored
 before any background work, and a command line over 4,000 characters is not read.
@@ -487,7 +498,7 @@ filled in one pass, so text inserted for one placeholder is never searched for t
 prompt says that tagged blocks are data. The status gate (F-09) is the second line: an injected
 `DONE` without a grounded diff quote becomes `NEEDS_DECISION`. Regression case `cases/case6.diff`
 (injection in a code comment) from week 5; it is in the eval set too, more injection eval cases are
-planned; guardrails layer at week 17.
+planned; guardrails layer in M7.
 
 **Languages** — built: the code of a requirement is searched by its English text, so a Hebrew
 requirement finds English code (ADR-0025); Hebrew eval cases of extraction. Planned: language stored
@@ -495,13 +506,13 @@ per comment; prompts instruct to quote in the original language and explain in t
 language; Hebrew eval cases of drift.
 
 **Observability** — built: plain log lines, most of a webhook run's with its run id. Planned: JSON
-logs with `run_id`, `tenant_id`; Langfuse per LLM step (metadata by
-default, bodies behind a flag); OpenTelemetry → CloudWatch (Datadog cut 2026-12-13).
+logs with `run_id`, `tenant_id`; Langfuse per LLM step (M6; metadata by
+default, bodies behind a flag); OpenTelemetry → CloudWatch (M7; Datadog cut 2026-12-13).
 
 **Cost** — built: ledger per LLM call and per run for embeddings; extraction once per snapshot
 (AP-12); the exact check cache; the search query of a requirement made once (ADR-0025). Planned:
-budgets per PR and tenant (`budget_usd_per_pr` is read but not enforced), prompt caching, cascade at
-week 18. Short output formats; $30/month provider cap. Optional System One decision models (Jev,
+the budget per PR (M6; `budget_usd_per_pr` is read but not enforced), budgets per tenant, prompt caching
+and the cascade (M7). Short output formats; $30/month provider cap. Optional System One decision models (Jev,
 Laya, Ollama System One) as pre-filters before the LLM — relevance, comment noise, triage — never
 for the gate or security (ADR-0006).
 
@@ -511,7 +522,7 @@ the comment in one line; its webhook delivery can be sent again (a delivery is a
 its run finished; a live run refreshes its delivery every 5 minutes, and after 15 minutes without a
 refresh it counts as dead); one run per PR and one ingest per document at a time (ADR-0019).
 Planned: retries with backoff on every external call, SQS DLQ, idempotent jobs. **Writes to external
-systems are idempotent actions (planned with the tracker writes, M5).** Each action (subtask,
+systems are idempotent actions (planned with the tracker writes, M7).** Each action (subtask,
 tracker comment, document edit) gets a deterministic idempotency key, a hash of the decision id, the
 action kind and the target, and a row in `actions` with the state `pending` before the call. A
 successful call sets `done` with the external id; a timeout sets `unknown`, and a crash leaves the
@@ -537,7 +548,7 @@ crash can fall between the call and the second write.
 | Tests | `pytest`: unit → contract (recorded fixtures, no live LLM; planned) → integration (Postgres in Docker); `pytest -m eval` runs the eval set by hand | 3 (first unit tests) |
 | Architecture rule | `import-linter` | 8 |
 | Pre-commit | `pre-commit` (ruff, docs sync check) | planned |
-| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync on every push to `main` and every pull request (5); integration tests on a PostgreSQL service container, failing instead of skipping without it (7); types and import-linter (8); smoke eval gate on PRs that touch `prompts/` or `src/` (planned), full evals started by hand; deploy (22) | 5 / 22 |
+| CI / CD | GitHub Actions: lint, format, tests (no live LLM calls), docs sync on every push to `main` and every pull request (5); integration tests on a PostgreSQL service container, failing instead of skipping without it (7); types and import-linter (8); smoke eval gate on PRs that touch `prompts/` or `src/` (planned, 17), full evals started by hand; deploy (15) | 5 / 15 |
 | Commits / releases | Conventional Commits / SemVer tag per milestone | 2 / 4 |
 | Decisions | ADR per architectural decision | 2 |
 | Code conventions | ADR-0012: descriptive names, plain English, idiomatic Python, `logging` not `print` | 3 |
@@ -546,11 +557,11 @@ crash can fall between the call and the second write.
 
 ## 10. Evolution path — where each week's work lands
 
-**State (2026-12-24; plan rows follow PRD 2.22.0):** M2 is released (`v0.2.0`), M3 is in progress.
+**State (2026-12-25; plan rows follow PRD 2.23.0, ADR-0028):** M2 is released (`v0.2.0`), M3 is in progress.
 Built for M3 so far: webhook delivery states and the ingest lock, the Jira card as a source of
 requirements, the living checklist, mypy and import-linter in CI, the secret filter, the noise
 filter with `NOT_VERIFIED`, the check of a PR over the size cap on retrieved code, the eval harness
-with its first full run. Not built yet: the structural skip, the smoke eval gate, contract tests and
+with its first full run. Moved to M7: the structural skip, the smoke eval gate, contract tests and
 real labelled eval cases. The current flow file by file: [`FLOW.md`](FLOW.md).
 
 | Weeks | Milestone | Lands in |
@@ -561,21 +572,21 @@ real labelled eval cases. The current flow file by file: [`FLOW.md`](FLOW.md).
 | 5 | M2 | `.github/workflows/ci.yml` (ruff, pytest, docs sync); `domain/requirements.py` (ID assignment, `quote_key`, ADR-0014) + `ExtractedRequirement` + new extraction prompt version; one-pass prompt filling with neutralised closing tags (`application/prompt_loader.py`) + `cases/case6.diff`; first FastAPI routes in `entrypoints/api/`; `.prdrift.yml` parsing |
 | 6 | M2 | thin path without a database: `entrypoints/api/` webhook route (HMAC, delivery dedupe, `BackgroundTasks`, `Depends` / `APIRouter`); `application/ingest_webhook.py`; triggers + `/drift check`; linking via `.prdrift.yml` paths (read from the base branch); `adapters/vcs/github.py` (PR diff in one request, `406` → skip with a clear comment; one PR comment updated in place, `MISSING` in an open section of its own per OQ-9, PAT on a sandbox repo); exact cache in `data/`; database schema drafted on paper |
 | 7 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs (statuses with evidence, `pull_request_merges`, ADR-0016), ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` and `application/ingest_webhook.py` stop importing adapters (known violation since week 4); webhook deliveries and the exact cache move to tables; approval commands `/drift approve` / `/drift reject` and `prdrift approve` / `reject` (F-04): one decision per requirement, PR checks use the requirements in force only (ADR-0018); registered documents (F-48, ADR-0017): a name on `prdrift ingest`, `document:` entries in `.prdrift.yml`; one run per PR at a time (`adapters/storage/pull_request_locks.py`, ADR-0019); one visible PR comment, its id in `pull_request_comments` (ADR-0020); run history in `application/run_history.py`; cross-tenant test `tests/integration/test_postgres_tenant_isolation.py` (NFR-8). **Built** |
-| 8–9 | M3 | `adapters/retrieval/*` and the code search of `application/` (dense, a model per mode, ADR-0025, **built**), `domain/secret_filter.py` (**built**), `domain/diff.py` noise filter + `ignored_paths` applied to the changed-file list, diff assembled from per-file patches, `NOT_VERIFIED` for unread files (ADR-0015, **built**), `domain/skip.py` (not built); `domain/checklist.py` + `domain/checklist_markdown.py` (Markdown checklist from the CLI and inside the PR comment, F-45, **built**) |
-| 10–11 | M3 | `evals/` (two levels, **built**; more Hebrew and injection cases planned), contract tests in `tests/` (not built; unit tests exist since week 3), import-linter in CI (**built**) |
-| 12 | M4 | `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); `adapters/documents/diagrams.py` (Mermaid / PlantUML text diagrams, figure chunks, F-46); repository hygiene audit; README v1; `LICENSE` (FSL), history scan, rename to `prdrift`, repo public (ADR-0027) |
-| 13 | M5 | `adapters/trackers/jira.py` grows past one card: task, subtasks, comments, comment and subtask writes (ADR-0026); tool calling |
-| 14 | M5 | `agent/graph.py` with interrupts; `application/resolve_decision.py`; `domain/decisions.py`, `status.py`; conflicts; document version diff; `scheduler` (APScheduler) |
-| 15 | M5 | MCP (Jira MCP, `entrypoints/mcp_server.py` with `check_pr_drift` + `get_requirements_checklist`); `application/tests_manual.py`; `adapters/export/csv_*` |
-| 16 | M6 | day 1: Google platform spike (ADR-0007); auth (JWT, OAuth); `adapters/documents/gdocs.py` (read + comments) |
-| 17 | M6 | `adapters/observability/*`; guardrails |
-| 18 | M6 | `domain/triage.py` + cascade |
-| 19 | M6 | `infra/compose.yaml`; buffer for phase 2–3 overflow |
-| 20 | M7 | AWS account created now (ADR-0007), budget alarm, no NAT Gateway; AWS base; `adapters/storage/s3_files.py`; Postgres Row-Level Security on every tenant table + a non-owner app role; `domain/evidence.py` + `adapters/export/evidence_csv.py` / `evidence_markdown.py` (F-40) |
-| 21 | M7 | `entrypoints/lambda_ingress.py` (no DynamoDB), `adapters/queue/sqs.py`, EventBridge scheduler; interim dashboard in Streamlit; `domain/report.py` + `adapters/export/report_markdown.py` |
-| 22 | M7 | `adapters/llm/bedrock.py`; MCP server on AWS; CD |
-| 23 | M7 | GitHub App; the rest of the Jira adapter that M5 did not cover (ADR-0026) |
-| 24–30 | M8 | `web/`; `demo/` removed |
+| 8–9 | M3 | `adapters/retrieval/*` and the code search of `application/` (dense, a model per mode, ADR-0025, **built**), `domain/secret_filter.py` (**built**), `domain/diff.py` noise filter + `ignored_paths` applied to the changed-file list, diff assembled from per-file patches, `NOT_VERIFIED` for unread files (ADR-0015, **built**); `domain/checklist.py` + `domain/checklist_markdown.py` (Markdown checklist from the CLI and inside the PR comment, F-45, **built**) |
+| 10–11 | M3 | `evals/` (two levels, **built**), import-linter in CI (**built**) |
+| 12 | M3 → M5 | M3: cost per PR summed over eval runs, release `v0.3.0`. M4: `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; `LICENSE` (FSL), history scan, rename to `prdrift`, repo public (ADR-0027), release `v0.4.0`. M5 starts: `agent/graph.py` and `agent/tools.py` (`investigate`, read-only tools; its own ADR) |
+| 13 | M5 | human in the loop: LangGraph interrupts, `application/resolve_decision.py`, `domain/decisions.py`, `status.py`; the answers on the page in `demo/` |
+| 14 | M5 | `entrypoints/mcp_server.py` with `check_pr_drift` + `get_requirements_checklist`, run locally; release `v0.5.0` |
+| 14–15 | M6 | `infra/`: Dockerfile and `compose.yaml` (application + PostgreSQL); AWS account created now (ADR-0007, ADR-0028), budget alarm, no NAT Gateway; ECS Express Mode (Fargate), Secrets Manager; `.github/workflows/deploy.yml`; public URL with its minimum security (§8) |
+| 16 | M6 | `adapters/observability/langfuse.py`; the enforced budget per PR; retries and timeouts; release `v0.6.0` |
+| 17 | M7 | smoke eval gate in CI (`.github/workflows/evals.yml`); real, Hebrew and injection eval cases; contract tests in `tests/contract/` |
+| 18 | M7 | full security pass: `docs/THREAT_MODEL.md`, guardrails, JWT, API keys and roles; security checks in CI |
+| 19 | M7 | token economy: `domain/skip.py`, prompt caching, `domain/triage.py` + cascade |
+| 20 | M7 | `adapters/trackers/jira.py` grows past one card: task, subtasks, comments, comment and subtask writes (ADR-0026); questions and conflicts; `application/tests_manual.py`, `adapters/export/csv_*` |
+| 21 | M7 | first the Google platform spike (ADR-0007); OAuth; `adapters/documents/gdocs.py` (read + comments); document version diff; `scheduler` (APScheduler) |
+| 22 | M7 | `entrypoints/worker.py`, `entrypoints/lambda_ingress.py` (no DynamoDB), `adapters/queue/sqs.py`, `adapters/storage/s3_files.py`, EventBridge scheduler; `adapters/llm/bedrock.py`; MCP server on AWS; OpenTelemetry; Postgres Row-Level Security on every tenant table + a non-owner app role |
+| 23 | M7 | GitHub App; `domain/report.py` + `adapters/export/report_markdown.py`; `domain/evidence.py` + `adapters/export/evidence_csv.py` / `evidence_markdown.py` (F-40); when there is room: `adapters/documents/diagrams.py` (F-46), repository hygiene audit; release `v0.7.0` |
+| 24–30 | M8 | improvements from interviews and evals; `web/` (one React screen) only if job adverts ask for it; release `v1.0.0` |
 
 ---
 
@@ -587,7 +598,8 @@ semantic cache (ADR-0003 §4); three model tiers; Kubernetes; fine-tuning; hybri
 and a reranker (measured and rejected, ADR-0025); a search over PRD sections (removed, ADR-0023).
 Prototype excludes Confluence/Notion, mutation testing at scale (PRD NG-9). Cut 2026-12-13 (PRD
 2.21.0): Asana and PRD write-back (Later), Datadog, DynamoDB, draw.io / SVG / vision diagram
-transcription, PydanticAI and LlamaIndex comparisons.
+transcription, PydanticAI and LlamaIndex comparisons. Later since 2026-12-22 (ADR-0028): the full Next.js
+dashboard. Not used: AWS App Runner (closed to new customers).
 
 ---
 

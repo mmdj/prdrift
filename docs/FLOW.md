@@ -143,7 +143,7 @@ The request carries requirements and diff as text, never a file path (path trave
 Flow A and Flow C are not called: the caller sends requirements that `prdrift ingest` stored.
 At startup, `lifespan()` builds the default client once (`make_llm_client(get_settings().llm_provider)`,
 that is `PRDRIFT_LLM_PROVIDER`): an unknown provider, a bad timeout or a missing key for the default
-provider stops the server before the first request. There is no authentication until PRD F-27 (M6): run on 127.0.0.1 only. The webhook route is
+provider stops the server before the first request. There is no authentication until PRD F-27 (M7): run on 127.0.0.1 only. The webhook route is
 signed instead: `application/ingest_webhook.py` holds `verify_github_signature()` and the check
 itself, and `application/webhook_events.py` the payload models, because the planned Lambda ingress
 will reuse them. It answers 202 to every delivery it does not act on, because GitHub counts any

@@ -1,6 +1,8 @@
 # ADR-0011 — Diagrams in the source PRD as figure transcripts
 
-**Date:** 2026-09-30 · **Status:** accepted · **PRD:** 2.6.0 (F-46, R-16)
+**Date:** 2026-09-30 · **Status:** accepted · **PRD:** 2.6.0 (F-46, R-16) ·
+**Amended:** 2026-12-25 (milestones: text diagrams at M7, ADR-0028; draw.io / SVG and images Later since
+PRD 2.21.0)
 
 ## Context
 

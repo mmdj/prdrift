@@ -356,7 +356,7 @@ revision `0002`).
 
   The check then runs, and the comment starts with the ids that were decided; an id that has this
   decision already is not stored again. At M2 anyone with
-  access to the repository (owner, member, collaborator) may decide; roles come at M6. A comment
+  access to the repository (owner, member, collaborator) may decide; roles come at M7. A comment
   from anyone else does nothing, and `triggers.comment_command: false` turns every comment command
   off.
 

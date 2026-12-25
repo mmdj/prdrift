@@ -270,7 +270,7 @@ class SnapshotRow(Base):
     source_hash: Mapped[str]
     # Hash of the Markdown: "extract again?" (F-02).
     content_hash: Mapped[str]
-    # Revision id from Google Docs and similar sources (M6); NULL for files.
+    # Revision id from Google Docs and similar sources (M7); NULL for files.
     source_revision: Mapped[str | None]
     markdown: Mapped[str]
     # Lists of Anchor and DocComment (domain/models.py) as JSON.

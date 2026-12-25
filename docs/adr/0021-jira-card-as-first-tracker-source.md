@@ -1,6 +1,6 @@
 # ADR-0021 — Jira is the first tracker PRDrift reads task text from: one card, read only
 
-**Date:** 2026-11-28 · **Status:** accepted, scope amended by ADR-0026 (the stopgap is replaced in M5) · **PRD:** 2.17.0 (F-05, F-06, F-35, R-17) ·
+**Date:** 2026-11-28 · **Status:** accepted, scope amended by ADR-0026 (Jira is the first full tracker) and ADR-0028 (the stopgap is replaced in M7) · **PRD:** 2.17.0 (F-05, F-06, F-35, R-17) ·
 **Related:** ADR-0017 (registered documents), ADR-0018 (per-requirement decisions),
 ADR-0014 (requirement identity by `quote_key`)
 

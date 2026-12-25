@@ -1,7 +1,8 @@
 # ADR-0004 — Source PRD as the main input, canonical snapshot, product-manager decision loop
 
 **Date:** 2026-09-24 · **Status:** accepted · **PRD:** 2.0.0 · **Amended by:** ADR-0007 (decision 5,
-Google Docs write-back)
+Google Docs write-back), ADR-0026 (decision 6: Jira first), ADR-0028 (decision 7: phases group features,
+they no longer set the order of work)
 
 ## Context
 

@@ -1,7 +1,8 @@
 # ADR-0007 — Platform limits: Google Docs write-back and scopes, AWS account timing
 
 **Date:** 2026-09-24 · **Status:** accepted · **Amends:** ADR-0004 decision 5 · **PRD:** 2.2.0 ·
-**Amended:** 2026-11-26, 2026-11-28 (decision 1: revision check on the edit)
+**Amended:** 2026-11-26, 2026-11-28 (decision 1: revision check on the edit), 2026-12-25 (decisions 3
+and 4: new dates and the container service, ADR-0028)
 
 ## Context
 
@@ -36,10 +37,15 @@ A pre-mortem on 2026-09-24 checked platform facts that the PRD 2.0 design depend
 2. **Google access** uses the `drive.file` scope with Google Picker (the user selects each file), not
    the restricted `drive` scope. The OAuth app is published (not left in Testing) before any demo.
 3. A **Google platform spike on day 1 of week 16** verifies these facts in code before the rest of
-   the Google work starts.
+   the Google work starts. **Amendment 2026-12-25 (ADR-0028):** the Google work moved to M7; the spike
+   is still its first step.
 4. The **AWS account is created at week 20**, not earlier, so the 6-month free plan covers weeks
    20–30 and the start of the job search; a budget alarm is set on day one; no NAT Gateway; resources
    are stopped when idle; before month 6 the owner decides between upgrading and tearing down.
+   **Amendment 2026-12-25 (ADR-0028):** the account is created in the middle of January 2027, when the
+   cloud work starts (M6), so the free plan ends in the middle of July 2027 or when its credits run out.
+   The container service is Amazon ECS Express Mode on Fargate: AWS App Runner, named in the first
+   plan, is closed to new customers since 30.04.2026.
 
 ## Consequences
 

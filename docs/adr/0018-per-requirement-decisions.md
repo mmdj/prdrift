@@ -1,7 +1,9 @@
 # ADR-0018 — Requirements are approved one by one; a decision follows the requirement's content
 
 **Date:** 2026-11-21 · **Status:** accepted · **PRD:** 2.14.0 (F-04, F-03) ·
-**Related:** ADR-0014 (requirement ids by `quote_key`), ADR-0017 (registered documents)
+**Related:** ADR-0014 (requirement ids by `quote_key`), ADR-0017 (registered documents) ·
+**Amended by:** ADR-0028 (2026-12-25: correcting the wording and deferring come at M5, the notification in
+the tracker at M7)
 
 ## Context
 

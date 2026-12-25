@@ -108,7 +108,7 @@ Indexes: PK only. Queries: none beyond the FKs.
 | `source_name` | `text NOT NULL` | File name, for people |
 | `source_hash` | `text NOT NULL` (sha256) | Hash of the original bytes: "convert again?" (F-02) |
 | `content_hash` | `text NOT NULL` (sha256) | Hash of the Markdown: "extract again?" (F-02) |
-| `source_revision` | `text NULL` | Revision id from Google Docs etc. (M6); `NULL` for files |
+| `source_revision` | `text NULL` | Revision id from Google Docs etc. (M7); `NULL` for files |
 | `markdown` | `text NOT NULL` | The snapshot itself |
 | `anchors` | `jsonb NOT NULL` | List of `Anchor` (`domain/models.py`) |
 | `comments` | `jsonb NOT NULL` | List of `DocComment`; see difference D-2 |
@@ -255,7 +255,7 @@ One row per run × linked document: which approved set the PR was checked agains
 - A status whose requirement is not in the checked set is not stored: a requirement accepted
   earlier that the newest extraction lost (ADR-0018) is checked with its accepted content, but it
   has no row in that set for the pinned key. Logged at INFO; its history waits for
-  `requirement_matches` (M5).
+  `requirement_matches` (M7).
 - `INDEX (tenant_id, requirement_id)` — query: *history of one requirement across PRs* (ADR-0016
   feature state, together with `pull_request_merges`, see "What waits").
 - Built 2026-11-30, no new column: the living checklist reads the latest statuses of a document
@@ -402,7 +402,7 @@ later (ADR-0018).
 | `requirement_set_id` | `bigint NOT NULL`, FK `(tenant_id, requirement_set_id)` | The set the person saw: which version they decided on |
 | `quote_key` | `text NOT NULL` (sha256) | Identity of the requirement across versions |
 | `content_hash` | `text NOT NULL` (sha256) | What a check is sent: text, quote, category, flags, phase; not the id, not the anchor |
-| `decision` | `text NOT NULL` CHECK `IN ('accepted', 'not_a_requirement')` | Later values (defer to a phase, corrected wording) come at M4 |
+| `decision` | `text NOT NULL` CHECK `IN ('accepted', 'not_a_requirement')` | Later values (defer to a phase, corrected wording) come at M5 |
 | `requirement` | `jsonb NOT NULL` | The requirement exactly as decided, for the audit and the "before" of a reworded one |
 | `decided_by` | `text NOT NULL` | GitHub login (`/drift approve`, `/drift reject`) or the user of the computer (`prdrift approve`) |
 | `decided_at` | `timestamptz NOT NULL` | |
@@ -594,7 +594,7 @@ erDiagram
 | # | §7 says | This draft | Why |
 |---|---|---|---|
 | D-1 | `response_cache` | `check_cache`, key parts as columns | The name the code uses (`check_cache/`); columns make invalidation by prompt or model one `DELETE` |
-| D-2 | `doc_comments` table with embedding | `snapshots.comments` JSONB | Nothing reads one comment on its own before M5 (conflicts), and nothing embeds comments yet. A table now = columns with no product behind them (AP-4) |
+| D-2 | `doc_comments` table with embedding | `snapshots.comments` JSONB | Nothing reads one comment on its own before M7 (conflicts), and nothing embeds comments yet. A table now = columns with no product behind them (AP-4) |
 | D-3 | `snapshots`: "file key" | Markdown in a `text` column | No S3 before M7. A snapshot is tens of KB; Postgres stores it compressed (TOAST) |
 | D-4 | `source_documents`: name, kind, location, feature | + `repository_id` for `prd:` files, + `next_requirement_number`; no `location`, no `feature` | `prd:` files stay supported (ADR-0017). The counter makes "never reused" safe under two parallel ingests (ADR-0014). `location` arrives with Drive links (M6), `features` with the tracker (M5) |
 | D-5 | `analysis_runs`, `requirement_statuses`, `findings` | + `run_document_checks`; `findings` waits | One PR is checked against several documents; statuses need to know which approved set they belong to, and the cache hit is per document. Undocumented behaviour stays a JSON list until `findings` gets evidence and confidence |
@@ -611,21 +611,22 @@ erDiagram
 
 | Table or column | When | Trigger |
 |---|---|---|
-| `features` | M5 | tracker link |
-| `doc_comments`, `tracker_comments` | M5 | conflicts |
-| `requirement_matches` | M5 | PM-confirmed match when the quote changed |
+| `features` | M7 | tracker link |
+| `doc_comments`, `tracker_comments` | M7 | conflicts |
+| `requirement_matches` | M7 | PM-confirmed match when the quote changed |
 | `findings` | not planned in a milestone yet | evidence + confidence + tier |
 | `jobs` | M7 | SQS worker |
-| `conflicts`, `clarification_requests`, `decisions`, `actions` | M5 | decision loop |
-| `checklist_ticks` | M8 | manual ticks of F-45; the checklist built in M3 needs no table |
-| `test_cases` | M5 | |
-| `figure_transcripts` | M4 | F-46 |
+| `clarification_requests`, `decisions` | M5 | decision loop on the browser page |
+| `conflicts`, `actions` | M7 | tracker comments and writes |
+| `checklist_ticks` | Later | manual ticks of F-45; the checklist built in M3 needs no table |
+| `test_cases` | M7 | |
+| `figure_transcripts` | M7 | F-46 |
 | `code_chunks`, `snapshot_sections` | none | code and its vectors live in memory for one run (decision 2 in §6); the PRD sections had a table until revision `0015`. A table with vectors that comes later keeps model name and revision next to each one (ADR-0022) |
 | `feedback_signals` | M7 (GitHub App) | acceptance |
 | `tenants.retain_diff`, `allowed_providers`, `tenant_llm_credentials` | when a tenant needs them | ADR-0003 §7.4, §7.6, §7.7 |
 | Budget columns | M6 | PRD budget per PR |
 | `repositories.installation_id` | M7 (GitHub App) | |
-| Users, auth | M6 | JWT, OAuth |
+| Users, auth | M7 | JWT, OAuth |
 | Row-Level Security policies + app database role | M7, before a second tenant | decision 3 in §6 |
 
 ---
