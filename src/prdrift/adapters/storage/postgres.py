@@ -685,7 +685,7 @@ class RunDocumentCheckRow(Base):
     cache_key: Mapped[str]
     # True when the check came from the exact cache: no LLM call for this document.
     from_cache: Mapped[bool]
-    # A list of strings; it becomes rows of a findings table when findings get evidence (M3).
+    # A list of strings; it becomes rows of a findings table when findings get evidence (planned).
     undocumented_behaviour: Mapped[list[str]] = mapped_column(JSONB(none_as_null=True))
     # For a PR over the size cap: by req_id, the chunks each requirement was checked on, as
     # hashes, places and scores, never code (NFR-7). NULL for a check of the whole diff.

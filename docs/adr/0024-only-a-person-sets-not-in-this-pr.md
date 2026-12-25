@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-08 · **Status:** accepted · **PRD:** 2.20.0 (F-08, F-11, flow B, OQ-9) ·
 **Related:** ADR-0016 (feature state from merged evidence), ADR-0015 (`NOT_VERIFIED`),
-ADR-0022 (embedding model), OQ-14 (merge gate), OQ-15 (phases of one feature)
+ADR-0022 (embedding model), OQ-14 (merge gate), OQ-15 (phases of one feature) ·
+**Amended by:** ADR-0028 (2026-12-25: phases of one feature, OQ-15, are decided at M7, not M5)
 
 ## Context
 

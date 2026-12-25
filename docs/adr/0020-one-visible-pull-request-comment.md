@@ -2,7 +2,8 @@
 
 **Date:** 2026-11-22 · **Status:** accepted · **PRD:** 2.15.0 (F-14) ·
 **Related:** ADR-0019 (one run per PR), `docs/db_schema_draft.md` §2.14 ·
-**Amended by:** ADR-0010 (2026-11-30: the checklist section is left out of the result fingerprint)
+**Amended by:** ADR-0010 (2026-11-30: the checklist section is left out of the result fingerprint),
+ADR-0028 (2026-12-25: the merge gate, OQ-14, is decided at M7, not M5)
 
 ## Context
 

@@ -159,8 +159,8 @@ def find_status_problems(
     deleted line, because deleting the right code breaks a requirement too.
     A code quote may leave out lines in the middle (is_code_quote_in_diff).
     Known limit: a very short quote such as "=" is found almost anywhere. Checks of file paths and
-    line ranges come in M3 (F-09). Code is compared with the same normalise_quote() as PRD text, so
-    paired "_" or "*" around a name are ignored too: "self.rate" is found in "self._rate_".
+    line ranges are planned (M7, F-09). Code is compared with the same normalise_quote() as PRD
+    text, so paired "_" or "*" around a name are ignored too: "self.rate" is found in "self._rate_".
     """
     known_ids = {requirement.req_id for requirement in requirements}
     whole_diff_code = remove_diff_markers(diff)

@@ -141,6 +141,7 @@ the table), `get_delivery_log()` (webhook route), `get_llm_client_factory()` (`m
 `tests/conftest.py` clears the overrides and the settings cache around every test.
 The request carries requirements and diff as text, never a file path (path traversal), so
 Flow A and Flow C are not called: the caller sends requirements that `prdrift ingest` stored.
+Without the PRD text this route cannot find ungrounded requirements: the caller leaves them out.
 At startup, `lifespan()` builds the default client once (`make_llm_client(get_settings().llm_provider)`,
 that is `PRDRIFT_LLM_PROVIDER`): an unknown provider, a bad timeout or a missing key for the default
 provider stops the server before the first request. There is no authentication until PRD F-27 (M7): run on 127.0.0.1 only. The webhook route is

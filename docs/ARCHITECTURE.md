@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
-**Version:** 2.19.0 · **Date:** 2026-12-25 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.0 (what and why) ·
+**Version:** 2.19.1 · **Date:** 2026-12-25 · **Status:** accepted (target architecture)
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.1 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at the end of the project (week 30, May 2027)**
@@ -21,7 +21,7 @@ structure. Deviations need an ADR (see §12). "Source PRD" = the client's requir
 | AP-5 | **All external text is untrusted input** | Source PRD, tracker comments, PR diff and description never decide which tool is called | ADR-0003 §7.9 |
 | AP-6 | **Tenant isolation by construction** | `tenant_id` in every table, cache key and query | ADR-0003 §7.2 |
 | AP-7 | **Idempotency at every entry** | Same webhook delivery, same document revision, same PR head → processed and billed once | ADR-0003 §5 |
-| AP-8 | **Grounded output only** | Every status and question quotes the source PRD and/or diff: each quoted line verbatim, lines in the middle of a code quote may be left out or written as `...`; code verifies the quotes | ADR-0003 §3.2 |
+| AP-8 | **Grounded output only** | Every status and question quotes the source PRD and/or diff: each quoted line verbatim, lines in the middle of a code quote may be left out or written as `...`; code verifies the quotes (`POST /v1/checks` only the diff quote: it gets no PRD text) | ADR-0003 §3.2 |
 | AP-9 | **Evals are the regression gate** | Prompt, model, retrieval or policy changes are judged by the eval report | PRD §12 |
 | AP-10 | **Twelve-factor configuration** | Config and secrets from the environment; nothing secret in the repo | 12factor.net |
 | AP-11 | **Humans decide disputed truth** | The system detects and asks; the PM decides; the decision is stored and executed. Writes to documents and trackers are drafts, comments or AI-marked tracked changes (tracked changes: Later, PRD F-29) | ADR-0004 |
@@ -384,7 +384,7 @@ are planned.
 
 Planned, nothing of this flow is built yet. M5 builds it without a tracker: the question is shown on the
 browser page, the person answers there, and the check goes on; the actions are `DEFER(n)` and `WAIT`. Tracker
-comments, subtasks, conflicts, the digest and the limits come in M7 (ADR-0028). Until the rules of phases
+comments, subtasks, conflicts, the digest, reminders and the limits come in M7 (ADR-0028). Until the rules of phases
 are decided (PRD OQ-15, M7), a deferred requirement is not checked until a person brings it back by hand.
 
 1. A conflict or ambiguity creates a `ClarificationRequest`: every quote, a link per source,
@@ -394,7 +394,7 @@ are decided (PRD OQ-15, M7), a deferred requirement is not checked until a perso
 2. The PM answers with an option number, a reaction or a button on the page; a free-text reply is
    interpreted and confirmed back before anything is written. The answer is stored as a `Decision`.
 3. Deterministic action per decision: `FIX_CODE` → developer subtask with the exact change and
-   evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, scheduler reminds;
+   evidence; `DEFER(n)` → requirement phase set; `WAIT` → item blocked, the scheduler reminds (M7);
    `CHANGE_PRD` → in the prototype the PM edits the original and flow A picks up the new
    version; an AI-marked edit is Later (PRD F-29, cut 2026-12-13). Its design: a `docx_writer`
    tracked change authored "PRDrift (AI)", or for Google Docs a

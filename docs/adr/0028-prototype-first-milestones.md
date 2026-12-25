@@ -5,8 +5,8 @@
 F-37, F-45, F-46, F-48) ·
 **Amends:** ADR-0004 (decision 7: phases), ADR-0007 (decisions 3 and 4: when the Google spike and the
 AWS account come), ADR-0010, ADR-0011 and ADR-0018 (milestones of the views, of text diagrams and of
-the later approval steps), ADR-0021 and ADR-0026 (Jira stays the first tracker, writing to it moves to
-M7) · **Related:** ADR-0027 (public repository)
+the later approval steps), ADR-0020 and ADR-0024 (the merge gate and the phases of one feature are
+decided at M7), ADR-0021 and ADR-0026 (Jira stays the first tracker, writing to it moves to M7) · **Related:** ADR-0027 (public repository)
 
 ## Context
 

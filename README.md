@@ -96,6 +96,8 @@ uv run --env-file .env uvicorn prdrift.entrypoints.api.app:app
 Open <http://127.0.0.1:8000/docs> for the interactive documentation. `GET /health` returns the
 version; `POST /v1/checks` takes requirements (the JSON that `ingest` saves under `data/`) and a
 diff, both **as text**, never as file paths, and returns the statuses, the run id, tokens and cost.
+It gets no PRD text, so it cannot check that a requirement's quote is in the PRD: leave out the
+requirements that `ingest` printed as `ungrounded`.
 With a requirement from the demo PRD:
 
 ```bash
