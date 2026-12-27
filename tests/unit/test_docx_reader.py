@@ -4,8 +4,8 @@ from pathlib import Path
 
 import docx
 import pytest
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
 
 from prdrift.adapters.documents import docx_reader
 from prdrift.adapters.documents.docx_reader import read_docx_snapshot
@@ -306,3 +306,242 @@ def test_main_works_when_stdout_is_not_a_real_file(
     docx_reader.main()
 
     assert "Anchors:" in output.getvalue()
+
+
+# Exported from Google Docs: a table, a drop-down (an inline content control), a text box, a comment
+# and a paragraph moved in the "Suggesting" mode. The author name in it is invented.
+GOOGLE_DOCS_FILE = Path(__file__).parents[1] / "fixtures" / "google_docs_elements.docx"
+
+# The tests below build the XML by hand after the Word format: Google Docs writes neither a control
+# around whole paragraphs nor <w:moveFrom>.
+NAMESPACES = (
+    nsdecls("w", "wp", "a")
+    + ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+    + ' xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"'
+    + ' xmlns:v="urn:schemas-microsoft-com:vml"'
+)
+HINT_MARK = "<w:showingPlcHdr/>"
+CONTENTS_MARK = (
+    '<w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj>'
+)
+
+
+def make_run(text: str) -> str:
+    return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def make_paragraph(text: str) -> str:
+    return f"<w:p>{make_run(text)}</w:p>"
+
+
+def make_control(content: str, properties: str = "") -> str:
+    return f"<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+
+
+def make_cell(content: str) -> str:
+    return f"<w:tc>{content}</w:tc>"
+
+
+def make_text_box(*texts: str) -> str:
+    """Return a run with a text box as Word stores it: the same text for new and old versions."""
+    box = "".join(make_paragraph(text) for text in texts)
+    box = f"<w:txbxContent>{box}</w:txbxContent>"
+    return (
+        '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline>'
+        '<wp:docPr id="1" name="Text Box 1"/><a:graphic><a:graphicData uri="shape">'
+        f"<wps:wsp><wps:txbx>{box}</wps:txbx></wps:wsp>"
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>"
+        f"<mc:Fallback><w:pict><v:textbox>{box}</v:textbox></w:pict></mc:Fallback>"
+        "</mc:AlternateContent></w:r>"
+    )
+
+
+def read_lines_of_body(tmp_path: Path, body_xml: str) -> list[str]:
+    """Save a document with this XML between two plain paragraphs and return its snapshot blocks."""
+    document = docx.Document()
+    document.add_paragraph("Before.")
+    last_paragraph = document.add_paragraph("After.")
+    for element in parse_xml(f"<w:body {NAMESPACES}>{body_xml}</w:body>"):
+        last_paragraph._p.addprevious(element)
+    path = tmp_path / "prd.docx"
+    document.save(str(path))
+    return read_docx_snapshot(path).markdown.strip().split("\n\n")
+
+
+def test_file_exported_from_google_docs():
+    snapshot = read_docx_snapshot(GOOGLE_DOCS_FILE)
+    assert snapshot.markdown.strip().split("\n\n") == [
+        "[Order discounts]",
+        "{Orders of 100 or more get a 10% discount.}",
+        "| [The receipt shows the discount.] |",
+        # The chosen value of a drop-down.
+        "The discount is capped at 50",
+        # A text box: once, and without "[Figure: ...]".
+        "[Discounts] do not add up ]",
+        # Moved out of the table: only in the new place.
+        "Staff accounts never get the discount.",
+    ]
+    # The comment points to the paragraph it was written on; the text itself does not change.
+    comment = snapshot.comments[0]
+    assert (comment.author, comment.text, comment.anchor_id) == ("Anna", "let's do 15%", "p-0002")
+
+
+@pytest.mark.parametrize(
+    ("body_xml", "expected_blocks"),
+    [
+        pytest.param(
+            make_control(make_paragraph("Rule 1.") + make_paragraph("Rule 2.")),
+            ["Rule 1.", "Rule 2."],
+            id="whole paragraphs",
+        ),
+        pytest.param(
+            make_control(make_paragraph("Rule 1.") + make_control(make_paragraph("Rule 2."))),
+            ["Rule 1.", "Rule 2."],
+            id="nested controls",
+        ),
+        pytest.param(
+            f"<w:p>{make_run('The cap is ')}{make_control(make_run('50'))}{make_run('.')}</w:p>",
+            ["The cap is 50."],
+            id="words inside a paragraph",
+        ),
+        pytest.param(
+            make_control(f"<w:tbl><w:tr>{make_cell(make_paragraph('Rule 1.'))}</w:tr></w:tbl>"),
+            ["| Rule 1. |"],
+            id="whole table",
+        ),
+        pytest.param(
+            "<w:tbl>"
+            + make_control(f"<w:tr>{make_cell(make_paragraph('Row in a control'))}</w:tr>")
+            + f"<w:tr>{make_cell(make_paragraph('R-1'))}"
+            + make_control(make_cell(make_paragraph("Cell in a control")))
+            + make_cell(make_control(make_paragraph("Text in a control")))
+            + "</w:tr></w:tbl>",
+            ["| Row in a control |", "| R-1 | Cell in a control | Text in a control |"],
+            id="table row, cell and cell text",
+        ),
+        pytest.param(
+            make_control(make_paragraph("\u05d4\u05e0\u05d7\u05d4 \u05e2\u05d3 50.")),
+            ["\u05d4\u05e0\u05d7\u05d4 \u05e2\u05d3 50."],
+            id="Hebrew text",
+        ),
+        pytest.param(make_control(""), [], id="control with no content"),
+        pytest.param(make_control("<w:p/>"), [], id="control with an empty paragraph"),
+        pytest.param("<w:sdt/>", [], id="control with no parts"),
+    ],
+)
+def test_text_in_a_content_control_is_read(tmp_path, body_xml, expected_blocks):
+    assert read_lines_of_body(tmp_path, body_xml) == ["Before.", *expected_blocks, "After."]
+
+
+def test_heading_and_anchor_inside_a_control(tmp_path):
+    document = docx.Document()
+    heading = document.add_heading("Discounts", level=1)  # paragraph 0
+    rule = document.add_paragraph("The cap is 50.", style="List Bullet")  # paragraph 1
+    document.add_comment(rule.runs, text="Shekels?", author="Anna")
+    control = parse_xml(f"<w:sdt {NAMESPACES}><w:sdtContent/></w:sdt>")
+    heading._p.addprevious(control)
+    control[0].extend([heading._p, rule._p])
+    path = tmp_path / "prd.docx"
+    document.save(str(path))
+
+    snapshot = read_docx_snapshot(path)
+
+    assert snapshot.markdown == "# Discounts\n\n- The cap is 50.\n"
+    assert snapshot.anchors[1].heading_path == ("Discounts",)
+    assert snapshot.comments[0].anchor_id == "p-0001"
+
+
+def test_hint_of_a_control_nobody_filled_in_is_not_read(tmp_path):
+    hint = "Click or tap here to enter text."
+    body_xml = (
+        make_control(make_paragraph(hint), HINT_MARK)
+        + f"<w:p>{make_run('Owner: ')}{make_control(make_run(hint), HINT_MARK)}</w:p>"
+        # The cell stays, empty: without it the next cell would move one column to the left.
+        + f"<w:tbl><w:tr>{make_control(make_cell(make_paragraph(hint)), HINT_MARK)}"
+        + f"{make_cell(make_paragraph('Rule 1.'))}</w:tr></w:tbl>"
+        # The mark can be there and switched off.
+        + make_control(make_paragraph("Rule 2."), '<w:showingPlcHdr w:val="0"/>')
+    )
+    assert read_lines_of_body(tmp_path, body_xml) == [
+        "Before.",
+        "Owner:",
+        "|  | Rule 1. |",
+        "Rule 2.",
+        "After.",
+    ]
+
+
+def test_automatic_table_of_contents_is_not_read(tmp_path):
+    body_xml = make_control(make_paragraph("1. Discounts 3"), CONTENTS_MARK)
+    assert read_lines_of_body(tmp_path, body_xml) == ["Before.", "After."]
+
+
+def test_cover_page_is_read(tmp_path):
+    # Word marks a cover page the same way as a table of contents, only with another gallery name.
+    cover_mark = '<w:docPartObj><w:docPartGallery w:val="Cover Pages"/></w:docPartObj>'
+    body_xml = make_control(make_paragraph("Applies to all shops."), cover_mark)
+    assert read_lines_of_body(tmp_path, body_xml) == ["Before.", "Applies to all shops.", "After."]
+
+
+def test_moved_text_is_read_only_in_its_new_place(tmp_path):
+    moved = make_run("Moved rule.")
+    body_xml = (
+        f'<w:p><w:moveFrom w:id="1" w:author="Anna">{moved}</w:moveFrom></w:p>'
+        + make_paragraph("Rule 1.")
+        + f'<w:p><w:moveTo w:id="2" w:author="Anna">{moved}</w:moveTo></w:p>'
+    )
+    assert read_lines_of_body(tmp_path, body_xml) == ["Before.", "Rule 1.", "Moved rule.", "After."]
+
+
+def test_text_box_is_read_once_and_apart_from_the_text_around(tmp_path):
+    box = make_text_box("Box 1.", "Box 2.")
+    body_xml = (
+        f"<w:p>{make_run('Left.')}{box}{make_run('Right.')}</w:p>"
+        f"<w:tbl><w:tr>{make_cell(f'<w:p>{box}</w:p>')}</w:tr></w:tbl>"
+    )
+    assert read_lines_of_body(tmp_path, body_xml) == [
+        "Before.",
+        "Left. Box 1. Box 2. Right.",
+        "| Box 1. Box 2. |",
+        "After.",
+    ]
+
+
+def make_drawing(name: str, content: str) -> str:
+    """Return a paragraph with one drawing: a shape or a group of shapes."""
+    return (
+        f'<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="{name}"/><a:graphic>'
+        f'<a:graphicData uri="drawing">{content}</a:graphicData>'
+        "</a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+
+
+def test_group_of_shapes_keeps_its_figure_placeholder(tmp_path):
+    box = f"<w:txbxContent>{make_paragraph('Client')}</w:txbxContent>"
+    shape = f"<wps:wsp><wps:txbx>{box}</wps:txbx></wps:wsp>"
+    body_xml = make_drawing("Group 1", f"<wpg:wgp>{shape}</wpg:wgp>")
+    assert read_lines_of_body(tmp_path, body_xml) == [
+        "Before.",
+        "[Figure: Group 1 — not transcribed] Client",
+        "After.",
+    ]
+
+
+def test_shape_without_text_keeps_its_figure_placeholder(tmp_path):
+    body_xml = make_drawing("Arrow 1", "<wps:wsp/>")
+    assert read_lines_of_body(tmp_path, body_xml) == [
+        "Before.",
+        "[Figure: Arrow 1 — not transcribed]",
+        "After.",
+    ]
+
+
+def test_fallback_is_read_when_the_main_copy_has_no_text(tmp_path):
+    # Word stores some emoji this way: a character code for new versions, the text for old ones.
+    body_xml = (
+        f"<w:p>{make_run('Status: ')}<w:r><mc:AlternateContent>"
+        '<mc:Choice Requires="w16se"/><mc:Fallback><w:t>\u2705</w:t></mc:Fallback>'
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    assert read_lines_of_body(tmp_path, body_xml) == ["Before.", "Status: \u2705", "After."]
