@@ -47,7 +47,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # is a mistake: it stops the server here, not every delivery with a 500.
     config.read_optional_jira_settings()
     # The code search too: an unknown PRDRIFT_CODE_SEARCH_MODE, or the paid mode without
-    # PRDRIFT_VOYAGE_API_KEY, stops the server here, not the first PR it checks.
+    # PRDRIFT_VOYAGE_API_KEY or without a known price for its model, stops the server here, not the
+    # first PR it checks.
     check_code_search_settings()
     # And the chunks each requirement gets on a PR over the size cap: anything but 1 to 45 in
     # PRDRIFT_CHUNKS_PER_REQUIREMENT stops the server here.

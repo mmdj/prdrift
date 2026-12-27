@@ -1,4 +1,4 @@
-"""Money cost of one LLM call, from its token counts. Pure: no I/O, no SDK."""
+"""Money cost of LLM calls and embeddings, from their token counts. Pure: no I/O, no SDK."""
 
 from pydantic import BaseModel
 
@@ -12,6 +12,9 @@ TOKENS_PER_MILLION = 1_000_000
 # the model we run as "gemma4:cloud" and "gpt-oss:20b" the one we run as "gpt-oss:20b-cloud". The
 # same model costs the same through Ollama's native API ("ollama") and its OpenAI-compatible one
 # ("ollama-openai"). Ollama's cheaper cached-input price is ignored, so the cost is an upper bound.
+# Voyage AI: price checked on 2026-12-27 at https://docs.voyageai.com/docs/pricing. An embedding
+# has no output tokens, so its output price is 0. The first 200 million tokens of an account are
+# free; we do not know how many are left, so the cost is the list price, an upper bound too.
 PRICES_USD_PER_MILLION_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
     ("anthropic", "claude-opus-5-5"): (4.00, 20.00),
     ("anthropic", "claude-sonnet-5-5"): (2.00, 10.00),
@@ -20,6 +23,7 @@ PRICES_USD_PER_MILLION_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
     ("ollama-openai", "gemma4:cloud"): (0.14, 0.40),
     ("ollama", "gpt-oss:20b-cloud"): (0.07, 0.30),
     ("ollama-openai", "gpt-oss:20b-cloud"): (0.07, 0.30),
+    ("voyage", "voyage:voyage-4"): (0.06, 0.0),
 }
 
 # Providers whose every model is free for us. A free call's cost is None, not 0.0: "free" must not
@@ -69,6 +73,12 @@ def compute_cost_usd(
         return None
     input_price, output_price = PRICES_USD_PER_MILLION_TOKENS[(provider, model)]
     return (input_tokens * input_price + output_tokens * output_price) / TOKENS_PER_MILLION
+
+
+def check_embedding_price_is_known(provider: str, model: str) -> None:
+    """Raise ValueError if a paid embedding model has no price; the local model always passes."""
+    if provider != LOCAL_EMBEDDING_PROVIDER:
+        check_price_is_known(provider, model)
 
 
 def compute_embedding_cost_usd(provider: str, model: str, input_tokens: int | None) -> float | None:

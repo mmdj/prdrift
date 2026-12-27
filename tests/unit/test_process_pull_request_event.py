@@ -9,10 +9,17 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from pydantic import SecretStr
 
 from prdrift.adapters.documents.snapshot_readers import SNAPSHOT_READERS
 from prdrift.adapters.retrieval.tree_sitter_chunker import chunk_source_file
+from prdrift.adapters.retrieval.voyage_embedder import (
+    VOYAGE_VECTOR_SIZE,
+    RequestPacer,
+    VoyageEmbedder,
+)
 from prdrift.adapters.storage.local_files import (
     FileCheckCache,
     FilePullRequestCommentStore,
@@ -25,6 +32,7 @@ from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
     LOCAL_TENANT_ID,
     JsonLinesLedger,
+    choose_entries_of_kind,
     read_ledger,
 )
 from prdrift.application.check_cache import make_check_cache_key
@@ -65,6 +73,7 @@ from prdrift.domain.models import (
 )
 from prdrift.domain.pull_request_comment import PULL_REQUEST_COMMENT_MARKER
 from tests.fakes import (
+    ClosingFakeEmbedder,
     FakeEmbedder,
     FakeGitHubClient,
     FakeLLMClient,
@@ -1186,6 +1195,67 @@ def test_the_cost_of_a_run_over_the_limit_is_the_sum_of_all_its_calls(tmp_path):
     [(_, run)] = run_history.runs
     assert paid_client.call_count == 5
     assert run.cost_usd == pytest.approx(5 * compute_one_paid_call_cost())
+
+
+def test_a_paid_code_search_is_published_with_its_embedding_cost_in_the_ledger(tmp_path):
+    tokens_per_request = 100_000
+    request_count = 0
+
+    def answer_like_voyage(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        vector = [1.0] + [0.0] * (VOYAGE_VECTOR_SIZE - 1)
+        text_count = len(json.loads(request.content)["input"])
+        rows = [{"index": index, "embedding": vector} for index in range(text_count)]
+        return httpx.Response(
+            200, json={"data": rows, "usage": {"total_tokens": tokens_per_request}}
+        )
+
+    voyage_embedders = [
+        VoyageEmbedder(
+            SecretStr("key-not-real"),
+            text_role=text_role,
+            client=httpx.Client(transport=httpx.MockTransport(answer_like_voyage)),
+            pacer=RequestPacer(0),
+        )
+        for text_role in ("query", "passage")
+    ]
+    storage = replace(
+        make_file_storage(tmp_path),
+        code_search=make_code_search_tools(lambda: SearchEmbedders(*voyage_embedders)),
+    )
+    github = make_over_cap_github()
+
+    outcome = run_event(github, FakeLLMClient(RETRIEVAL_ANSWER), tmp_path, storage=storage)
+
+    assert outcome == "published"
+    entries = choose_entries_of_kind(read_ledger(tmp_path / LEDGER_FILE_NAME), "embedding")
+    assert [entry.model for entry in entries] == ["voyage:voyage-4"] * 2
+    # $0.06 per million tokens.
+    expected_cost = request_count * tokens_per_request * 0.06 / 1_000_000
+    assert sum(entry.cost_usd or 0.0 for entry in entries) == pytest.approx(expected_cost)
+    [(_, _, body)] = github.published
+    assert f"embeddings `voyage/voyage:voyage-4` cost ${expected_cost:.4f}" in body
+    assert all(embedder.client.is_closed for embedder in voyage_embedders)
+
+
+def test_a_connection_that_fails_to_close_does_not_stop_the_comment(tmp_path, caplog):
+    query_embedder = ClosingFakeEmbedder(close_error=RuntimeError("connection lost"))
+    passage_embedder = ClosingFakeEmbedder()
+    storage = replace(
+        make_file_storage(tmp_path),
+        code_search=make_code_search_tools(
+            lambda: SearchEmbedders(query_embedder, passage_embedder)
+        ),
+    )
+    github = make_over_cap_github()
+
+    outcome = run_event(github, FakeLLMClient(RETRIEVAL_ANSWER), tmp_path, storage=storage)
+
+    assert outcome == "published"
+    assert len(github.published) == 1
+    assert passage_embedder.is_closed
+    assert "could not close the search embedders" in caplog.text
 
 
 def test_a_second_run_over_the_limit_takes_every_answer_from_the_cache(tmp_path):

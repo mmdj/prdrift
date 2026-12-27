@@ -25,6 +25,7 @@ from prdrift.adapters.retrieval.voyage_embedder import (
     get_shared_pacer,
 )
 from prdrift.application.embedder import SearchEmbedders
+from prdrift.domain.cost import check_embedding_price_is_known
 
 
 def read_cloudflare_keys() -> tuple[SecretStr, str]:
@@ -36,22 +37,23 @@ def read_cloudflare_keys() -> tuple[SecretStr, str]:
 
 
 def name_the_mode(code_search_mode: str, error: ValueError) -> ValueError:
-    """Return a missing key's error with the code search mode that asked for it in front."""
+    """Return a setup error with the code search mode that caused it in front."""
     return ValueError(f"{config.CODE_SEARCH_MODE_VARIABLE}={code_search_mode}: {error}")
 
 
 def check_code_search_settings() -> str:
-    """Return the code search mode; fail fast on an unknown mode or the paid mode without its key.
+    """Return the code search mode; fail fast on an unknown mode or a paid mode that cannot run.
 
     Builds nothing and calls nothing, so the server runs it at start: the paid mode without
-    PRDRIFT_VOYAGE_API_KEY stops the server there, not the first PR it checks. The free mode's
-    Cloudflare keys are checked when its embedders are made: a developer who runs the server
-    without Cloudflare can still check PRs under the size cap.
+    PRDRIFT_VOYAGE_API_KEY, or with a model whose price is not known, stops the server there, not
+    the first PR it checks. The free mode's Cloudflare keys are checked when its embedders are
+    made: a developer who runs the server without Cloudflare can still check PRs under the size cap.
     """
     code_search_mode = config.read_code_search_mode()
     if code_search_mode == "paid":
         try:
             read_api_key(VOYAGE_API_KEY_VARIABLE)
+            check_embedding_price_is_known(VoyageEmbedder.provider, VOYAGE_4_MODEL_NAME)
         except ValueError as error:
             raise name_the_mode(code_search_mode, error) from None
     return code_search_mode

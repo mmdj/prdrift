@@ -31,6 +31,7 @@ from prdrift.application.llm_client import LLMAnswer, LLMClient, LLMResponseErro
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.cost import (
     EmbeddingCost,
+    check_embedding_price_is_known,
     check_price_is_known,
     compute_cost_usd,
     compute_embedding_cost_usd,
@@ -350,6 +351,9 @@ class AccountedEmbedder(Embedder):
     """
 
     def __init__(self, embedder: Embedder, run_id: str) -> None:
+        """Wrap the embedder; ValueError if it is a paid model without a price."""
+        # Fail fast before paying, as in ask_with_accounting(): not when the entry is written.
+        check_embedding_price_is_known(embedder.provider, embedder.model_name)
         self.embedder = embedder
         self.run_id = run_id
         self.provider = embedder.provider

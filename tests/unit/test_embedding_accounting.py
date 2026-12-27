@@ -90,6 +90,15 @@ def test_several_embed_calls_of_a_run_make_one_entry(tmp_path):
     assert entry.token_count_note is None
 
 
+def test_a_paid_model_without_a_price_is_refused_before_it_embeds_anything():
+    embedder = FakeEmbedder(model_name="voyage:voyage-9")
+    embedder.provider = "voyage"
+
+    with pytest.raises(ValueError, match="No price for voyage/voyage:voyage-9"):
+        AccountedEmbedder(embedder, new_run_id())
+    assert embedder.calls == []
+
+
 def test_the_local_model_costs_zero_and_has_no_token_count(tmp_path):
     ledger = JsonLinesLedger(tmp_path / "ledger.jsonl")
     embedder = AccountedEmbedder(FakeEmbedder(), new_run_id())

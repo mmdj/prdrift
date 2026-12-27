@@ -1,6 +1,13 @@
 import pytest
 
-from prdrift.domain.cost import check_price_is_known, compute_cost_usd, format_cost, is_free_call
+from prdrift.domain.cost import (
+    check_embedding_price_is_known,
+    check_price_is_known,
+    compute_cost_usd,
+    compute_embedding_cost_usd,
+    format_cost,
+    is_free_call,
+)
 
 
 def test_one_million_input_tokens_on_opus_cost_its_input_price():
@@ -55,6 +62,22 @@ def test_an_ollama_cloud_model_without_a_price_stops_before_the_call():
     # A paid call must never pass as free: an unknown cloud model fails like an unknown paid one.
     with pytest.raises(ValueError, match="No price for ollama/deepseek-v4-pro:cloud"):
         check_price_is_known("ollama", "deepseek-v4-pro:cloud")
+
+
+def test_one_million_tokens_on_voyage_4_cost_its_input_price():
+    cost = compute_embedding_cost_usd("voyage", "voyage:voyage-4", 1_000_000)
+
+    assert cost == pytest.approx(0.06)
+
+
+def test_a_paid_embedding_model_without_a_price_stops_and_is_named():
+    with pytest.raises(ValueError, match="No price for voyage/voyage:voyage-9"):
+        check_embedding_price_is_known("voyage", "voyage:voyage-9")
+
+
+@pytest.mark.parametrize("provider", ["local", "cloudflare"])
+def test_local_and_free_embedding_models_need_no_price(provider):
+    check_embedding_price_is_known(provider, "any-model")
 
 
 def test_cloudflare_and_groq_are_free_for_any_model():

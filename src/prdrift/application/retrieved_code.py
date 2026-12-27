@@ -180,14 +180,16 @@ class RetrievedCodeCheck:
             return self.code_search
         try:
             search_embedders = self.tools.make_search_embedders()
-        # A missing key or an unknown mode: the server's setup, which a new run cannot fix.
+            # Kept at once: close() closes them also when a wrapper below refuses its model.
+            self.search_embedders = search_embedders
+            # One wrapper per role: each counts what it sends, for the run's embedding cost.
+            query_embedder = AccountedEmbedder(search_embedders.query_embedder, self.run_id)
+            passage_embedder = AccountedEmbedder(search_embedders.passage_embedder, self.run_id)
+        # A missing key, an unknown mode or a paid model without a price: the server's setup,
+        # which a new run cannot fix.
         except ValueError:
             logger.exception("run %s: the code search embedders could not be made", self.run_id)
             raise CodeSearchError(SEARCH_NOT_SET_UP_MESSAGE) from None
-        self.search_embedders = search_embedders
-        # One wrapper per role: each counts what it sends, for the run's embedding cost.
-        query_embedder = AccountedEmbedder(search_embedders.query_embedder, self.run_id)
-        passage_embedder = AccountedEmbedder(search_embedders.passage_embedder, self.run_id)
         self.accounted_embedders = [query_embedder, passage_embedder]
 
         max_text_bytes = passage_embedder.max_text_bytes
@@ -312,6 +314,22 @@ class RetrievedCodeCheck:
             return
         self.is_closed = True
         for accounted_embedder in self.accounted_embedders:
-            accounted_embedder.write_ledger_entry(run_entries=self.run_entries, ledger=self.ledger)
+            try:
+                accounted_embedder.write_ledger_entry(
+                    run_entries=self.run_entries, ledger=self.ledger
+                )
+            # The embeddings are paid for and the answers are ready: one lost entry must not stop
+            # the other entry, the closing of the HTTP clients or the PR comment.
+            except Exception:
+                logger.exception(
+                    "run %s: no ledger entry for the embeddings of %s (%s input tokens)",
+                    self.run_id,
+                    accounted_embedder.model_name,
+                    accounted_embedder.input_tokens,
+                )
         if self.search_embedders is not None:
-            self.search_embedders.close()
+            try:
+                self.search_embedders.close()
+            # The same reason: a connection that fails to close must not cost the paid answers.
+            except Exception:
+                logger.exception("run %s: could not close the search embedders", self.run_id)

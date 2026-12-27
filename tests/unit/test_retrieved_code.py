@@ -28,7 +28,13 @@ from prdrift.application.retrieved_code import (
 from prdrift.application.search_queries import CodeSearchError
 from prdrift.domain.code_chunks import CodeChunk, PullRequestChunk
 from prdrift.domain.diff import ChangedFile, parse_unified_diff
-from tests.fakes import FakeEmbedder, FakeLLMClient, InMemorySearchQueryCache, make_requirement
+from tests.fakes import (
+    ClosingFakeEmbedder,
+    FakeEmbedder,
+    FakeLLMClient,
+    InMemorySearchQueryCache,
+    make_requirement,
+)
 
 HEAD_TEXT = "def price(total):\n    return total * 0.9\n"
 DIFF = (
@@ -61,17 +67,6 @@ ANSWER: dict[str, Any] = {
     ],
     "undocumented_behaviour": ["Every price is logged.", REVIEWER_TEXT_REPORT],
 }
-
-
-class ClosingFakeEmbedder(FakeEmbedder):
-    """A fake embedder that remembers whether it was closed."""
-
-    def __init__(self, model_name: str = "fake-embedding-model") -> None:
-        super().__init__(model_name=model_name)
-        self.is_closed = False
-
-    def close(self) -> None:
-        self.is_closed = True
 
 
 class FailingEmbedder(FakeEmbedder):
@@ -376,6 +371,45 @@ def test_close_writes_one_embedding_entry_per_role_and_closes_the_embedders_once
     assert {entry.model for entry in embedding_entries} == {"fake-embedding-model"}
     for embedder in (run.embedders.query_embedder, run.embedders.passage_embedder):
         assert isinstance(embedder, ClosingFakeEmbedder)
+        assert embedder.is_closed
+
+
+def test_close_goes_on_to_the_second_embedder_when_the_first_entry_fails(tmp_path, caplog):
+    run = Run(tmp_path, FakeLLMClient(json.dumps(ANSWER)))
+    run.check_requirements()
+    query_embedder, passage_embedder = run.check.accounted_embedders
+
+    def fail_to_write(**_: Any) -> None:
+        raise RuntimeError("no entry today")
+
+    query_embedder.write_ledger_entry = fail_to_write  # type: ignore[method-assign]
+    run.check.close()
+
+    [entry] = choose_entries_of_kind(run.run_entries, "embedding")
+    assert entry.input_hash == passage_embedder.make_ledger_entry().input_hash
+    assert "no ledger entry for the embeddings of fake-embedding-model" in caplog.text
+    for embedder in (run.embedders.query_embedder, run.embedders.passage_embedder):
+        assert isinstance(embedder, ClosingFakeEmbedder)
+        assert embedder.is_closed
+
+
+def test_a_paid_search_model_without_a_price_stops_before_anything_is_embedded(tmp_path, caplog):
+    embedders = [ClosingFakeEmbedder("voyage:voyage-9"), ClosingFakeEmbedder("voyage:voyage-9")]
+    for embedder in embedders:
+        embedder.provider = "voyage"
+    llm_client = FakeLLMClient(json.dumps(ANSWER))
+    run = Run(tmp_path, llm_client, embedders=SearchEmbedders(*embedders))
+
+    with pytest.raises(CodeSearchError) as raised:
+        run.check_requirements()
+    run.check.close()
+
+    # The PR comment says only that the search is not set up; the server log names the model.
+    assert str(raised.value) == SEARCH_NOT_SET_UP_MESSAGE
+    assert "No price for voyage/voyage:voyage-9" in caplog.text
+    assert llm_client.call_count == 0
+    for embedder in embedders:
+        assert embedder.calls == []
         assert embedder.is_closed
 
 

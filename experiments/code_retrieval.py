@@ -130,6 +130,7 @@ from prdrift.adapters.retrieval.sentence_transformers_embedder import (
 )
 from prdrift.adapters.retrieval.voyage_embedder import (
     CHARACTERS_PER_TOKEN,
+    VOYAGE_4_MODEL_NAME,
     VOYAGE_API_KEY_VARIABLE,
     VOYAGE_FREE_TIER,
     VOYAGE_MODEL_PREFIX,
@@ -142,6 +143,7 @@ from prdrift.application.embedder import Embedder, TextRole, rank_by_similarity
 from prdrift.application.llm_client import LLMClient
 from prdrift.application.search_queries import make_search_query
 from prdrift.domain.code_chunks import CodeChunk
+from prdrift.domain.cost import PRICES_USD_PER_MILLION_TOKENS
 from prdrift.domain.snapshot import compute_sha256
 
 logger = logging.getLogger(__name__)
@@ -161,11 +163,14 @@ TOP_K = 5
 CHUNKS_PER_PR = 300
 PRS_PER_PRICE = 1_000
 # List prices in dollars per million input tokens on a paid plan; a local model costs nothing.
+# The product uses voyage-4, so its price lives in the product's table; [0] is the input price.
 EMBEDDING_PRICES_USD_PER_MILLION_TOKENS = {
     CLOUDFLARE_MODEL_NAME: 0.012,
     QWEN3_CLOUDFLARE_MODEL_NAME: 0.0118,
     "voyage:voyage-code-4": 0.12,
-    "voyage:voyage-4": 0.06,
+    VOYAGE_4_MODEL_NAME: PRICES_USD_PER_MILLION_TOKENS[
+        (VoyageEmbedder.provider, VOYAGE_4_MODEL_NAME)
+    ][0],
 }
 # One rewrite model for the whole screen: saved rewrites are keyed by model, so every run must
 # ask the same one to read them back (and a mix of two models would make variants unequal).

@@ -356,6 +356,23 @@ class FakeEmbedder(Embedder):
         return [number / length for number in numbers]
 
 
+class ClosingFakeEmbedder(FakeEmbedder):
+    """A FakeEmbedder that remembers it was closed; closing may fail with the given error."""
+
+    def __init__(
+        self, model_name: str = "fake-embedding-model", close_error: Exception | None = None
+    ) -> None:
+        super().__init__(model_name=model_name)
+        self.close_error = close_error
+        self.is_closed = False
+
+    def close(self) -> None:
+        """Remember the call, then raise the error if there is one."""
+        self.is_closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
 class InMemorySearchQueryCache(SearchQueryCache):
     """Stands in for the search query cache: entries in a dict, saves counted.
 

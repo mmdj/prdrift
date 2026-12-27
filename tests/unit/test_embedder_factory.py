@@ -11,6 +11,7 @@ from prdrift.adapters.retrieval.cloudflare_embedder import (
 from prdrift.adapters.retrieval.factory import check_code_search_settings, make_search_embedders
 from prdrift.adapters.retrieval.voyage_embedder import VoyageEmbedder
 from prdrift.application.embedder import SearchEmbedders
+from prdrift.domain.cost import PRICES_USD_PER_MILLION_TOKENS
 from tests.fakes import FakeEmbedder
 
 API_TOKEN = "test-token-not-real-0123456789"
@@ -102,6 +103,18 @@ def test_the_paid_mode_without_a_key_stops_at_start_with_one_line(no_embedder_se
     assert message.startswith("PRDRIFT_CODE_SEARCH_MODE=paid: ")
     assert "PRDRIFT_VOYAGE_API_KEY" in message
     assert "\n" not in message
+
+
+def test_the_paid_mode_without_a_price_for_its_model_stops_at_start(no_embedder_settings):
+    no_embedder_settings.setenv("PRDRIFT_CODE_SEARCH_MODE", "paid")
+    no_embedder_settings.setenv("PRDRIFT_VOYAGE_API_KEY", VOYAGE_KEY)
+    no_embedder_settings.delitem(PRICES_USD_PER_MILLION_TOKENS, ("voyage", "voyage:voyage-4"))
+
+    with pytest.raises(ValueError) as caught:
+        check_code_search_settings()
+    message = str(caught.value)
+    assert message.startswith("PRDRIFT_CODE_SEARCH_MODE=paid: No price for voyage/voyage:voyage-4")
+    assert VOYAGE_KEY not in message
 
 
 @pytest.mark.parametrize(

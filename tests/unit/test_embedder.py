@@ -6,11 +6,24 @@ import numpy as np
 import pytest
 
 from prdrift.application.embedder import (
+    SearchEmbedders,
     VectorSizeError,
     cosine_similarity,
     rank_by_similarity,
 )
-from tests.fakes import FakeEmbedder
+from tests.fakes import ClosingFakeEmbedder, FakeEmbedder
+
+
+def test_the_second_embedder_of_a_pair_is_closed_when_closing_the_first_fails():
+    passage_embedder = ClosingFakeEmbedder()
+    pair = SearchEmbedders(
+        query_embedder=ClosingFakeEmbedder(close_error=RuntimeError("connection lost")),
+        passage_embedder=passage_embedder,
+    )
+
+    with pytest.raises(RuntimeError, match="connection lost"):
+        pair.close()
+    assert passage_embedder.is_closed
 
 
 def test_cosine_of_a_vector_with_itself_is_one():

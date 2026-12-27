@@ -166,9 +166,11 @@ class SearchEmbedders:
             )
 
     def close(self) -> None:
-        """Close both embedders."""
-        self.query_embedder.close()
-        self.passage_embedder.close()
+        """Close both embedders, the second one also when closing the first one fails."""
+        try:
+            self.query_embedder.close()
+        finally:
+            self.passage_embedder.close()
 
 
 def check_vectors(
