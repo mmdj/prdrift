@@ -103,6 +103,30 @@ class LLMTimeoutError(LLMProviderError):
         return True
 
 
+def describe_llm_failure(error: Exception) -> str:
+    """Return why an LLM call failed in our own words, safe to show in a PR comment or an API answer.
+
+    The error's own text is never used: a provider may name the account in it (a Groq rate limit
+    message holds the organization id).
+    """
+    if isinstance(error, LLMTimeoutError):
+        return "the LLM provider did not answer in time"
+    if not isinstance(error, LLMProviderError):
+        # A cut answer or an answer that breaks the schema.
+        return "the LLM's answer could not be used"
+    if error.status_code is None:
+        return "the LLM provider could not be reached"
+    if error.status_code == 429:
+        reason = "a rate limit or a quota of the LLM provider is reached"
+    elif error.status_code >= 500:
+        reason = "the LLM provider is busy or down"
+    elif error.status_code in (401, 403):
+        reason = "the LLM provider refused the server's login"
+    else:
+        reason = "the LLM provider refused the request"
+    return f"{reason} (HTTP {error.status_code})"
+
+
 def parse_retry_after(header_value: str | None) -> float | None:
     """Return the seconds from a "retry-after" header, or None when it is missing or not a number.
 

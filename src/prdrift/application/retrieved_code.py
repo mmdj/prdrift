@@ -189,7 +189,9 @@ class RetrievedCodeCheck:
         # which a new run cannot fix.
         except ValueError:
             logger.exception("run %s: the code search embedders could not be made", self.run_id)
-            raise CodeSearchError(SEARCH_NOT_SET_UP_MESSAGE) from None
+            raise CodeSearchError(
+                SEARCH_NOT_SET_UP_MESSAGE, public_reason=SEARCH_NOT_SET_UP_MESSAGE
+            ) from None
         self.accounted_embedders = [query_embedder, passage_embedder]
 
         max_text_bytes = passage_embedder.max_text_bytes

@@ -24,7 +24,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 from prdrift.application.accounting import Ledger, LedgerEntry, ask_with_accounting
 from prdrift.application.embedder import make_one_line
-from prdrift.application.llm_client import LLMClient, LLMProviderError, LLMResponseError
+from prdrift.application.llm_client import (
+    LLMClient,
+    LLMProviderError,
+    LLMResponseError,
+    describe_llm_failure,
+)
 from prdrift.application.prompt_loader import fill_prompt, load_prompt, neutralise_closing_tag
 from prdrift.application.storage_errors import StorageWriteError
 from prdrift.domain.snapshot import compute_sha256
@@ -42,6 +47,12 @@ class CodeSearchError(Exception):
     The message is one line that names what failed. The run that gets it is "failed" and can be
     sent again; it never falls back to another way of checking or to another embedding model.
     """
+
+    def __init__(self, message: str, public_reason: str) -> None:
+        super().__init__(message)
+        # What the PR comment says: our own words only. The message is for the log, because it
+        # may hold the provider's own text, and that text can name the account.
+        self.public_reason = public_reason
 
 
 def make_short_reason(error: BaseException) -> str:
@@ -198,9 +209,13 @@ class SearchQueryMaker:
         # and the ledger holds it as failed. Not every ValueError: a paid model without a price
         # or a broken prompt is a setup error that a new run cannot fix, so it is raised as it is.
         except (LLMProviderError, LLMResponseError, ValidationError) as error:
-            raise CodeSearchError(
+            problem = (
                 f"the search query of a requirement could not be made "
-                f"({self.llm_client.provider}:{self.llm_client.model}): {make_short_reason(error)}"
+                f"({self.llm_client.provider}:{self.llm_client.model})"
+            )
+            raise CodeSearchError(
+                f"{problem}: {make_short_reason(error)}",
+                public_reason=f"{problem}: {describe_llm_failure(error)}",
             ) from error
         try:
             self.cache.save_query_rewrite(self.tenant_id, key, query_rewrite)

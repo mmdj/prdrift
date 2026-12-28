@@ -194,7 +194,8 @@ does not judge undocumented behaviour, because no call saw the whole change. A k
 be read at the head commit (over 1 MB, not UTF-8 text) joins the files PRDrift did not read, so a
 requirement it may hold gets `NOT_VERIFIED`, not `MISSING`. If the search fails
 (Cloudflare down or its free daily allowance used up), the comment says so in one line and
-`/drift check` tries again; the answers already paid for are reused.
+`/drift check` tries again; the answers already paid for are reused. The comment gives the reason in
+PRDrift's own words: the provider's error text can name the account, so it goes to the server log only.
 
 These problems give a short "check not run" comment instead, with no LLM call (every linked PRD
 is read before the first one is checked, so a bad last PRD costs nothing either):
@@ -209,8 +210,11 @@ A decision command that cannot be done (a name that no `documents` entry has, an
 version does not have, `/drift approve` of a requirement whose quote is not in the PRD,
 `/drift reject` without ids, a server with file storage, a document with no stored list yet) is
 answered with "Nothing decided: {reason}" on top of the normal check, so a typo never hides the check. A decision stored before a later problem is still named in that comment.
+If the check that follows the command fails, or a new push makes its result old, a short comment
+answers the command without a result. If PRDrift stops before it reaches the command (GitHub down, a
+broken `.prdrift.yml`), the comment says that nothing is decided and asks to send it again.
 
-Any other failure publishes nothing, a wrong token or GitHub being down included, because the PR
+Any other failure publishes nothing more, a wrong token or GitHub being down included, because the PR
 cannot fix it: the server log has the run id, repository and PR number, and a new push or
 `/drift check` starts the check again.
 

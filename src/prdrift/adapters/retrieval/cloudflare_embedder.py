@@ -207,11 +207,13 @@ def raise_for_error_status(response: httpx.Response) -> None:
     if allowance_codes:
         raise EmbeddingServiceError(
             "Cloudflare Workers AI: the daily free allowance of 10,000 neurons is used up "
-            f"(code {allowance_codes[0]}); it is renewed at 00:00 UTC"
+            f"(code {allowance_codes[0]}); it is renewed at 00:00 UTC",
+            public_reason="the daily allowance of the embedding service is used up",
         )
     if status_code == 429 or status_code >= 500:
         raise EmbeddingServiceError(
-            f"Cloudflare Workers AI is busy or down (HTTP {status_code}); try again later"
+            f"Cloudflare Workers AI is busy or down (HTTP {status_code}); try again later",
+            public_reason=f"the embedding service is busy or down (HTTP {status_code})",
         )
     # Another 4xx, such as a text that is too long: Cloudflare's own words say what was wrong.
     # They describe the request, never repeat its texts or the token.
@@ -377,7 +379,8 @@ class CloudflareEmbedder(Embedder):
         except httpx.TimeoutException:
             raise EmbeddingServiceError(
                 f"Cloudflare Workers AI did not answer in {self.timeout_seconds:g} s; "
-                "try again later"
+                "try again later",
+                public_reason="the embedding service did not answer in time",
             ) from None
         except httpx.HTTPError as error:
             # The error type only: the request holds the token in its headers.

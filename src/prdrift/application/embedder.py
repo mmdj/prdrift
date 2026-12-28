@@ -44,6 +44,14 @@ class EmbeddingServiceError(Exception):
     fails and can be sent again; it never switches to another model halfway (ADR-0023).
     """
 
+    def __init__(
+        self, message: str, public_reason: str = "the embedding service gave no usable answer"
+    ) -> None:
+        super().__init__(message)
+        # The reason in our own words, for a public PR comment: the message may hold the
+        # service's own text, which can name the account. General unless the adapter says more.
+        self.public_reason = public_reason
+
 
 class VectorSizeError(ValueError):
     """Two vectors that should be compared have different sizes.

@@ -656,11 +656,13 @@ def test_the_decision_message_comes_first_and_is_made_safe():
 
 
 def test_a_decision_comment_without_checks_says_why():
-    body = render_decision_comment("Accepted REQ-001 of pricing version 1.", "run-abc")
+    body = render_decision_comment(
+        "Accepted REQ-001 of pricing version 1.", "run-abc", "No PRD matches: nothing is checked."
+    )
 
     assert body.startswith(PULL_REQUEST_COMMENT_MARKER)
-    assert "### PRDrift: decision recorded" in body
-    assert "match no paths of a PRD" in body
+    assert "### PRDrift: answer to a decision command" in body
+    assert "No PRD matches: nothing is checked." in body
 
 
 def test_a_problem_after_a_decision_still_says_that_the_decision_counts():

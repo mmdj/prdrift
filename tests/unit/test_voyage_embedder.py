@@ -208,6 +208,15 @@ def test_voyage_http_error_is_one_line_without_the_key(status_code: int, message
     assert "\n" not in str(error.value)
 
 
+def test_voyage_own_error_text_is_not_in_the_public_reason() -> None:
+    client = make_voyage_client([], status_code=400, error_text="bad request of org_01madeup")
+
+    with pytest.raises(EmbeddingServiceError, match="org_01madeup") as error:
+        make_voyage_embedder(client).embed(["a"])
+
+    assert error.value.public_reason == "the embedding service gave no usable answer"
+
+
 def test_voyage_long_error_text_is_cut_to_one_short_line() -> None:
     client = make_voyage_client([], status_code=400, error_text="bad\n" + "x" * 500)
 
@@ -297,9 +306,14 @@ def test_voyage_gives_up_after_the_retry_limit_with_one_line() -> None:
     client = make_voyage_client(requests, rate_limited_answers=100)
     pacer, clock = make_pacer()
 
-    with pytest.raises(EmbeddingServiceError, match="rate limit \\(HTTP 429\\) after 5 tries"):
+    with pytest.raises(
+        EmbeddingServiceError, match="rate limit \\(HTTP 429\\) after 5 tries"
+    ) as error:
         make_voyage_embedder(client, pacer).embed(["a"])
 
+    assert error.value.public_reason == (
+        "a rate limit of the embedding service is reached (HTTP 429)"
+    )
     assert len(requests) == 5
     # No wait after the last try: it would only delay the error.
     assert clock.sleeps == [60.0] * 4

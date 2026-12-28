@@ -704,7 +704,7 @@ def test_failure_on_the_second_prd_publishes_nothing_at_all(tmp_path, llm_client
     run_event(github, llm_client, tmp_path)
 
     assert github.published == []
-    assert "failed, nothing published" in caplog.text
+    assert "failed, no result published" in caplog.text
 
 
 def test_error_in_check_pr_publishes_nothing_and_logs_an_error(tmp_path, caplog):
@@ -737,7 +737,7 @@ def test_code_host_error_publishes_nothing_and_does_not_raise(tmp_path, llm_clie
     run_event(github, llm_client, tmp_path)
 
     assert github.published == []
-    assert "failed, nothing published" in caplog.text
+    assert "failed, no result published" in caplog.text
 
 
 def load_stored_comment(data_dir):
@@ -819,7 +819,7 @@ def test_publish_error_is_logged_and_does_not_raise(tmp_path, llm_client, caplog
 
     run_event(github, llm_client, tmp_path)
 
-    assert "failed, nothing published" in caplog.text
+    assert "failed, no result published" in caplog.text
 
 
 def test_broken_config_gives_a_comment_with_the_problem_and_no_llm_call(tmp_path, llm_client):
@@ -914,7 +914,7 @@ def test_code_host_error_while_reading_the_prd_publishes_nothing(
     run_event(github, llm_client, tmp_path)
 
     assert github.published == []
-    assert "failed, nothing published" in caplog.text
+    assert "failed, no result published" in caplog.text
     assert llm_client.call_count == 0
 
 
@@ -1103,26 +1103,43 @@ def make_over_cap_github(diff=OVER_CAP_DIFF, changed_files=("src/pricing.py",), 
     return github
 
 
+# Made up: what a provider may put into its error text and nobody may read in a PR comment.
+PLANTED_ACCOUNT_ID = "org_01madeupmadeup"
+PLANTED_KEY = "sk-" + "madeup" * 4
+PROVIDER_ERROR_TEXT = (
+    f"Rate limit reached in organization `{PLANTED_ACCOUNT_ID}` for key {PLANTED_KEY}"
+)
+
+
+def assert_no_provider_text(body):
+    """Fail when a PR comment holds a planted value, also with Markdown escapes inside it."""
+    readable_body = body.replace("\\", "")
+    assert PLANTED_ACCOUNT_ID not in readable_body
+    assert PLANTED_KEY not in readable_body
+    assert "Rate limit reached" not in readable_body
+
+
 class FailingPassageEmbedder(FakeEmbedder):
     """Fails every call, as Cloudflare does when its daily allowance is used up."""
 
     def embed(self, texts):
         raise EmbeddingServiceError(
-            "Cloudflare: daily allowance used up (code 4006); it is renewed at 00:00 UTC"
+            f"code 4006: {PROVIDER_ERROR_TEXT}", public_reason="the daily allowance is used up"
         )
 
 
 class FailingOnCallLLMClient(FakeLLMClient):
     """Answers like FakeLLMClient, but raises a provider error on one call number."""
 
-    def __init__(self, answer_text, failing_call):
+    def __init__(self, answer_text, failing_call, message="provider down", status_code=503):
         super().__init__(answer_text)
         self.failing_call = failing_call
+        self.provider_error = LLMProviderError(message, status_code)
 
     def ask_for_json(self, prompt, json_schema):
         if self.call_count + 1 == self.failing_call:
             self.call_count += 1
-            raise LLMProviderError("provider down", 503)
+            raise self.provider_error
         return super().ask_for_json(prompt, json_schema)
 
 
@@ -1272,7 +1289,7 @@ def test_a_second_run_over_the_limit_takes_every_answer_from_the_cache(tmp_path)
     assert github.created_comment_count == 1
 
 
-def test_a_failed_code_search_fails_the_run_and_says_so_in_one_line(tmp_path):
+def test_a_failed_code_search_fails_the_run_and_says_so_in_one_line(tmp_path, caplog):
     llm_client = FakeLLMClient(RETRIEVAL_ANSWER)
     github = make_over_cap_github()
     storage = replace(
@@ -1287,12 +1304,30 @@ def test_a_failed_code_search_fails_the_run_and_says_so_in_one_line(tmp_path):
     body = github.published[0][2]
     assert "check not run" in body
     assert "the code search for it failed" in body
-    assert "code 4006" in body
-    assert "renewed at 00:00 UTC" in body
+    assert "the daily allowance is used up" in body
+    assert_no_provider_text(body)
+    # The full text is for the owner of the server.
+    assert PROVIDER_ERROR_TEXT in caplog.text
     assert "/drift check" in body
     assert [prompt for prompt in llm_client.prompts if "<diff>" in prompt] == []
     [(_, run)] = storage.run_history.runs
     assert (run.outcome, run.error_type) == ("failed", "CodeSearchError")
+
+
+def test_a_refused_search_query_names_the_kind_of_refusal_not_the_providers_text(tmp_path, caplog):
+    # Call 1 is the extraction, call 2 the search query of the first requirement.
+    llm_client = FailingOnCallLLMClient(
+        RETRIEVAL_ANSWER, failing_call=2, message=PROVIDER_ERROR_TEXT, status_code=429
+    )
+    github = make_over_cap_github()
+
+    outcome = run_event(github, llm_client, tmp_path)
+
+    assert outcome == "failed"
+    body = github.published[0][2]
+    assert "a rate limit or a quota of the LLM provider is reached (HTTP 429)" in body
+    assert_no_provider_text(body)
+    assert PROVIDER_ERROR_TEXT in caplog.text
 
 
 def test_a_failed_check_call_over_the_limit_publishes_nothing(tmp_path):
@@ -1924,7 +1959,8 @@ def test_a_decision_on_a_pr_with_no_linked_prd_still_answers(tmp_path, llm_clien
 
     assert len(store.saved_decisions) == 2
     body = github.published[0][2]
-    assert "### PRDrift: decision recorded" in body
+    assert "### PRDrift: answer to a decision command" in body
+    assert "match no paths of a PRD" in body
     assert "Accepted REQ-001, REQ-002 of pricing" in body
     assert llm_client.call_count == 0
 
@@ -2062,7 +2098,7 @@ def test_a_push_during_the_check_publishes_nothing(tmp_path, llm_client, caplog)
         run_event(github, llm_client, tmp_path)
 
     assert github.published == []
-    assert f"the head moved from {HEAD_SHA} during the check: nothing published" in caplog.text
+    assert f"the head moved from {HEAD_SHA} during the check: no result published" in caplog.text
 
 
 def test_a_problem_comment_of_an_old_head_publishes_nothing(tmp_path, llm_client):
@@ -2105,7 +2141,7 @@ def test_a_wait_over_the_lock_limit_publishes_nothing_and_logs_an_error(
 
     assert github.published == []
     assert llm_client.call_count == 0
-    assert "check of octo-org/shop#7 failed, nothing published" in caplog.text
+    assert "check of octo-org/shop#7 failed, no result published" in caplog.text
 
 
 def test_a_decision_answer_without_a_check_is_published_after_a_push(tmp_path, llm_client):
@@ -2123,6 +2159,144 @@ def test_a_decision_answer_without_a_check_is_published_after_a_push(tmp_path, l
     assert len(github.published) == 1
     assert "REQ-001" in github.published[0][2]
     assert llm_client.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_answer"),
+    [
+        ("/drift approve pricing REQ-002", "Accepted REQ-002 of pricing version 1"),
+        ("/drift reject pricing REQ-002", "Marked REQ-002 of pricing version 1 as not a"),
+        ("/drift approve pricing REQ-999", "the newest version has no REQ-999"),
+    ],
+)
+def test_a_decision_command_is_answered_after_a_push_during_the_check(
+    tmp_path, llm_client, command, expected_answer
+):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT, current_head_sha="c" * 40)
+    _, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+    run_history = RecordingRunHistory()
+    storage = replace(storage, run_history=run_history)
+
+    outcome = run_event(
+        github, llm_client, tmp_path, event=make_comment_event(body=command), storage=storage
+    )
+
+    [(_, _, body)] = github.published
+    assert expected_answer in body
+    assert "New commits were pushed during the check" in body
+    # The result of the old head is neither shown nor kept as the PR's last check.
+    assert "| REQ-001 |" not in body
+    assert outcome == "skipped"
+    [(_, run)] = run_history.runs
+    assert (run.outcome, run.document_checks) == ("skipped", [])
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_answer"),
+    [
+        ("/drift approve pricing REQ-002", "Accepted REQ-002 of pricing version 1"),
+        ("/drift approve pricing REQ-999", "the newest version has no REQ-999"),
+    ],
+)
+def test_a_decision_command_is_answered_when_the_llm_fails(tmp_path, command, expected_answer):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    _, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+    run_history = RecordingRunHistory()
+    storage = replace(storage, run_history=run_history)
+    llm_client = FakeLLMClient("", error=LLMProviderError(PROVIDER_ERROR_TEXT, 429))
+
+    outcome = run_event(
+        github, llm_client, tmp_path, event=make_comment_event(body=command), storage=storage
+    )
+
+    [(_, _, body)] = github.published
+    assert expected_answer in body
+    assert "The check of this pull request failed" in body
+    assert_no_provider_text(body)
+    assert outcome == "failed"
+    [(_, run)] = run_history.runs
+    assert run.error_type == "LLMProviderError"
+
+
+def test_a_decision_command_is_answered_when_github_fails_before_it(tmp_path, llm_client):
+    github = make_github(
+        config_text=REGISTERED_CONFIG_TEXT,
+        branch_error=CodeHostTemporaryError("GitHub failed; try again later"),
+    )
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift approve pricing")
+
+    outcome = run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert outcome == "failed"
+    assert store.saved_decisions == []
+    [(_, _, body)] = github.published
+    assert "Nothing decided: PRDrift stopped before it reached this command" in body
+    assert "GitHub failed" not in body
+
+
+@pytest.mark.parametrize(
+    ("current_head_sha", "expected_reason", "expected_outcome"),
+    [
+        (HEAD_SHA, ".prdrift.yml", "problem_comment"),
+        ("c" * 40, "New commits were pushed during the check", "skipped"),
+    ],
+)
+def test_a_decision_command_with_a_broken_config_says_that_nothing_is_decided(
+    tmp_path, llm_client, current_head_sha, expected_reason, expected_outcome
+):
+    github = make_github(config_text="documents: [", current_head_sha=current_head_sha)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    event = make_comment_event(body="/drift reject pricing REQ-001")
+
+    outcome = run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert outcome == expected_outcome
+    assert store.saved_decisions == []
+    [(_, _, body)] = github.published
+    assert "Nothing decided: PRDrift stopped before it reached this command" in body
+    assert expected_reason in body.replace("\\", "")
+
+
+class BrokenDecisionStore(DecisionStore):
+    """A store whose database goes away when a decision is saved."""
+
+    def save_requirement_decisions(self, tenant_id, set_id, decisions, decided_by, source):
+        raise RuntimeError("connection to db.internal lost")
+
+
+def test_a_decision_that_cannot_be_stored_says_to_send_the_command_again(tmp_path, llm_client):
+    github = make_github(config_text=REGISTERED_CONFIG_TEXT)
+    store, storage = make_registered_storage(tmp_path, accepted=[])
+    broken_store = BrokenDecisionStore(tmp_path, store.review_states)
+    storage = replace(storage, snapshot_store=broken_store)
+    event = make_comment_event(body="/drift approve pricing")
+
+    outcome = run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert outcome == "failed"
+    [(_, _, body)] = github.published
+    assert "could not store this decision" in body
+    assert "Send the command again" in body
+    assert "db.internal" not in body
+
+
+def test_a_decision_answer_that_cannot_be_published_keeps_the_error_of_the_run(tmp_path, caplog):
+    github = make_github(
+        config_text=REGISTERED_CONFIG_TEXT, publish_error=CodeHostTemporaryError("GitHub is down")
+    )
+    _, storage = make_registered_storage(tmp_path, accepted=FIRST_REQUIREMENTS[:1])
+    run_history = RecordingRunHistory()
+    storage = replace(storage, run_history=run_history)
+    llm_client = FakeLLMClient("", error=LLMProviderError("provider down", 503))
+    event = make_comment_event(body="/drift approve pricing REQ-002")
+
+    outcome = run_event(github, llm_client, tmp_path, event=event, storage=storage)
+
+    assert outcome == "failed"
+    [(_, run)] = run_history.runs
+    assert run.error_type == "LLMProviderError"
+    assert "the decision command could not be answered" in caplog.text
 
 
 class RecordingRunHistory(UnusedRunHistory):

@@ -27,8 +27,9 @@ from prdrift.domain.secret_filter import FilteredDiff, SecretKind
 from prdrift.domain.snapshot import compute_sha256
 
 # How a run ended. published: the check (or the answer to a command) is in the PR comment.
-# problem_comment: the PR comment says why nothing was checked. failed: an error, nothing
+# problem_comment: the PR comment says why nothing was checked. failed: an error, no result
 # published. skipped: a push came during the check, so the older result was not published.
+# After a decision command, a failed or skipped run still answers the command in the PR.
 RunOutcome = Literal["published", "problem_comment", "failed", "skipped"]
 # What started a run: a pull_request action, or a PR comment command.
 RunTrigger = Literal[
@@ -77,6 +78,9 @@ class RunProgress:
     # The error class of a run that failed but still said why in the PR comment (a failed code
     # search); None when the run raised, which the caller records itself.
     error_type: str | None = None
+    # The answer to the decision command of this run, for the PR comment. Kept here, so the person
+    # still gets it when the check that follows the decision fails or is skipped.
+    decision_message: str | None = None
     # The ledger entries of this run, for its cost: every LLM call and, once the run embeds, the
     # entry of its embeddings (LedgerEntry.call_kind tells them apart).
     ledger_entries: list[LedgerEntry] = field(default_factory=list)

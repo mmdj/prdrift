@@ -3,7 +3,9 @@ import pytest
 from prdrift.application.llm_client import (
     LLMClient,
     LLMProviderError,
+    LLMResponseError,
     LLMTimeoutError,
+    describe_llm_failure,
     parse_retry_after,
 )
 
@@ -53,3 +55,22 @@ def test_timeout_error_is_a_temporary_provider_error_with_a_clear_message():
         "ollama/gemma4:cloud did not answer in 120 s; the provider may be overloaded, "
         "try again later or pick another provider"
     )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_reason"),
+    [
+        (LLMProviderError("org_1", 429), "a rate limit or a quota of the LLM provider is reached"),
+        (LLMProviderError("org_1", 503), "the LLM provider is busy or down (HTTP 503)"),
+        (LLMProviderError("org_1", 401), "the LLM provider refused the server's login (HTTP 401)"),
+        (LLMProviderError("org_1", 400), "the LLM provider refused the request (HTTP 400)"),
+        (LLMProviderError("org_1", None), "the LLM provider could not be reached"),
+        (LLMTimeoutError("org_1", "model", 120), "the LLM provider did not answer in time"),
+        (LLMResponseError("org_1"), "the LLM's answer could not be used"),
+    ],
+)
+def test_a_failure_is_described_without_the_providers_text(error, expected_reason):
+    reason = describe_llm_failure(error)
+
+    assert reason.startswith(expected_reason)
+    assert "org_1" not in reason

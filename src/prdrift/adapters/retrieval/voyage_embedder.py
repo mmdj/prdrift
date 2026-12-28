@@ -180,11 +180,13 @@ def raise_for_error_status(response: httpx.Response, api_model: str) -> None:
     if status_code == 429:
         raise EmbeddingServiceError(
             f"Voyage AI {api_model}: rate limit (HTTP 429) after {VOYAGE_RETRY_LIMIT} tries; "
-            "try again later"
+            "try again later",
+            public_reason="a rate limit of the embedding service is reached (HTTP 429)",
         )
     if status_code >= 500:
         raise EmbeddingServiceError(
-            f"Voyage AI is busy or down (HTTP {status_code}); try again later"
+            f"Voyage AI is busy or down (HTTP {status_code}); try again later",
+            public_reason=f"the embedding service is busy or down (HTTP {status_code})",
         )
     # Another 4xx, such as a text that is too long: Voyage's own words say what was wrong. They
     # describe the request, never repeat its texts or the key.
@@ -213,7 +215,8 @@ def post_to_voyage(
             response = client.post(url, headers=headers, json=payload)
         except httpx.TimeoutException:
             raise EmbeddingServiceError(
-                f"Voyage AI {api_model} did not answer in time; try again later"
+                f"Voyage AI {api_model} did not answer in time; try again later",
+                public_reason="the embedding service did not answer in time",
             ) from None
         except httpx.HTTPError as error:
             # The error type only: the request holds the key in its headers.

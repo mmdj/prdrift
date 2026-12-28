@@ -156,6 +156,29 @@ GITHUB_HOST = "github"
 # A PRD read from a repository comes back as text; .docx files are binary and cannot be read so.
 REPOSITORY_DOCUMENT_SUFFIX = ".md"
 
+# Why a comment that answers a decision command shows no check; each is one sentence of ours.
+NO_LINKED_PRD_REASON = (
+    "The changed files of this pull request match no paths of a PRD: nothing is checked."
+)
+HEAD_MOVED_REASON = (
+    "New commits were pushed during the check, so its result is not shown. If no check of the new "
+    "commits appears, comment `/drift check`."
+)
+CHECK_FAILED_REASON = (
+    "The check of this pull request failed on the PRDrift server, so there is no result to show. "
+    "Comment `/drift check` to try again."
+)
+# The answer while a decision command is not carried out yet: a run that stops earlier (GitHub down,
+# a broken .prdrift.yml) publishes it as it is.
+COMMAND_NOT_REACHED_MESSAGE = (
+    "Nothing decided: PRDrift stopped before it reached this command. Send the command again."
+)
+# The answer when storing a decision fails. A lost database connection does not tell whether the
+# decision was stored, and sending the same command twice changes nothing.
+DECISION_NOT_STORED_MESSAGE = (
+    "PRDrift could not store this decision because of a server error. Send the command again."
+)
+
 # Reads (repository, path, commit) and returns the file's text, or None when the file is not there.
 # A plain function type, not a port: GitHub is the only implementation (AP-3).
 FileTextReader = Callable[[str, str, str], str | None]
@@ -938,8 +961,12 @@ def build_comment_for_event(
     """
     # The default settings have every switch on, so this asks only what needs no file from GitHub:
     # a draft, or a comment from a stranger, stops here even if the repository's config is broken.
-    if decide_trigger(event, RepositoryConfig()) is None:
+    requested_trigger = decide_trigger(event, RepositoryConfig())
+    if requested_trigger is None:
         return None
+    if requested_trigger is Trigger.DECISION_COMMAND:
+        # Replaced by the real answer as soon as the command is carried out.
+        progress.decision_message = COMMAND_NOT_REACHED_MESSAGE
 
     repository = event.repository.full_name
     repository_key = RepositoryKey(
@@ -948,9 +975,8 @@ def build_comment_for_event(
     # One tenant for every repository until GitHub App installations are mapped to tenants.
     tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
-    # Set before the try: a problem found after a stored decision must still say that it counts,
-    # and a problem comment must still name the head it was found on (None: no commit read yet).
-    decision_message = None
+    # Set before the try: a problem comment must name the head it was found on (None: no commit
+    # read yet).
     checked_head_sha: str | None = None
     head_ref: str | None = None
     try:
@@ -988,7 +1014,7 @@ def build_comment_for_event(
             if task_key is not None:
                 task_document_name = make_jira_document_name(task_key)
             try:
-                decision_message = decide_from_comment(
+                progress.decision_message = decide_from_comment(
                     event,
                     repository_config,
                     repository_key,
@@ -1000,13 +1026,20 @@ def build_comment_for_event(
             except DecisionError as error:
                 # A typo in a command is said on top of the check, never instead of it: the
                 # check the PR already shows must not disappear (review of DRIFT-15).
-                decision_message = f"Nothing decided: {error}"
+                progress.decision_message = f"Nothing decided: {error}"
+            except Exception:
+                # The run fails, but the person must not believe that the command worked.
+                progress.decision_message = DECISION_NOT_STORED_MESSAGE
+                raise
         if not repository_config.documents and repository_config.jira is None:
             logger.info("run %s: %s#%d: no documents in the config", run_id, repository, number)
-            if decision_message is not None:
+            if progress.decision_message is not None:
                 # The answer to a command checks no diff, so a new head cannot make it stale.
                 return PlannedComment(
-                    body=render_decision_comment(decision_message, run_id), head_sha=None
+                    body=render_decision_comment(
+                        progress.decision_message, run_id, NO_LINKED_PRD_REASON
+                    ),
+                    head_sha=None,
                 )
             return None
 
@@ -1036,10 +1069,13 @@ def build_comment_for_event(
             logger.info("run %s: %s#%d: no linked document", run_id, repository, number)
             # The person who decided still gets an answer, though this PR is checked against
             # no PRD.
-            if decision_message is not None:
+            if progress.decision_message is not None:
                 # The answer to a command checks no diff, so a new head cannot make it stale.
                 return PlannedComment(
-                    body=render_decision_comment(decision_message, run_id), head_sha=None
+                    body=render_decision_comment(
+                        progress.decision_message, run_id, NO_LINKED_PRD_REASON
+                    ),
+                    head_sha=None,
                 )
             return None
 
@@ -1109,7 +1145,7 @@ def build_comment_for_event(
                 pull_request_number=number,
                 code_to_check=code_to_check,
                 unread_files=find_unread_files(pull_request_diff.filtered_files),
-                decision_message=decision_message,
+                decision_message=progress.decision_message,
                 task_key=task_key,
                 read_tracker_task=read_tracker_task,
                 skipped_document_names=skipped_document_names,
@@ -1124,14 +1160,23 @@ def build_comment_for_event(
         # The search service failed (Cloudflare down or its daily allowance used up, Voyage
         # refusing, the rewrite call): the run fails, but the PR says so in one line, with the
         # way to try again. There is no other way of checking a PR this large (ADR-0025).
-        logger.warning("run %s: %s#%d: code search failed: %s", run_id, repository, number, error)
+        # The full text, with the provider's own words, goes to the log only: it may name the
+        # account, and everybody can read a comment in a public repository.
+        logger.warning(
+            "run %s: %s#%d: code search failed: %s",
+            run_id,
+            repository,
+            number,
+            error,
+            exc_info=True,
+        )
         progress.error_type = type(error).__name__
         problem = (
             f"this pull request is over the size limit for one check, and the code search for "
-            f"it failed: {error}. Nothing was checked; comment /drift check to try again."
+            f"it failed: {error.public_reason}. Nothing was checked; comment /drift check to try again."
         )
         return PlannedComment(
-            body=render_problem_comment(problem, run_id, decision_message),
+            body=render_problem_comment(problem, run_id, progress.decision_message),
             head_sha=checked_head_sha,
             is_problem=True,
             is_failure=True,
@@ -1154,7 +1199,7 @@ def build_comment_for_event(
     ) as error:
         logger.info("run %s: %s#%d: check not run: %s", run_id, repository, number, error)
         return PlannedComment(
-            body=render_problem_comment(str(error), run_id, decision_message),
+            body=render_problem_comment(str(error), run_id, progress.decision_message),
             head_sha=checked_head_sha,
             is_problem=True,
         )
@@ -1163,7 +1208,7 @@ def build_comment_for_event(
         # comment. Only a decision command stored in this run gets an answer, or the person who
         # wrote it would never learn that it counts. Our own text, not Jira's: that may name the
         # site address, which readers of the PR do not need.
-        if decision_message is None:
+        if progress.decision_message is None:
             raise
         logger.exception(
             "run %s: %s#%d: Jira did not give the card; only the decision is answered",
@@ -1172,7 +1217,9 @@ def build_comment_for_event(
             number,
         )
         return PlannedComment(
-            body=render_problem_comment(JIRA_UNAVAILABLE_PROBLEM, run_id, decision_message),
+            body=render_problem_comment(
+                JIRA_UNAVAILABLE_PROBLEM, run_id, progress.decision_message
+            ),
             head_sha=checked_head_sha,
             is_problem=True,
         )
@@ -1244,6 +1291,29 @@ def publish_planned_comment(
         )
 
 
+def publish_decision_answer(
+    decision_message: str,
+    no_result_reason: str,
+    publisher: Publisher,
+    comment_store: PullRequestCommentStore,
+    event: PullRequestEvent | IssueCommentEvent,
+    run_id: str,
+) -> None:
+    """Answer a decision command whose check has no result to show; an error is only logged.
+
+    The answer speaks about the command, not about a commit, so a new head cannot make it stale.
+    """
+    answer = PlannedComment(
+        body=render_decision_comment(decision_message, run_id, no_result_reason), head_sha=None
+    )
+    try:
+        publish_planned_comment(answer, publisher, comment_store, event, run_id)
+    # Exception on purpose: the run has ended already, and its own outcome or error must be the
+    # one that is recorded, not a second error of this extra comment.
+    except Exception:
+        logger.exception("run %s: the decision command could not be answered", run_id)
+
+
 def name_run_trigger(event: PullRequestEvent | IssueCommentEvent) -> RunTrigger:
     """Return what started the run, as the history stores it."""
     if isinstance(event, PullRequestEvent):
@@ -1270,7 +1340,7 @@ def make_run_record(
     if outcome == "published":
         document_checks = progress.document_checks
     else:
-        # A failed or skipped run published nothing, so its statuses were never shown and must
+        # A failed or skipped run published no result, so its statuses were never shown and must
         # not count as the PR's last check.
         document_checks = []
     return RunRecord(
@@ -1345,29 +1415,53 @@ def check_and_publish(
     # one PR happen one run at a time, so a PR is billed once per head (AP-7) and has one visible
     # comment (F-14).
     with storage.pull_request_lock.hold(lock_key):
-        planned_comment = build_comment_for_event(
-            event,
-            diff_source,
-            read_file_text,
-            llm_client,
-            storage,
-            check_prompt_version,
-            run_id,
-            progress,
-            read_tracker_task=read_tracker_task,
-        )
-        if planned_comment is None:
-            return None
+        try:
+            planned_comment = build_comment_for_event(
+                event,
+                diff_source,
+                read_file_text,
+                llm_client,
+                storage,
+                check_prompt_version,
+                run_id,
+                progress,
+                read_tracker_task=read_tracker_task,
+            )
+            if planned_comment is None:
+                return None
+            is_stale = has_head_moved(planned_comment, diff_source, repository, number)
+        except Exception:
+            # Still under the lock, like every comment of this PR.
+            if progress.decision_message is not None:
+                publish_decision_answer(
+                    progress.decision_message,
+                    CHECK_FAILED_REASON,
+                    publisher,
+                    storage.pull_request_comments,
+                    event,
+                    run_id,
+                )
+            raise
         # A push during the check: its own delivery waits for this lock and checks the new head.
-        # This older result must not overwrite that comment.
-        if has_head_moved(planned_comment, diff_source, repository, number):
+        # This older result must not overwrite that comment. That run knows nothing about a
+        # decision command of this one, so the command is answered here.
+        if is_stale:
             logger.info(
-                "run %s: %s#%d: the head moved from %s during the check: nothing published",
+                "run %s: %s#%d: the head moved from %s during the check: no result published",
                 run_id,
                 repository,
                 number,
                 planned_comment.head_sha,
             )
+            if progress.decision_message is not None:
+                publish_decision_answer(
+                    progress.decision_message,
+                    HEAD_MOVED_REASON,
+                    publisher,
+                    storage.pull_request_comments,
+                    event,
+                    run_id,
+                )
             return "skipped"
         publish_planned_comment(
             planned_comment, publisher, storage.pull_request_comments, event, run_id
@@ -1405,9 +1499,10 @@ def process_pull_request_event(
     progress = RunProgress(started_at=datetime.now(UTC))
     error_type = None
     # Everything is built first and published in one step at the end, so a failed run leaves the
-    # old comment as it was: half a result would look like a full one (ARCHITECTURE §8). The one
-    # exception is a failed code search of a PR over the size cap: it publishes one line that says
-    # so, because that PR has no other way to be checked, and the run is still "failed".
+    # old comment as it was: half a result would look like a full one (ARCHITECTURE §8). Two
+    # exceptions, and the run is still "failed": a failed code search of a PR over the size cap
+    # publishes one line that says so, because that PR has no other way to be checked; and a
+    # decision command is answered, because its author must learn whether it counts.
     try:
         outcome = check_and_publish(
             event,
@@ -1424,7 +1519,7 @@ def process_pull_request_event(
     # Exception on purpose: GitHub already has its 202, so no caller would ever see this error.
     except Exception as error:
         logger.exception(
-            "run %s: check of %s#%d failed, nothing published",
+            "run %s: check of %s#%d failed, no result published",
             run_id,
             event.repository.full_name,
             read_pull_request_number(event),

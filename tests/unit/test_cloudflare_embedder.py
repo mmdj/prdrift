@@ -112,6 +112,17 @@ def embed_and_catch(handler) -> EmbeddingServiceError:
     return caught.value
 
 
+def test_cloudflares_own_error_text_is_not_in_the_public_reason():
+    def handler(request):
+        errors = [{"code": 5006, "message": "bad input of account 01madeup"}]
+        return httpx.Response(400, json={"errors": errors, "success": False})
+
+    error = embed_and_catch(handler)
+
+    assert "01madeup" in str(error)
+    assert error.public_reason == "the embedding service gave no usable answer"
+
+
 def test_the_model_has_its_own_name_revision_and_size():
     embedder = make_embedder(FakeWorkersAI())
 
@@ -308,6 +319,7 @@ def test_the_used_up_daily_allowance_is_named(error_code):
     assert "daily free allowance" in str(error)
     assert "00:00 UTC" in str(error)
     assert f"code {error_code}" in str(error)
+    assert error.public_reason == "the daily allowance of the embedding service is used up"
 
 
 def test_another_429_is_a_busy_service():

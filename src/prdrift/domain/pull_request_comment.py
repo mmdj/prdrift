@@ -637,16 +637,20 @@ def render_checklist_sections(sections: Sequence[ChecklistSection], is_cut: bool
     )
 
 
-def render_decision_comment(decision_message: str, run_id: str) -> str:
-    """Return the PR comment that answers a decision command when no PRD of the PR is checked."""
+def render_decision_comment(decision_message: str, run_id: str, no_result_reason: str) -> str:
+    """Return the PR comment that only answers a decision command.
+
+    no_result_reason is our own sentence that says why the comment shows no check.
+    """
     main_part = "\n".join(
         [
             PULL_REQUEST_COMMENT_MARKER,
-            "### PRDrift: decision recorded",
+            # Not "decision recorded": the message may say that nothing was decided (a wrong id).
+            "### PRDrift: answer to a decision command",
             "",
             make_list_item(decision_message),
             "",
-            "The changed files of this pull request match no paths of a PRD: nothing is checked.",
+            no_result_reason,
         ]
     )
     footer = f"<sub>PRDrift · run `{run_id}`</sub>"

@@ -170,6 +170,19 @@ class PullRequestCodeSearch:
         )
 
 
+def make_embedding_search_error(
+    problem: str, error: EmbeddingServiceError | BadVectorError | VectorSizeError
+) -> CodeSearchError:
+    """Return the CodeSearchError of a failed embedder: the full text and the public one."""
+    if isinstance(error, EmbeddingServiceError):
+        public_reason = error.public_reason
+    else:
+        public_reason = "the embedding service sent vectors that cannot be used"
+    return CodeSearchError(
+        f"{problem}: {make_short_reason(error)}", public_reason=f"{problem}: {public_reason}"
+    )
+
+
 def embed_chunks_for_search(
     pull_request_chunks: Sequence[PullRequestChunk], search_embedders: SearchEmbedders
 ) -> PullRequestCodeIndex:
@@ -178,10 +191,8 @@ def embed_chunks_for_search(
     try:
         return embed_pull_request_chunks(pull_request_chunks, passage_embedder)
     except EMBEDDING_ERRORS as error:
-        raise CodeSearchError(
-            f"the PR's code could not be embedded ({passage_embedder.model_name}): "
-            f"{make_short_reason(error)}"
-        ) from error
+        problem = f"the PR's code could not be embedded ({passage_embedder.model_name})"
+        raise make_embedding_search_error(problem, error) from error
 
 
 def fit_query_to_embedder(search_query: str, max_text_bytes: int | None) -> str:
@@ -227,10 +238,8 @@ def embed_search_queries(
             )
             vector_by_query.update(zip(batch, vectors, strict=True))
     except EMBEDDING_ERRORS as error:
-        raise CodeSearchError(
-            f"the search queries could not be embedded ({query_embedder.model_name}): "
-            f"{make_short_reason(error)}"
-        ) from error
+        problem = f"the search queries could not be embedded ({query_embedder.model_name})"
+        raise make_embedding_search_error(problem, error) from error
     return vector_by_query
 
 
