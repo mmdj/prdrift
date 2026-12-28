@@ -16,7 +16,7 @@ from evals.metrics import (
     Share,
     compute_exact_interval,
     compute_metrics,
-    compute_p95,
+    compute_percentile,
     find_extra_quotes,
     find_wrong_flags,
     sum_case_cost,
@@ -517,4 +517,4 @@ def test_a_free_provider_has_no_price_and_cached_cases_no_cost():
     [([3.0, 1.0, 2.0, 5.0, 4.0], 5.0), ([float(value) for value in range(1, 21)], 19.0)],
 )
 def test_p95_is_a_real_value_by_nearest_rank(values, p95):
-    assert compute_p95(values) == p95
+    assert compute_percentile(values, 95) == p95

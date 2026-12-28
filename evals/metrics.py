@@ -451,14 +451,14 @@ def sum_case_cost(result: CaseResult) -> LedgerTotals | None:
     return sum_ledger_entries(result.ledger_entries)
 
 
-def compute_p95(values: Sequence[float]) -> float:
-    """Return the 95th percentile by the nearest-rank method.
+def compute_percentile(values: Sequence[float], percent: int) -> float:
+    """Return a percentile, for example percent=95, by the nearest-rank method.
 
     With a few values an interpolating percentile invents a number between two real calls; nearest
-    rank always returns a time that one real call took (for 5 values it is the slowest one).
+    rank always returns the value of a real call (the 95th percentile of 5 values is the largest).
     """
     sorted_values = sorted(values)
-    rank = math.ceil(0.95 * len(sorted_values))
+    rank = math.ceil(percent * len(sorted_values) / 100)
     return sorted_values[rank - 1]
 
 
@@ -482,5 +482,5 @@ def summarize_costs(results: Sequence[CaseResult]) -> CostSummary | None:
         total_usd=sum(all_prices) if all_prices else None,
         median_usd=statistics.median(run_prices) if run_prices else None,
         median_seconds=statistics.median(seconds) if seconds else None,
-        p95_seconds=compute_p95(seconds) if seconds else None,
+        p95_seconds=compute_percentile(seconds, 95) if seconds else None,
     )

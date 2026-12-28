@@ -1,3 +1,4 @@
+import csv
 import json
 import re
 from dataclasses import replace
@@ -369,7 +370,7 @@ def test_the_command_runs_one_case_and_saves_it(tmp_path, monkeypatch, capsys):
     assert exit_code == 0
     assert llm_client.call_count == 1
     saved_names = [path.name for path in tmp_path.glob("*_ollama_fake-model/*")]
-    assert sorted(saved_names) == ["case1.json", "report.md"]
+    assert sorted(saved_names) == ["case1.json", "cases.csv", "report.md"]
     # One case is a try, not a measurement: no report to commit.
     assert not (tmp_path / "reports").exists()
     output = capsys.readouterr().out
@@ -412,6 +413,34 @@ def test_another_prompt_version_is_asked_and_named(
 
 
 @pytest.mark.parametrize(
+    ("case_id", "prompt_version"), [("case1", "v2"), ("discount-prd-plant_requirement-1", "v3")]
+)
+def test_the_saved_rows_name_the_settings_of_the_run(
+    tmp_path, monkeypatch, case_id, prompt_version
+):
+    llm_client = FakeLLMClient(make_check_answer(["MISSING"] * 3, []))
+    monkeypatch.setattr(run_evals, "make_llm_client", lambda provider, model: llm_client)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    code_search = replace(make_tools(llm_client, tmp_path).code_search, chunks_per_requirement=7)
+    monkeypatch.setattr(run_evals, "get_code_search_tools", lambda *arguments: code_search)
+    monkeypatch.setattr(run_evals, "read_code_version", lambda: "1234567")
+    prompt_versions = ["--check-prompt-version", "v2", "--extraction-prompt-version", "v3"]
+    out_folder = tmp_path / "out"
+
+    run_evals.main(["--case", case_id, *prompt_versions, "--use-cache", "--out", str(out_folder)])
+
+    (rows_path,) = out_folder.glob("*/cases.csv")
+    with rows_path.open(encoding="utf-8", newline="") as csv_file:
+        (row,) = csv.DictReader(csv_file)
+    assert row["run_name"] == rows_path.parent.name
+    assert row["case_id"] == case_id
+    assert row["prompt_version"] == prompt_version
+    assert row["chunks_per_requirement"] == "7"
+    assert row["uses_cache"] == "True"
+    assert row["code_version"] == "1234567"
+
+
+@pytest.mark.parametrize(
     ("other_arguments", "error", "is_committed"),
     [
         ([], None, True),
@@ -434,7 +463,9 @@ def test_only_a_full_measurement_goes_to_the_committed_reports(
 
     # The report next to the raw results is always there.
     assert len(list(tmp_path.glob("out/*/report.md"))) == 1
+    assert len(list(tmp_path.glob("out/*/cases.csv"))) == 1
     assert len(list(tmp_path.glob("reports/*.md"))) == int(is_committed)
+    assert len(list(tmp_path.glob("reports/*.csv"))) == int(is_committed)
     assert ("Not saved to evals/reports/" in capsys.readouterr().out) is not is_committed
 
 
@@ -492,7 +523,7 @@ def test_retrieval_only_runs_from_the_command_without_a_provider_key(tmp_path, m
     exit_code = run_evals.main(["--retrieval-only", "--out", str(out_folder)])
 
     assert exit_code == 0
-    (report_path,) = (tmp_path / "reports").iterdir()
+    (report_path,) = (tmp_path / "reports").glob("*.md")
     assert report_path.name.endswith("_retrieval.md")
     report = report_path.read_text(encoding="utf-8")
     assert report.startswith("# Eval report: code search only")

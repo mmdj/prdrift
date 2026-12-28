@@ -565,8 +565,9 @@ default, run it once with `--check-prompt-version v3` or `--extraction-prompt-ve
 `prompts/`) and once without. The run prints a report and saves it:
 
 - `evals/results/{time}_{provider}_{model}/`: one JSON file per case with the whole answer, and
-  `report.md`. Not in git.
-- `evals/reports/{time}_{provider}_{model}.md`: the same report, to commit. Only for a full
+  `report.md` and `cases.csv` (one row per case: settings, tokens, dollars, time, right or not). Not
+  in git.
+- `evals/reports/{time}_{provider}_{model}.md` and `.csv`: the same two files, to commit. Only for a full
   measurement: all cases of `evals/cases/`, none of them failed, and no `--use-cache`.
 
 The report has precision, recall and F1 for the extraction and for the drift found in the PRs, the
@@ -575,6 +576,18 @@ each case. Every share comes with its count and its exact 90% interval, because 
 requirements leave a lot of room for luck. A case that could not be run (provider down) is named and
 left out of the numbers, except the tokens and dollars it cost; an answer the product cannot use
 counts as wrong.
+
+To compare runs, print one line per provider, model, prompt version, code version and k (chunks of code
+per requirement):
+
+```bash
+uv run python -m experiments.eval_summary
+```
+
+It shows recall, precision, the median and 90th percentile price of a checked PR, the median time and
+the dollars per right case: everything the runs cost, failed calls too, divided by the cases with
+nothing wrong. A free provider is shown as `free`. Runs with different cases, k, prompts or code
+versions get a warning. It calls no model.
 
 `--retrieval-only` measures the code search alone on the cases with labelled code and calls no LLM; no
 case is labelled yet. `uv run --env-file .env pytest -m eval -s` does the full run as a test: it fails when

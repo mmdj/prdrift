@@ -12,9 +12,10 @@ after the code search and calls no LLM.
 
 Each case is saved to evals/results/{UTC time}_{provider}_{model}/{case_id}.json as soon as it is
 done. A failed case is saved with its error and the run goes on. At the end the report (report.py) is
-printed and saved next to the results. The report of a full measurement also goes to evals/reports/,
-which is committed: every case of evals/cases was run and no answer came from the cache. The exit
-code is 1 when a case could not be run; a wrong answer is a result, not a failure.
+printed and saved next to the results, with one CSV row per case (case_rows.py) for
+experiments/eval_summary.py. Both files of a full measurement also go to evals/reports/, which is
+committed: every case of evals/cases was run and no answer came from the cache. The exit code is 1
+when a case could not be run; a wrong answer is a result, not a failure.
 """
 
 import argparse
@@ -42,6 +43,7 @@ from evals.case_result import (
     RetrievalCaseResult,
     StatusResult,
 )
+from evals.case_rows import CaseRow, RunSettings, make_case_row, write_case_rows
 from evals.generator import CASES_FOLDER, EVALS_FOLDER
 from evals.matching import (
     find_place,
@@ -103,6 +105,7 @@ RESULTS_FOLDER = EVALS_FOLDER / "results"
 # Committed, unlike the raw results.
 REPORTS_FOLDER = EVALS_FOLDER / "reports"
 REPORT_FILE_NAME = "report.md"
+CASE_ROWS_FILE_NAME = "cases.csv"
 
 
 class NoCheckCache(CheckCache):
@@ -646,6 +649,16 @@ def save_report(report: str, results_folder: Path, is_to_commit: bool) -> list[P
     return report_paths
 
 
+def save_case_rows(rows: Sequence[CaseRow], results_folder: Path, is_to_commit: bool) -> list[Path]:
+    """Write one CSV row per case next to every copy of the report."""
+    row_paths = [results_folder / CASE_ROWS_FILE_NAME]
+    if is_to_commit:
+        row_paths.append(REPORTS_FOLDER / f"{results_folder.name}.csv")
+    for row_path in row_paths:
+        write_case_rows(rows, row_path)
+    return row_paths
+
+
 def refuse_unknown_prompt_version(prompt_name: str, version: str) -> None:
     """Raise ValueError before the first paid call when the prompt has no such version."""
     prompt_path = get_prompt_path(prompt_name, version)
@@ -728,12 +741,22 @@ def main(arguments: Sequence[str] | None = None) -> int:
     results = run_cases(eval_cases, tools, results_folder)
     report = build_report(results, RunInfo(started_at, code_version, results_folder.name))
     is_to_commit = is_full_measurement(options, results)
-    report_paths = save_report(report, results_folder, is_to_commit)
+    settings = RunSettings(
+        run_name=results_folder.name,
+        code_version=code_version,
+        extraction_prompt_version=options.extraction_prompt_version,
+        check_prompt_version=options.check_prompt_version,
+        chunks_per_requirement=code_search.chunks_per_requirement,
+        uses_cache=options.use_cache,
+    )
+    case_rows = [make_case_row(result, settings) for result in results]
+    saved_paths = save_report(report, results_folder, is_to_commit)
+    saved_paths += save_case_rows(case_rows, results_folder, is_to_commit)
     print(f"\n{report}")
     error_count = sum(result.outcome == "error" for result in results)
     print(f"{len(results)} cases, {error_count} could not be run. Saved:")
-    for report_path in report_paths:
-        print(f"  {report_path}")
+    for saved_path in saved_paths:
+        print(f"  {saved_path}")
     if not is_to_commit:
         print(
             "Not saved to evals/reports/: that needs every case of evals/cases, none of them failed, "
