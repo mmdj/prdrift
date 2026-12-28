@@ -16,7 +16,12 @@ from prdrift.application.accounting import (
     sum_ledger_entries,
 )
 from prdrift.application.check_pr import MAX_DIFF_CHARACTERS, check_pr
-from prdrift.application.llm_client import LLMProviderError, LLMResponseError, LLMTimeoutError
+from prdrift.application.llm_client import (
+    LLMProviderError,
+    LLMResponseError,
+    LLMTimeoutError,
+    describe_llm_failure,
+)
 from prdrift.domain.models import (
     REQ_ID_PATTERN,
     ExtractedRequirement,
@@ -198,7 +203,8 @@ def create_check(
         return make_error_response(504, error.describe_wait(), run_id)
     except (LLMResponseError, LLMProviderError) as error:
         logger.warning("run %s: %s: %s", run_id, type(error).__name__, error)
-        return make_error_response(502, f"the LLM provider failed: {error}", run_id)
+        # The provider's own words may name the account: only the log gets them.
+        return make_error_response(502, describe_llm_failure(error), run_id)
     except ValidationError as error:
         # The model's answer does not match CheckResult: a bad answer from upstream, like
         # LLMResponseError, not a bug of this server. pydantic's text has one line per field.

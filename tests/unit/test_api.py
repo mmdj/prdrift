@@ -200,21 +200,30 @@ def test_llm_timeout_is_504(client):
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "expected_detail"),
     [
-        LLMProviderError("groq: Error code: 400 - bad request", status_code=400),
-        LLMResponseError("ollama/gemma4:cloud: the answer is not JSON"),
+        (
+            LLMProviderError("groq: bad request of org_01madeup", status_code=400),
+            "the LLM provider refused the request (HTTP 400)",
+        ),
+        (
+            LLMResponseError("groq: the answer for org_01madeup is not JSON"),
+            "the LLM's answer could not be used",
+        ),
     ],
 )
-def test_provider_or_response_error_is_502(client, error):
+def test_provider_or_response_error_is_502_without_its_text(client, caplog, error, expected_detail):
     use_fake_client(FakeLLMClient("", error=error))
 
     response = client.post("/v1/checks", json=make_check_body())
 
     assert response.status_code == 502
     body = response.json()
-    assert body["detail"].startswith("the LLM provider failed: ")
+    assert body["detail"] == expected_detail
     assert len(body["run_id"]) == 32
+    # The provider's own text, which may name the account, goes to the log only.
+    assert "org_01madeup" not in response.text
+    assert "org_01madeup" in caplog.text
 
 
 def test_answer_that_breaks_the_schema_is_502(client):

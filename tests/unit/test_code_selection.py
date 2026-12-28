@@ -317,7 +317,7 @@ def test_a_broken_embedder_answer_is_a_code_search_error_too(tmp_path):
         query_embedder=ShortAnswerEmbedder(), passage_embedder=FakeEmbedder()
     )
 
-    with pytest.raises(CodeSearchError, match="BadVectorError"):
+    with pytest.raises(CodeSearchError, match="BadVectorError") as raised:
         select_code_for_requirements(
             [make_requirement()],
             [make_chunk("a = 1")],
@@ -325,6 +325,10 @@ def test_a_broken_embedder_answer_is_a_code_search_error_too(tmp_path):
             make_maker(FakeLLMClient(answer_with("A rule.")), tmp_path),
             20,
         )
+
+    assert raised.value.public_reason.endswith(
+        ": the embedding service sent vectors that cannot be used"
+    )
 
 
 @pytest.mark.parametrize("chunks_per_requirement", [0, -1])
