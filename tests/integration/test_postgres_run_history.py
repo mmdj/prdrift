@@ -214,6 +214,10 @@ def test_a_skipped_run_with_a_failed_code_search_keeps_its_cost(connection, tmp_
     assert (run["outcome"], run["error_type"]) == ("skipped", None)
     assert run["made_llm_call"] is True
     assert run["cost_usd"] > 0
+    # The run shows no result, but the author of the command still gets the answer.
+    [(_, _, body)] = github.published
+    assert "Accepted REQ-001, REQ-002" in body
+    assert "New commits were pushed during the check" in body
 
 
 def test_no_column_of_the_history_holds_the_diff(connection, approved_storage):

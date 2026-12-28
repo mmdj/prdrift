@@ -354,14 +354,15 @@ flowchart TD
     d_render --> d_head["PlannedComment(body, checked head);<br/>DiffSource.get_pull_request_head_sha(): the head now"]
     d_problem --> d_head
     d_head -->|"head moved during the check"| d_stale(["INFO log, no result published:<br/>the waiting run of the new head publishes;<br/>after a decision command: publish_decision_answer()"])
-    d_head --> d_publish["publish_planned_comment(): load the stored comment of the PR,<br/>Publisher.publish_pull_request_comment(body, result fingerprint, stored comment):<br/>same result → PATCH in place; changed → minimize the old one + POST a new one (ADR-0020);<br/>save the comment it is in now (a failed save is a WARNING); then the lock is released"]
+    d_head --> d_publish["publish_planned_comment(): load the stored comment of the PR<br/>(a failed read is a WARNING: the publisher searches for ours),<br/>Publisher.publish_pull_request_comment(body, result fingerprint, stored comment):<br/>same result → PATCH in place; changed → minimize the old one + POST a new one (ADR-0020);<br/>save the comment it is in now (a failed save is a WARNING); then the lock is released"]
     d_publish --> d_done(["INFO log with run id"])
     d_done --> d_record["save_run_record(): make_run_record() from RunProgress;<br/>RunHistory.save_run(): analysis_runs, and for a published run run_document_checks<br/>+ requirement_statuses (verbatim diff quote, no diff; code_selection over the cap), one transaction;<br/>file storage: nothing; StorageWriteError: WARNING"]
     d_stale --> d_record
     d_error --> d_record
     d_config -->|"any other error"| d_error(["ERROR log with run id, repository and PR number;<br/>no result published; after a decision command: publish_decision_answer(),<br/>still under the lock (not when the wait for the lock runs out)"])
     d_check -->|"any other error"| d_error
-    d_publish -->|"any other error"| d_error
+    d_publish -->|"any other error"| d_publish_error(["ERROR log, nothing published, no second try:<br/>after a decision command its author gets no answer;<br/>a stored decision still counts"])
+    d_publish_error --> d_record
 ```
 
 Only a run that reaches a comment, a stale head or an error writes a record: the outcome is

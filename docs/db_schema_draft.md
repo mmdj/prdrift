@@ -352,7 +352,8 @@ Fix, in the database so it holds for any number of processes:
 - **Across PRs (built 2026-11-26, 2026-11-28):** an ingest also holds a lock of its document and of
   its source bytes, so two PRs that link one new PRD version extract it once (ADR-0019, amended).
 - **No stale comment:** before publishing, the run re-reads the PR head; if it is no longer the
-  checked `head_sha`, the run records `outcome = 'skipped'` and publishes nothing.
+  checked `head_sha`, the run records `outcome = 'skipped'` and publishes no result; only a decision
+  command is still answered.
 - Test: two threads, one fake slow LLM client → exactly one LLM call and one comment.
 
 ### 2.14 `pull_request_comments` — mutable: upsert (revision `0004`, ADR-0020)

@@ -16,7 +16,8 @@ have invented it, and the comment lists it in a part of its own.
 
 The whole run of one PR happens under the PullRequestLock (ADR-0019): a second delivery of the
 same PR waits, then takes the check from the cache or checks the newer head. Before publishing,
-the run reads the PR head again and publishes nothing if a push came during the check.
+the run reads the PR head again and publishes no result if a push came during the check; only a
+decision command is still answered.
 
 A branch named "DRIFT-41-{slug}" links the PR to Jira card DRIFT-41 when .prdrift.yml names the
 project DRIFT (F-05, F-06): the "Done when" section of the card is read on every run, ingested as
@@ -1266,7 +1267,20 @@ def publish_planned_comment(
     # One tenant for every repository until GitHub App installations are mapped to tenants.
     tenant_id = LOCAL_TENANT_ID
     number = read_pull_request_number(event)
-    stored_comment = comment_store.load_comment(tenant_id, repository_key, number)
+    try:
+        stored_comment = comment_store.load_comment(tenant_id, repository_key, number)
+    # Exception on purpose: the port names no read error, and application/ cannot name
+    # SQLAlchemy's. The comment needs only GitHub: without the stored id the publisher searches for
+    # our newest comment, as on a PR that has none stored.
+    except Exception:
+        logger.warning(
+            "run %s: %s#%d: could not load the stored comment; searching for ours on the PR",
+            run_id,
+            repository_key.full_name,
+            number,
+            exc_info=True,
+        )
+        stored_comment = None
     published_comment = publisher.publish_pull_request_comment(
         repository_key.full_name,
         number,

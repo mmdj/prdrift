@@ -811,6 +811,28 @@ def test_a_comment_that_cannot_be_stored_is_logged_and_stays_published(
     assert "comment published" in caplog.text
 
 
+class UnreadableCommentStore(BrokenCommentStore):
+    """A comment store on a database that is down: reading fails too, not with our own error."""
+
+    def load_comment(
+        self, tenant_id: str, repository: RepositoryKey, number: int
+    ) -> PullRequestComment | None:
+        raise RuntimeError("connection refused")
+
+
+def test_a_comment_whose_stored_id_cannot_be_read_is_still_published(tmp_path, llm_client, caplog):
+    # The check is paid already, and the publisher can find our comment without the id.
+    github = make_github()
+    storage = replace(make_file_storage(tmp_path), pull_request_comments=UnreadableCommentStore())
+
+    outcome = run_event(github, llm_client, tmp_path, storage=storage)
+
+    assert outcome == "published"
+    assert len(github.published) == 1
+    assert github.stored_comments == [None]
+    assert "could not load the stored comment" in caplog.text
+
+
 def test_a_failed_publish_stores_no_comment(tmp_path, llm_client):
     github = make_github(publish_error=CodeHostTemporaryError("GitHub failed; try again later"))
 
@@ -2303,8 +2325,12 @@ class BrokenDecisionStore(DecisionStore):
 def test_a_decision_that_cannot_be_stored_says_to_send_the_command_again(tmp_path, llm_client):
     github = make_github(config_text=REGISTERED_CONFIG_TEXT)
     store, storage = make_registered_storage(tmp_path, accepted=[])
-    broken_store = BrokenDecisionStore(tmp_path, store.review_states)
-    storage = replace(storage, snapshot_store=broken_store)
+    # The whole database is down, so the id of our last comment cannot be read either.
+    storage = replace(
+        storage,
+        snapshot_store=BrokenDecisionStore(tmp_path, store.review_states),
+        pull_request_comments=UnreadableCommentStore(),
+    )
     event = make_comment_event(body="/drift approve pricing")
 
     outcome = run_event(github, llm_client, tmp_path, event=event, storage=storage)
