@@ -7,7 +7,7 @@ It reads the PRD (`.docx` or Markdown), extracts the requirements with an LLM, a
 requirement whether the code change does it, misses it or breaks it. It also lists behaviour that
 the PRD does not describe.
 
-Status: release `v0.2.0` (milestone M2, [release notes](docs/releases/v0.2.0.md)). Today PRDrift
+Status: release `v0.3.0` (milestone M3, [release notes](docs/releases/v0.3.0.md)). Today PRDrift
 is a command-line tool and a local HTTP API that also takes GitHub webhooks and comments on the
 pull request (tested on a sandbox repository).
 Its state is kept in files under `data/` by default, or in PostgreSQL with
@@ -22,7 +22,9 @@ You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. The default LLM 
 [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) (free daily allowance on
 the Workers Free plan): put a PRDrift-only API token and the account id into `.env`
 (`PRDRIFT_CLOUDFLARE_API_TOKEN`, `PRDRIFT_CLOUDFLARE_ACCOUNT_ID`, see `.env.example`). Groq and
-Anthropic need a key in `.env` too (git-ignored). [Ollama](https://ollama.com/) with
+Anthropic need a key in `.env` too (git-ignored). The default Anthropic model, Claude Opus 5.6,
+requires 30-day data retention at Anthropic, except for organizations it approved for zero
+retention; `--model claude-opus-5-5` has no such rule. [Ollama](https://ollama.com/) with
 `gemma4:cloud` works with paid Ollama usage credits: install Ollama, start it and run
 `ollama signin`.
 
@@ -592,6 +594,34 @@ versions get a warning. It calls no model.
 `--retrieval-only` measures the code search alone on the cases with labelled code and calls no LLM; no
 case is labelled yet. `uv run --env-file .env pytest -m eval -s` does the full run as a test: it fails when
 a case could not be run. CI never calls a model.
+
+### Latest numbers
+
+One run per model on 2026-12-28: 21 cases, 6 of them for extraction and 15 for the check of a code change.
+In brackets: the exact 90% interval.
+
+| | `gpt-oss-120b` on Cloudflare (free, the default) | Claude Opus 5.6 (paid) |
+|---|---|---|
+| Extraction: precision | 37 of 40 = 0.93 (0.82-0.98) | 37 of 37 = 1.00 (0.92-1.00) |
+| Extraction: recall | 37 of 37 = 1.00 (0.92-1.00) | 37 of 37 = 1.00 (0.92-1.00) |
+| Drift: precision | 19 of 20 = 0.95 (0.78-1.00) | 20 of 20 = 1.00 (0.86-1.00) |
+| Drift: recall | 19 of 21 = 0.90 (0.73-0.98) | 20 of 21 = 0.95 (0.79-1.00) |
+| Right statuses | 48 of 51 = 0.94 (0.85-0.98) | 49 of 51 = 0.96 (0.88-0.99) |
+| Contradictions found | 6 of 8 = 0.75 (0.40-0.95) | 7 of 8 = 0.88 (0.53-0.99) |
+| Right yes or no on undocumented behaviour | 6 of 15 = 0.40 (0.19-0.64) | 14 of 15 = 0.93 (0.72-1.00) |
+| Median $ per checked PR | free | $0.0175 |
+| Median seconds per checked PR | 11.5 | 2.7 |
+
+Precision: how many reported gaps are real. Recall: how many real gaps are reported. A gap is a requirement
+the code misses or breaks.
+
+Weak spots: the default model accepted 2 of 8 contradictions as `DONE`, and it reported undocumented
+behaviour in 9 of the 11 cases that have none. Opus 5.6 missed one contradiction, in a file with a syntax
+error. The set is small, every code change in it is synthetic, and some cases also served to write the
+prompt, so these are not blind numbers.
+
+Full reports: [`gpt-oss-120b`](evals/reports/20261228T085733Z_cloudflare_@cf-openai-gpt-oss-120b.md),
+[Claude Opus 5.6](evals/reports/20261228T092829Z_anthropic_claude-opus-5-6.md).
 
 ## Cost baseline
 

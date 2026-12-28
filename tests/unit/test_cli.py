@@ -497,7 +497,7 @@ def test_timeout_exits_1_with_try_later_hint_and_the_failed_call_in_the_ledger(
     assert exit_code == 1
     assert captured.err == (
         "error: ollama/gemma4:cloud did not answer in 120 s; the provider may be overloaded, "
-        "try again later or use --provider: anthropic (claude-opus-5-5)\n"
+        "try again later or use --provider: anthropic (claude-opus-5-6)\n"
     )
     assert captured.out == ""
     # The extraction call timed out; accounting still wrote it, as a failed call.

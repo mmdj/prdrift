@@ -557,8 +557,8 @@ crash can fall between the call and the second write.
 
 ## 10. Evolution path — where each week's work lands
 
-**State (2026-12-25; plan rows follow PRD 2.23.0, ADR-0028):** M2 is released (`v0.2.0`), M3 is in progress.
-Built for M3 so far: webhook delivery states and the ingest lock, the Jira card as a source of
+**State (2026-12-28; plan rows follow PRD 2.23.0, ADR-0028):** M2 and M3 are released (`v0.2.0`, `v0.3.0`).
+Built for M3: webhook delivery states and the ingest lock, the Jira card as a source of
 requirements, the living checklist, mypy and import-linter in CI, the secret filter, the noise
 filter with `NOT_VERIFIED`, the check of a PR over the size cap on retrieved code, the eval harness
 with its first full run. Moved to M7: the structural skip, the smoke eval gate, contract tests and

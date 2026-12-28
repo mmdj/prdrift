@@ -25,9 +25,10 @@ DEFAULT_MODELS = {
     # contradictions and reported behaviour that was not in the code). Both found 7 of 7
     # requirements in extraction. "@cf/google/gemma-4-26b-a4b-it" gave no answer with a schema.
     "cloudflare": "@cf/openai/gpt-oss-120b",
-    # Other priced models (domain/cost.py): "claude-opus-5-6", "claude-sonnet-5-5",
-    # "claude-haiku-4-5".
-    "anthropic": "claude-opus-5-5",
+    # Eval run of 2026-12-28: 49 of 51 statuses right, median $0.0175 per PR. Anthropic keeps the
+    # requests of this model for 30 days; "claude-opus-5-5" costs the same and has no such rule.
+    # Other priced models (domain/cost.py): "claude-sonnet-5-5", "claude-haiku-4-5".
+    "anthropic": "claude-opus-5-6",
 }
 
 OLLAMA_OPENAI_BASE_URL = "http://localhost:11434/v1"

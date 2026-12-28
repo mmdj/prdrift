@@ -75,7 +75,7 @@ def test_anthropic_with_key_uses_the_default_model(monkeypatch):
     client = make_llm_client("anthropic")
 
     assert isinstance(client, AnthropicClient)
-    assert client.model == "claude-opus-5-5"
+    assert client.model == "claude-opus-5-6"
 
 
 def test_default_anthropic_model_has_a_price():
