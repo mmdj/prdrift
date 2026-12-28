@@ -76,7 +76,8 @@ class RunProgress:
     # with the retrieved-code prompt.
     check_prompt_version: str | None = None
     # The error class of a run that failed but still said why in the PR comment (a failed code
-    # search); None when the run raised, which the caller records itself.
+    # search); None when the run raised, which the caller records itself. Not stored when a new
+    # push then made the run "skipped": only a failed run has an error in the history.
     error_type: str | None = None
     # The answer to the decision command of this run, for the PR comment. Kept here, so the person
     # still gets it when the check that follows the decision fails or is skipped.

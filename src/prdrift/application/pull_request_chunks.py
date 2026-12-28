@@ -29,7 +29,8 @@ from prdrift.domain.secret_filter import SecretKind, is_secret_store_change, mas
 logger = logging.getLogger(__name__)
 
 # Takes a path in the repository and returns the file's text at the PR's head commit, or None
-# when the file is not there. It may raise UnusableFileError for a file that is not UTF-8 text.
+# when the file is not there. It may raise UnusableFileError, for example for a file that is not
+# UTF-8 text or has a path we do not read.
 HeadFileReader = Callable[[str], str | None]
 
 # Texts per embed() call. A batch bounds the memory of one call and lets a long run log progress;

@@ -40,6 +40,7 @@ from tests.unit.test_process_pull_request_event import (
     make_code_change,
     make_code_search_tools,
     make_comment_event,
+    make_failing_search_embedders,
     make_file_storage,
     make_github,
     make_over_cap_github,
@@ -191,6 +192,28 @@ def test_a_failed_run_has_its_error_type_and_no_statuses(connection, tmp_path, a
         {"run_id": run_id},
     ).scalar_one()
     assert checks == 0
+
+
+def test_a_skipped_run_with_a_failed_code_search_keeps_its_cost(connection, tmp_path):
+    # The code search fails and a push arrives during the run: the table refuses an error type on
+    # a run that is not "failed", and the paid extraction must still be in the history.
+    storage = replace(
+        make_postgres_storage(connection, tmp_path),
+        code_search=make_code_search_tools(make_embedders=make_failing_search_embedders),
+    )
+    github = make_over_cap_github(current_head_sha="c" * 40)
+
+    # The first push only extracts the list, which then waits for the PM.
+    run_and_return_id(make_github(), make_paid_client(), tmp_path, storage)
+    approve_event = make_comment_event(body=f"/drift approve {PRD_PATH}")
+    run_id = run_and_return_id(
+        github, make_paid_client(RETRIEVAL_ANSWER), tmp_path, storage, event=approve_event
+    )
+
+    run = read_run(connection, run_id)
+    assert (run["outcome"], run["error_type"]) == ("skipped", None)
+    assert run["made_llm_call"] is True
+    assert run["cost_usd"] > 0
 
 
 def test_no_column_of_the_history_holds_the_diff(connection, approved_storage):

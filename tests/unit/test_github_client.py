@@ -760,9 +760,6 @@ def test_a_404_stays_an_error_on_other_requests():
     ("repository", "path", "ref"),
     [
         ("not-a-repository", "a.md", BASE_SHA),
-        (REPOSITORY, "../secrets", BASE_SHA),
-        (REPOSITORY, "/etc/passwd", BASE_SHA),
-        (REPOSITORY, "", BASE_SHA),
         (REPOSITORY, "a.md", "  "),
     ],
 )
@@ -772,6 +769,17 @@ def test_bad_arguments_send_no_request(repository, path, ref):
 
     with pytest.raises(ValueError):
         make_client(handler).get_file_text(repository, path, ref)
+
+
+@pytest.mark.parametrize(
+    "path", ["a:notes.py", "src/a\\b.py", "../secrets", "/etc/passwd", "", "docs/"]
+)
+def test_a_path_we_do_not_read_is_an_unusable_file_and_sends_no_request(path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent")
+
+    with pytest.raises(UnusableFileError, match=f"the path of a file in {REPOSITORY} must"):
+        make_client(handler).get_file_text(REPOSITORY, path, BASE_SHA)
 
 
 def test_get_file_text_encodes_a_hebrew_path():

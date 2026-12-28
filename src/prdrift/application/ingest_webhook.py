@@ -1529,8 +1529,10 @@ def process_pull_request_event(
         error_type = type(error).__name__
     if outcome is None:
         return None
-    if error_type is None:
+    if outcome == "failed" and error_type is None:
         # A run that failed but said why in the PR comment raised nothing: its progress names it.
+        # A skipped run may hold an error too (the code search failed, then a push arrived), but
+        # the history keeps an error only for a failed run; the log has the full text.
         error_type = progress.error_type
     run = make_run_record(
         event=event,

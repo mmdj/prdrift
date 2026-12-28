@@ -29,6 +29,21 @@ def test_defaults():
     assert requirement.anchor_id is None
 
 
+@pytest.mark.parametrize(
+    ("model_phase", "stored_phase"), [(-3, 1), (0, 1), ("0", 1), (1, 1), (2, 2)]
+)
+def test_a_phase_below_one_becomes_the_first_phase(model_phase, stored_phase):
+    answer = {
+        "requirements": [
+            {"text": "x", "quote": "x", "category": "functional", "phase": model_phase},
+        ]
+    }
+
+    [requirement] = ExtractionResult.model_validate(answer).requirements
+
+    assert requirement.phase == stored_phase
+
+
 def test_wrong_id_is_rejected():
     with pytest.raises(ValidationError):  # "this block MUST raise ValidationError"
         Requirement(req_id="R1", text="x", quote="x", quote_key=QUOTE_KEY, category="limit")

@@ -27,6 +27,7 @@ from prdrift.adapters.storage.local_files import (
     get_check_cache_path,
 )
 from prdrift.adapters.storage.pull_request_locks import InProcessPullRequestLock
+from prdrift.adapters.vcs.github import GitHubClient
 from prdrift.application import accounting
 from prdrift.application.accounting import (
     LEDGER_FILE_NAME,
@@ -392,10 +393,14 @@ def test_a_free_run_with_lost_ledger_lines_still_says_free_provider(
     assert "cost unknown" not in footer
 
 
-def make_paid_client(input_tokens: int | None = 1000, output_tokens: int | None = 100):
-    """Return a fake on a paid model: extraction and check each cost the same."""
+def make_paid_client(
+    input_tokens: int | None = 1000,
+    output_tokens: int | None = 100,
+    answer_text: str = FULL_ANSWER,
+):
+    """Return a fake on a paid model: every call costs the same."""
     return FakeLLMClient(
-        FULL_ANSWER,
+        answer_text,
         provider="anthropic",
         model="claude-opus-5-5",
         input_tokens=input_tokens,
@@ -1197,14 +1202,44 @@ def test_a_file_unreadable_at_the_head_makes_a_missing_over_the_limit_not_verifi
     ) in body
 
 
-def test_the_cost_of_a_run_over_the_limit_is_the_sum_of_all_its_calls(tmp_path):
-    paid_client = FakeLLMClient(
-        RETRIEVAL_ANSWER,
-        provider="anthropic",
-        model="claude-opus-5-5",
-        input_tokens=1000,
-        output_tokens=100,
+@pytest.mark.parametrize(
+    ("path", "path_in_diff"),
+    [("a:notes.py", "a:notes.py"), ("src/a\\b.py", r"src/a\\b.py")],
+)
+def test_a_file_with_a_path_we_do_not_read_is_unread_over_the_limit(
+    tmp_path, monkeypatch, path, path_in_diff
+):
+    # git on Linux allows both names. The path check of the real client answers for the odd file.
+    def answer(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent for this path")
+
+    github = make_over_cap_github(
+        diff=make_added_file_section(path_in_diff, "CAP = 50", is_quoted=path != path_in_diff)
+        + OVER_CAP_DIFF,
+        changed_files=(path, "src/pricing.py"),
     )
+    read_from_fake = github.get_file_text
+    real_client = GitHubClient("token-not-real", transport=httpx.MockTransport(answer))
+
+    def read_file_text(repository, file_path, ref):
+        if file_path == path:
+            return real_client.get_file_text(repository, file_path, ref)
+        return read_from_fake(repository, file_path, ref)
+
+    monkeypatch.setattr(github, "get_file_text", read_file_text)
+
+    outcome = run_event(github, FakeLLMClient(RETRIEVAL_ANSWER), tmp_path)
+
+    assert outcome == "published"
+    body = github.published[0][2]
+    assert "| REQ-001 | DONE |" in body
+    [unread_line] = [line for line in body.splitlines() if "Why not verified:" in line]
+    assert path in unread_line.replace("\\\\", "\\")
+    assert "(unreadable at head)" in unread_line
+
+
+def test_the_cost_of_a_run_over_the_limit_is_the_sum_of_all_its_calls(tmp_path):
+    paid_client = make_paid_client(answer_text=RETRIEVAL_ANSWER)
 
     run_history = run_with_history(make_over_cap_github(), paid_client, tmp_path)
 
@@ -2388,6 +2423,28 @@ def test_a_run_whose_head_moved_is_recorded_as_skipped(tmp_path, llm_client):
     assert run.head_sha == HEAD_SHA
 
 
+def test_a_skipped_run_with_a_failed_code_search_is_recorded_without_an_error(tmp_path):
+    # The code search fails, then a push arrives: the outcome is "skipped", not "failed", and the
+    # history refuses an error type on it. Without the record the cost of the run would be lost.
+    github = make_over_cap_github(current_head_sha="c" * 40)
+    run_history = RecordingRunHistory()
+    storage = replace(
+        make_file_storage(tmp_path),
+        code_search=make_code_search_tools(make_embedders=make_failing_search_embedders),
+        run_history=run_history,
+    )
+    paid_client = make_paid_client(answer_text=RETRIEVAL_ANSWER)
+
+    outcome = run_event(github, paid_client, tmp_path, storage=storage)
+
+    assert outcome == "skipped"
+    assert github.published == []
+    [(_, run)] = run_history.runs
+    assert (run.outcome, run.error_type) == ("skipped", None)
+    # One extraction and two search query rewrites were paid before the search failed.
+    assert run.cost_usd == pytest.approx(3 * compute_one_paid_call_cost())
+
+
 def test_a_comment_command_is_recorded_with_its_trigger(tmp_path, llm_client):
     run_history = run_with_history(make_github(), llm_client, tmp_path, event=make_comment_event())
 
@@ -2420,12 +2477,14 @@ AWS_KEY_ID = "AKIA" + "Z7QX" + "PLMN" * 3
 OTHER_AWS_KEY_ID = "AKIA" + "Q4RT" + "WXYZ" * 3
 
 
-def make_added_file_section(path, line):
+def make_added_file_section(path, line, is_quoted=False):
+    # Git puts a path with a backslash in double quotes.
+    quote = '"' if is_quoted else ""
     return (
-        f"diff --git a/{path} b/{path}\n"
+        f"diff --git {quote}a/{path}{quote} {quote}b/{path}{quote}\n"
         "new file mode 100644\n"
         "--- /dev/null\n"
-        f"+++ b/{path}\n"
+        f"+++ {quote}b/{path}{quote}\n"
         "@@ -0,0 +1 @@\n"
         f"+{line}\n"
     )

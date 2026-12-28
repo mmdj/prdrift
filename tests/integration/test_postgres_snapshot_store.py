@@ -136,11 +136,12 @@ def test_another_tenant_does_not_see_the_rows(connection):
 def test_failure_in_the_middle_of_a_save_leaves_no_row(connection):
     store = PostgresSnapshotStore(connection)
     snapshot = make_snapshot()
-    # Phase 0 passes the pydantic model but not CHECK (phase >= 1): the second requirement is
-    # refused after the document, the snapshot, the set and the first requirement were inserted.
+    # model_copy() skips the pydantic checks, so phase 0 gets as far as CHECK (phase >= 1): the
+    # second requirement is refused after the document, the snapshot, the set and the first
+    # requirement were inserted.
     requirements = [
         make_requirement("REQ-001", quote="a"),
-        make_requirement("REQ-002", quote="b", phase=0),
+        make_requirement("REQ-002", quote="b").model_copy(update={"phase": 0}),
     ]
 
     with pytest.raises(IntegrityError, match="ck_requirements_phase_positive"):
@@ -241,6 +242,28 @@ def test_repeated_ingest_of_the_same_file_makes_no_llm_call(connection, tmp_path
     assert second.reused_requirements
     assert second.requirements == first.requirements
     assert second.requirements[0].anchor_id == "p-0001"
+
+
+def test_a_paid_extraction_with_phase_zero_is_stored_as_phase_one(connection, tmp_path):
+    # The table has CHECK (phase >= 1): without the correction the paid answer would be lost.
+    prd_path = tmp_path / "prd.md"
+    prd_path.write_text(PRD_TEXT, encoding="utf-8")
+    answer = json.loads(EXTRACTION_ANSWER)
+    answer["requirements"][0]["phase"] = 0
+
+    ingest_document(
+        prd_path,
+        FakeLLMClient(json.dumps(answer), model="gemma4:cloud"),
+        ledger=JsonLinesLedger(tmp_path / "data" / LEDGER_FILE_NAME),
+        document=DOCUMENT,
+        snapshot_store=PostgresSnapshotStore(connection),
+        snapshot_readers=SNAPSHOT_READERS,
+        tenant_id=LOCAL_TENANT_ID,
+        run_entries=[],
+        ingest_lock=InProcessPullRequestLock(),
+    )
+
+    assert connection.scalars(select(RequirementRow.phase)).all() == [1]
 
 
 def delete_document_rows(migrated_database, name):

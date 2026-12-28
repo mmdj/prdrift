@@ -91,6 +91,22 @@ def test_second_ingest_reuses_everything(tmp_path):
     assert second.requirements == first.requirements
 
 
+def test_a_requirement_of_phase_zero_is_stored_as_phase_one(tmp_path):
+    path = write_prd(tmp_path)
+    data_dir = tmp_path / "data"
+    answer = json.loads(EXTRACTION_ANSWER)
+    answer["requirements"][0]["phase"] = 0
+    answer["requirements"][1]["phase"] = 2
+    fake_client = FakeLLMClient(json.dumps(answer), model="gemma4:cloud")
+
+    ingest(path, fake_client, data_dir)
+    stored = ingest(path, fake_client, data_dir)
+
+    assert stored.reused_requirements
+    assert fake_client.call_count == 1
+    assert [requirement.phase for requirement in stored.requirements] == [1, 2]
+
+
 def test_requirements_file_name_has_provider_and_safe_model(tmp_path):
     path = write_prd(tmp_path)
     data_dir = tmp_path / "data"

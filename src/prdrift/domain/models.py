@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Kinds of original documents a snapshot can be made from. "jira" is the "Done when" section of a
 # Jira card: requirements from it are AI-extracted from task text, not written as a PRD (F-05).
@@ -45,6 +45,15 @@ class ExtractedRequirement(BaseModel):
     ambiguity_reason: str | None = None
     # Delivery phase; 1 = first release.
     phase: int = 1
+
+    @field_validator("phase")
+    @classmethod
+    def raise_phase_to_first(cls, phase: int) -> int:
+        """Return the phase, or 1 for a smaller number: a PRD may call its first phase "Phase 0".
+
+        Not refused: one odd number would throw away the whole answer, which is already paid for.
+        """
+        return max(phase, 1)
 
 
 class Requirement(ExtractedRequirement):

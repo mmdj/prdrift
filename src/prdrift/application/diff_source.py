@@ -33,7 +33,7 @@ class CodeHostTemporaryError(CodeHostError):
 
 
 class UnusableFileError(CodeHostError):
-    """The file exists but cannot be used as text: not a file, too large or not UTF-8.
+    """The file cannot be used as text: not a file, too large, not UTF-8 or a path we do not read.
 
     Unlike the other code host errors, people in the repository can fix it, so the PR comment
     says what is wrong.

@@ -191,8 +191,8 @@ the 20 parts of that code nearest to it (`PRDRIFT_CHUNKS_PER_REQUIREMENT`), foun
 model of `PRDRIFT_CODE_SEARCH_MODE` (Qwen3 on Cloudflare by default, so the code goes to Cloudflare).
 The comment says so, its footer names the check calls and the answers taken from the cache, and it
 does not judge undocumented behaviour, because no call saw the whole change. A kept file that cannot
-be read at the head commit (over 1 MB, not UTF-8 text) joins the files PRDrift did not read, so a
-requirement it may hold gets `NOT_VERIFIED`, not `MISSING`. If the search fails
+be read at the head commit (over 1 MB, not UTF-8 text, a name like `a:notes.py`) joins the files
+PRDrift did not read, so a requirement it may hold gets `NOT_VERIFIED`, not `MISSING`. If the search fails
 (Cloudflare down or its free daily allowance used up), the comment says so in one line and
 `/drift check` tries again; the answers already paid for are reused. The comment gives the reason in
 PRDrift's own words: the provider's error text can name the account, so it goes to the server log only.

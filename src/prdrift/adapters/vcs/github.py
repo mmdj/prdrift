@@ -439,9 +439,14 @@ class GitHubClient(DiffSource, Publisher):
 
         GitHub answers 404 for a missing file, a missing ref and a repository the token cannot
         see, and does not say which. So None is logged: a lost token access is found in the log.
+        A path our check refuses raises UnusableFileError: git on Linux allows names like "a:b.py",
+        so it is a problem of that one file, not of the whole run.
         """
         check_repository(repository)
-        check_repository_path(path)
+        try:
+            check_repository_path(path)
+        except ValueError as error:
+            raise UnusableFileError(f"the path of a file in {repository} {error}") from error
         if not ref.strip():
             raise ValueError("ref must not be empty")
         what = f"{path} in {repository}"
