@@ -5,7 +5,7 @@ from pydantic import BaseModel
 TOKENS_PER_MILLION = 1_000_000
 
 # US dollars per one million tokens: (input price, output price), keyed by (provider, model).
-# Prices checked on 2026-10-14 at the Anthropic pricing page
+# Prices checked on 2026-10-14 at the Anthropic pricing page, claude-opus-5-6 on 2026-12-28
 # (https://platform.claude.com/docs/en/about-claude/pricing). Thinking tokens are billed as output.
 # Prompt-cache prices are not here yet: we send no cache_control, so every input token is a base one.
 # Ollama cloud models: prices checked on 2026-11-20 at https://ollama.com/pricing, where "gemma4" is
@@ -16,6 +16,7 @@ TOKENS_PER_MILLION = 1_000_000
 # has no output tokens, so its output price is 0. The first 200 million tokens of an account are
 # free; we do not know how many are left, so the cost is the list price, an upper bound too.
 PRICES_USD_PER_MILLION_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
+    ("anthropic", "claude-opus-5-6"): (4.00, 20.00),
     ("anthropic", "claude-opus-5-5"): (4.00, 20.00),
     ("anthropic", "claude-sonnet-5-5"): (2.00, 10.00),
     ("anthropic", "claude-haiku-4-5"): (1.00, 5.00),

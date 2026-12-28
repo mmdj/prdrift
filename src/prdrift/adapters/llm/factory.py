@@ -25,7 +25,8 @@ DEFAULT_MODELS = {
     # contradictions and reported behaviour that was not in the code). Both found 7 of 7
     # requirements in extraction. "@cf/google/gemma-4-26b-a4b-it" gave no answer with a schema.
     "cloudflare": "@cf/openai/gpt-oss-120b",
-    # Other priced models (domain/cost.py): "claude-sonnet-5-5", "claude-haiku-4-5".
+    # Other priced models (domain/cost.py): "claude-opus-5-6", "claude-sonnet-5-5",
+    # "claude-haiku-4-5".
     "anthropic": "claude-opus-5-5",
 }
 

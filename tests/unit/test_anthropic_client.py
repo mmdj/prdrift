@@ -4,7 +4,6 @@ import pytest
 from anthropic.types import (
     Message,
     RefusalStopDetails,
-    StopReason,
     TextBlock,
     ThinkingBlock,
     Usage,
@@ -30,15 +29,15 @@ def make_client() -> AnthropicClient:
     return AnthropicClient("claude-opus-5-5", api_key="test-key")
 
 
-def use_fake_create(
-    monkeypatch, client, stop_reason: StopReason, text: str, stop_details=None
-) -> dict:
+def use_fake_create(monkeypatch, client, stop_reason: str, text: str, stop_details=None) -> dict:
     """Replace the SDK call with one that answers locally; return the dict that gets the request."""
     sent_request: dict = {}
 
     def fake_create(**request):
         sent_request.update(request)
-        return Message(
+        # Built without validation, as the SDK builds real answers: the API may send a stop reason
+        # that is newer than the installed SDK.
+        return Message.model_construct(
             id="msg_test",
             type="message",
             role="assistant",
@@ -104,6 +103,17 @@ def test_cut_answer_raises_and_keeps_the_answer(monkeypatch, stop_reason):
     use_fake_create(monkeypatch, client, stop_reason, '{"items": []}')
 
     with pytest.raises(LLMResponseError, match="cut off") as error_info:
+        client.ask_for_json("prompt", SCHEMA)
+    assert error_info.value.answer is not None
+    assert error_info.value.answer.output_tokens == 80
+
+
+def test_answer_that_breaks_the_schema_raises_and_keeps_the_answer(monkeypatch):
+    client = make_client()
+    # Valid JSON on purpose: the stop reason alone must stop the answer.
+    use_fake_create(monkeypatch, client, "schema_enforcement_failed", '{"items": []}')
+
+    with pytest.raises(LLMResponseError, match="does not match the JSON schema") as error_info:
         client.ask_for_json("prompt", SCHEMA)
     assert error_info.value.answer is not None
     assert error_info.value.answer.output_tokens == 80

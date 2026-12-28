@@ -551,9 +551,9 @@ flowchart TD
     l_claude --> l_anthropic(["api.anthropic.com"])
     l_native --> l_fence["adapters/llm/json_text.py<br/>strip_code_fence()"]
     l_compat --> l_fence
-    l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError with the answer:<br/>cut off, trimmed prompt or refusal"])
+    l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError with the answer:<br/>cut off, trimmed prompt, refusal or broken schema"])
     l_compat -->|"finish reason length;<br/>Groq 400 json_validate_failed;<br/>Cloudflare JSON Mode couldn't be met"| l_cut
-    l_claude -->|"max_tokens, context window, refusal"| l_cut
+    l_claude -->|"max_tokens, context window, refusal,<br/>schema_enforcement_failed"| l_cut
     l_native -->|"SDK error, server down"| l_provider(["LLMProviderError: status_code,<br/>is_temporary for 429 and 5xx,<br/>retry_after_seconds from the header"])
     l_compat -->|"SDK error after its 1 retry"| l_provider
     l_claude -->|"SDK error after its 1 retry"| l_provider

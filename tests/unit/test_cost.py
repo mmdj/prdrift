@@ -10,8 +10,10 @@ from prdrift.domain.cost import (
 )
 
 
-def test_one_million_input_tokens_on_opus_cost_its_input_price():
-    assert compute_cost_usd("anthropic", "claude-opus-5-5", 1_000_000, 0) == 4.0
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-opus-5-6"])
+def test_opus_tokens_cost_their_input_and_output_price(model):
+    assert compute_cost_usd("anthropic", model, 1_000_000, 0) == 4.0
+    assert compute_cost_usd("anthropic", model, 0, 1_000_000) == 20.0
 
 
 def test_input_and_output_tokens_are_priced_separately():

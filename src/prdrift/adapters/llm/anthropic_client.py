@@ -19,9 +19,9 @@ from prdrift.config import DEFAULT_LLM_TIMEOUT_SECONDS, LLM_CONNECT_TIMEOUT_SECO
 # Upper limit for one answer, thinking included. 16000 is the SDK's advice for a call without
 # streaming: a much larger limit can hit the HTTP timeout. Our JSON answers are far shorter.
 MAX_ANSWER_TOKENS = 16_000
-# How hard Claude thinks before it answers. Claude Opus 5.5 always thinks; "medium" is its default,
-# pinned here so a new default from Anthropic cannot silently change cost and quality between two
-# baseline runs. Thinking tokens are paid as output and count against MAX_ANSWER_TOKENS.
+# How hard Claude thinks before it answers. Claude Opus 5.5 and 5.6 always think; "medium" is their
+# default, pinned here so a new default from Anthropic cannot silently change cost and quality
+# between two baseline runs. Thinking tokens are paid as output and count against MAX_ANSWER_TOKENS.
 EFFORT: Final = "medium"
 
 # Retries the SDK makes after a failed request; see the comment in AnthropicClient.__init__.
@@ -35,6 +35,8 @@ UNUSABLE_STOP_REASONS = {
     "model_context_window_exceeded": "the answer was cut off: the context window is full",
     # A refused answer may not follow the schema at all.
     "refusal": "the model refused to answer",
+    # New in the 5.6 models: the API itself says that the answer breaks the schema.
+    "schema_enforcement_failed": "the answer does not match the JSON schema",
 }
 
 
@@ -77,8 +79,8 @@ class AnthropicClient(LLMClient):
             "schema": make_anthropic_schema(json_schema),
         }
         start_time = time.perf_counter()
-        # No temperature, unlike the other adapters: Claude Opus 5.5 always thinks before it
-        # answers and rejects sampling settings with HTTP 400.
+        # No temperature, unlike the other adapters: Claude Opus 5.5 and 5.6 always think
+        # before they answer and reject sampling settings with HTTP 400.
         try:
             response = self.sdk_client.messages.create(
                 model=self.model,
