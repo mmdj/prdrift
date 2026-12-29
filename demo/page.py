@@ -25,10 +25,10 @@ from demo.eval_numbers import (
     load_newest_numbers,
 )
 from demo.limits import (
+    DAILY_LIMITS,
     MAX_CALLS_PER_VISIT,
     MAX_DIFF_CHARACTERS,
     MAX_REQUIREMENTS_CHARACTERS,
-    DailyLimits,
     LimitReachedError,
 )
 from demo.live_check import (
@@ -178,7 +178,7 @@ def show_mismatch(example: SavedExample) -> None:
         with st.container(border=True):
             st.caption("PRDrift answers")
             st.markdown(f"{format_status(status.status)}: {meaning}")
-            st.text(status.reason)
+            st.text(status.reason, width="stretch")
         st.caption(
             f"A real answer of {get_model_label(answer.model)}, saved on {format_day(answer)}. "
             "You can run a live check below."
@@ -312,12 +312,6 @@ def show_breakage_buttons(examples: list[SavedExample]) -> None:
             )
 
 
-@st.cache_resource
-def get_daily_limits() -> DailyLimits:
-    """Return the one counter of all visitors of this server."""
-    return DailyLimits()
-
-
 def is_unchanged(example: SavedExample, requirements_text: str, diff: str) -> bool:
     """Say whether the texts are still those of the example, so its right answer is known."""
     return (requirements_text, diff) == (make_requirements_text(example), example.diff)
@@ -328,7 +322,7 @@ def describe_calls_left() -> str:
     if not is_live_check_ready():
         return ""
     visit_calls_left = max(0, MAX_CALLS_PER_VISIT - st.session_state.get("call_count", 0))
-    day_calls_left = get_daily_limits().count_calls_left()
+    day_calls_left = DAILY_LIMITS.count_calls_left()
     if min(visit_calls_left, day_calls_left) == 0:
         return "**No live checks left.** The ready bugs above still show a saved answer."
     if day_calls_left < visit_calls_left:
@@ -370,7 +364,7 @@ def ask_live_model(requirements_text: str, diff: str) -> ModelAnswer:
     st.session_state["call_count"] = call_count + 1
     try:
         return run_live_check(
-            requirements_text, diff, make_live_client(), make_live_ledger(), get_daily_limits()
+            requirements_text, diff, make_live_client(), make_live_ledger(), DAILY_LIMITS
         )
     except LimitReachedError:
         # The limit of the day refused it before a call, so the visitor keeps this check.
@@ -429,9 +423,9 @@ def show_status(text: str, status: AnswerStatus, expected_status: ShownStatus | 
         status_column.markdown(format_status(status.status))
         if expected_status is not None and status.status != expected_status:
             status_column.markdown(f":red[Wrong answer.] Right: {format_status(expected_status)}")
-        reason_column.text(text)
+        reason_column.text(text, width="stretch")
         with reason_column.container(key=f"reason-{status.req_id}"):
-            st.text(status.reason)
+            st.text(status.reason, width="stretch")
         if status.diff_quote:
             code_column.code(status.diff_quote, language="python", wrap_lines=True)
 
@@ -444,7 +438,7 @@ def show_extra_behaviour(
     with st.container(border=True):
         st.markdown("**Does the code do something nobody asked for?**")
         for behaviour in reported:
-            st.text(f"• {behaviour}")
+            st.text(f"• {behaviour}", width="stretch")
         if not reported:
             st.markdown("The model found nothing like that.")
         if example is not None:

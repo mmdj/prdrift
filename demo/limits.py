@@ -76,3 +76,8 @@ class DailyLimits:
         """Replace the highest price of the call with what it really took."""
         with self.lock:
             call.usd = usd
+
+
+# The one counter of all visitors. A plain module object on purpose, not st.cache_resource: Streamlit
+# clears that cache for everybody when any browser sends it a "clear_cache" message.
+DAILY_LIMITS = DailyLimits()

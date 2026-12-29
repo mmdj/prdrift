@@ -83,6 +83,12 @@
    the counter of characters next to it stays. */
 [data-testid="InputInstructions"] span:not(:last-child) { display: none; }
 [data-testid="InputInstructions"] span::before { content: none !important; }
+/* Every line of a requirement or a reason takes its direction from its own first letter, so Hebrew
+   stands right to left next to English. The diff and st.code() are code and stay left to right. */
+.st-key-requirements_text textarea, [data-testid="stText"] span {
+  unicode-bidi: plaintext; text-align: start;
+}
+[data-testid="stText"] span { display: block; }
 .st-key-diff_text textarea { font-family: Consolas, "Source Code Pro", monospace; font-size: 0.9rem; }
 
 @media (max-width: 1000px) {

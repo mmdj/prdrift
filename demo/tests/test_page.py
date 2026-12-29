@@ -15,7 +15,12 @@ from streamlit.testing.v1 import AppTest
 from demo import page, saved_examples
 from demo.draw_scheme import draw_phone_scheme, draw_wide_scheme
 from demo.eval_numbers import load_newest_numbers
-from demo.limits import MAX_CALLS_PER_DAY, MAX_CALLS_PER_VISIT, LimitReachedError
+from demo.limits import (
+    MAX_CALLS_PER_DAY,
+    MAX_CALLS_PER_VISIT,
+    DailyLimits,
+    LimitReachedError,
+)
 from demo.saved_examples import load_example
 from prdrift.adapters.llm.factory import ANTHROPIC_API_KEY_VARIABLE
 from prdrift.adapters.retrieval.tree_sitter_chunker import DEFINITION_KINDS
@@ -25,6 +30,8 @@ from tests.fakes import FakeLLMClient
 
 DEMO_FOLDER = Path(__file__).parents[1]
 REPOSITORY_FOLDER = DEMO_FOLDER.parent
+# "The discount is up to 50" in Hebrew.
+HEBREW_RULE = "\u05d4\u05e0\u05d7\u05d4 \u05e2\u05d3 50"
 HOSTILE_TEXT = (
     "![x](https://evil.example/x.png) <script>alert(1)</script> [click](https://evil.example)"
 )
@@ -50,7 +57,7 @@ def refuse_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
 def start_without_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test with the live check off and no calls counted."""
     monkeypatch.delenv(ANTHROPIC_API_KEY_VARIABLE, raising=False)
-    page.get_daily_limits.clear()
+    monkeypatch.setattr(page, "DAILY_LIMITS", DailyLimits())
 
 
 def use_fake_model(
@@ -202,7 +209,7 @@ def test_visit_has_its_own_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 
 def test_used_up_day_stops_every_visitor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     client = use_fake_model(monkeypatch, tmp_path)
-    limits = page.get_daily_limits()
+    limits = page.DAILY_LIMITS
     with pytest.raises(LimitReachedError):
         while True:
             limits.reserve_call()
@@ -218,7 +225,7 @@ def test_click_refused_by_the_day_does_not_use_a_check_of_the_visit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     use_fake_model(monkeypatch, tmp_path)
-    limits = page.get_daily_limits()
+    limits = page.DAILY_LIMITS
     calls = []
     while limits.count_calls_left() > 0:
         calls.append(limits.reserve_call())
@@ -276,6 +283,19 @@ def test_problem_is_hidden_after_the_text_changes():
     app.text_area(key="diff_text").set_value("+another line").run()
 
     assert not app.warning
+
+
+def test_browser_cannot_reset_the_limit_of_the_day(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    client = use_fake_model(monkeypatch, tmp_path)
+    while page.DAILY_LIMITS.count_calls_left() > 0:
+        page.DAILY_LIMITS.reserve_call()
+
+    # What Streamlit does when any browser sends it a "clear_cache" message.
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    run_page().button(key="ask-model").click().run()
+
+    assert client.prompts == []
 
 
 def test_empty_requirements_are_refused_before_a_call(
@@ -352,6 +372,29 @@ def test_evals_name_the_real_difference_between_the_models():
     assert "14 of 15" in evals_html
     assert "A real difference" in evals_html
     assert "A small lead" in evals_html
+
+
+def test_hebrew_requirement_is_checked_and_shown_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    client = use_fake_model(monkeypatch, tmp_path)
+    app = run_page()
+    app.text_area(key="requirements_text").set_value(HEBREW_RULE)
+
+    app.button(key="ask-model").click().run()
+
+    assert HEBREW_RULE in client.prompts[0]
+    assert HEBREW_RULE in [text.value for text in app.text]
+
+
+def test_only_the_code_field_keeps_one_direction():
+    # A browser draws the direction, so the test can only see that the rule is there.
+    style = (DEMO_FOLDER / "style.css").read_text(encoding="utf-8")
+    [selectors] = re.findall(r"([^{}]+)\{\s*unicode-bidi: plaintext", style)
+
+    assert ".st-key-requirements_text textarea" in selectors
+    assert '[data-testid="stText"]' in selectors
+    assert "diff_text" not in selectors
 
 
 def test_page_code_never_turns_off_the_html_protection():
@@ -455,7 +498,7 @@ def test_counter_shows_the_limit_of_all_visitors_when_it_is_closer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     use_fake_model(monkeypatch, tmp_path)
-    limits = page.get_daily_limits()
+    limits = page.DAILY_LIMITS
     for _ in range(MAX_CALLS_PER_DAY - 3):
         limits.set_real_price(limits.reserve_call(), 0)
 
