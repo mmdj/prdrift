@@ -1,0 +1,68 @@
+{
+  "name": "all-at-once",
+  "title": "Break everything",
+  "explanation": "The limit is wrong, the receipt line is missing, and the coffee is free.",
+  "diff": "diff --git a/pricing.py b/pricing.py\n--- a/pricing.py\n+++ b/pricing.py\n@@ -1,5 +1,13 @@\n \"\"\"Order pricing for the shop.\"\"\"\n \n \n+def order_discount(prices):\n+    total = sum(prices)\n+    if total >= 100:\n+        discount = total * 0.10\n+        return min(discount, 100)\n+    return 0\n+\n+\n def order_total(prices):\n-    return sum(prices)\n+    return sum(prices) - order_discount(prices)\ndiff --git a/receipt.py b/receipt.py\n--- a/receipt.py\n+++ b/receipt.py\n@@ -6,4 +6,6 @@\n def receipt_lines(prices):\n     lines = [f\"Item: {price:.2f}\" for price in prices]\n     lines.append(f\"Total: {pricing.order_total(prices):.2f}\")\n+    if len(prices) >= 5:\n+        lines.append(\"Show this receipt for a free coffee.\")\n     return lines\n",
+  "requirements": [
+    {
+      "req_id": "REQ-001",
+      "text": "Orders with a total of 100 or more get a 10% discount.",
+      "expected_status": "DONE"
+    },
+    {
+      "req_id": "REQ-002",
+      "text": "The discount is never more than 50.",
+      "expected_status": "CONTRADICTED"
+    },
+    {
+      "req_id": "REQ-003",
+      "text": "Orders under 100 get no discount.",
+      "expected_status": "DONE"
+    },
+    {
+      "req_id": "REQ-004",
+      "text": "The receipt shows the discount as a separate line.",
+      "expected_status": "MISSING"
+    }
+  ],
+  "undocumented_behaviour": [
+    "A receipt with 5 or more items offers a free coffee."
+  ],
+  "answer": {
+    "model": "claude-opus-5-6",
+    "answered_at": "2026-12-29T10:31:36.008537+00:00",
+    "prompt_version": "v4",
+    "prompt_hash": "24818fbedb80a09716019252d79962e9c2e5cb815c429864bad0af8f6a8da0f0",
+    "statuses": [
+      {
+        "req_id": "REQ-001",
+        "status": "DONE",
+        "reason": "Orders with a total of 100 or more get a discount of 10% of the total, which is subtracted in order_total.",
+        "diff_quote": "    if total >= 100:\n        discount = total * 0.10"
+      },
+      {
+        "req_id": "REQ-002",
+        "status": "CONTRADICTED",
+        "reason": "The diff caps the discount at 100 instead of 50.",
+        "diff_quote": "return min(discount, 100)"
+      },
+      {
+        "req_id": "REQ-003",
+        "status": "DONE",
+        "reason": "Orders with a total under 100 fall through to a discount of 0.",
+        "diff_quote": "return 0"
+      },
+      {
+        "req_id": "REQ-004",
+        "status": "MISSING",
+        "reason": "The diff changes the receipt code but never adds a separate discount line.",
+        "diff_quote": null
+      }
+    ],
+    "undocumented_behaviour": [
+      "Receipts for orders with five or more items show a line offering a free coffee."
+    ],
+    "cost_usd": 0.017748,
+    "duration_ms": 2731
+  }
+}

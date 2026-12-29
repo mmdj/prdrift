@@ -1,0 +1,10 @@
+# For Streamlit Community Cloud, which reads the dependency file next to the page first.
+# On this computer the page uses the "demo" group of pyproject.toml; test_page.py compares the two.
+# After streamlit: what the product's check and its model clients import.
+streamlit>=1.69.0
+anthropic>=1.13.0
+httpx>=0.28.1
+ollama>=0.6.2
+openai>=3.28.0
+pydantic>=2.13.5
+pyyaml>=6.0.3

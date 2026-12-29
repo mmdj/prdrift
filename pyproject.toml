@@ -40,6 +40,10 @@ requires = ["uv_build>=0.12.19,<0.13.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
+# The temporary demo page (demo/README.md); the product never imports it.
+demo = [
+    "streamlit>=1.69.0",
+]
 dev = [
     "import-linter>=2.17",
     "mypy>=2.4.1",
@@ -59,7 +63,7 @@ dev = [
 # "uv run --env-file .env pytest -m eval -s", after a change of a prompt or the model.
 addopts = ["-m", "not real_model and not real_cloud and not eval"]
 # Only our tests: data/ can hold copies of other projects with their own tests.
-testpaths = ["tests"]
+testpaths = ["tests", "demo/tests"]
 markers = [
     "real_model: loads a real embedding model; skipped without the optional embeddings group",
     "eval: runs every eval case with the real model of PRDRIFT_LLM_PROVIDER and saves the report",
@@ -88,7 +92,7 @@ known-third-party = ["alembic"]
 python_version = "3.14"
 # tests too: a fake that no longer matches its port fails here, not in the middle of a test run.
 # The experiments the tests import are checked with them.
-files = ["src", "tests"]
+files = ["src", "tests", "demo"]
 # Every function carries type hints (ADR-0012); mypy checks that none is left out.
 disallow_untyped_defs = true
 # Two strict flags for the whole code: each reports only a cast or an ignore comment that is not
@@ -130,7 +134,7 @@ ignore_missing_imports = true
 # fixtures are typed. check_untyped_defs still checks the body of every test, so a fake passed
 # where a port is expected is checked there too; without it mypy skips those bodies.
 [[tool.mypy.overrides]]
-module = ["tests.*"]
+module = ["tests.*", "demo.tests.*"]
 disallow_untyped_defs = false
 check_untyped_defs = true
 
@@ -175,10 +179,15 @@ forbidden_modules = [
 
 [[tool.importlinter.contracts]]
 id = "no-experiments"
-name = "the product imports no experiments and no evals"
+name = "the product imports no experiments, no evals and no demo page"
 type = "forbidden"
 source_modules = ["prdrift"]
-forbidden_modules = ["evals", "experiments"]
+# streamlit too: the demo page is temporary, so nothing of it may live in the product.
+forbidden_modules = ["evals", "experiments", "demo", "streamlit"]
+
+[tool.uv]
+# "uv sync" installs the demo group too, so CI checks and tests the page like the other code.
+default-groups = ["dev", "demo"]
 
 # PyTorch for the CPU only. PyPI's Linux wheels bundle the CUDA libraries (several GB); the CPU
 # index keeps the optional "embeddings" install small on every system. explicit = true: only torch

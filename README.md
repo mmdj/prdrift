@@ -16,6 +16,20 @@ history of checks need the database. Product requirements: [`docs/PRD.md`](docs/
 architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the flow as built:
 [`docs/FLOW.md`](docs/FLOW.md).
 
+## Run the demo
+
+A page in the browser that shows PRDrift on a small invented shop: break its pull request, or edit the
+requirements and the code, and ask a real model what is wrong.
+
+```bash
+uv run --env-file .env streamlit run demo/streamlit_app.py
+```
+
+The live check needs `ANTHROPIC_API_KEY` and costs about $0.0006. Without the key (and without
+`--env-file .env`) the page still works and shows saved answers.
+
+More about the page: [`demo/README.md`](demo/README.md).
+
 ## Quick start (CLI)
 
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. The default LLM provider is

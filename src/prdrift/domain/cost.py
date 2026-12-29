@@ -5,8 +5,11 @@ from pydantic import BaseModel
 TOKENS_PER_MILLION = 1_000_000
 
 # US dollars per one million tokens: (input price, output price), keyed by (provider, model).
-# Prices checked on 2026-10-14 at the Anthropic pricing page, claude-opus-5-6 on 2026-12-28
-# (https://platform.claude.com/docs/en/about-claude/pricing). Thinking tokens are billed as output.
+# Prices checked on 2026-10-14 at the Anthropic pricing page, claude-opus-5-6 on 2026-12-28,
+# claude-sonnet-5-6 and claude-haiku-5-5 on 2026-12-29
+# (https://platform.claude.com/docs/en/about-claude/pricing). Haiku 5.5 costs five times more for a
+# prompt over 100,000 tokens. Not modelled: a diff of 200,000 characters is about 60,000 tokens.
+# Thinking tokens are billed as output.
 # Prompt-cache prices are not here yet: we send no cache_control, so every input token is a base one.
 # Ollama cloud models: prices checked on 2026-11-20 at https://ollama.com/pricing, where "gemma4" is
 # the model we run as "gemma4:cloud" and "gpt-oss:20b" the one we run as "gpt-oss:20b-cloud". The
@@ -18,7 +21,9 @@ TOKENS_PER_MILLION = 1_000_000
 PRICES_USD_PER_MILLION_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
     ("anthropic", "claude-opus-5-6"): (4.00, 20.00),
     ("anthropic", "claude-opus-5-5"): (4.00, 20.00),
+    ("anthropic", "claude-sonnet-5-6"): (2.00, 10.00),
     ("anthropic", "claude-sonnet-5-5"): (2.00, 10.00),
+    ("anthropic", "claude-haiku-5-5"): (0.10, 0.50),
     ("anthropic", "claude-haiku-4-5"): (1.00, 5.00),
     ("ollama", "gemma4:cloud"): (0.14, 0.40),
     ("ollama-openai", "gemma4:cloud"): (0.14, 0.40),

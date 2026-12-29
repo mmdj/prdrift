@@ -27,7 +27,7 @@ DEFAULT_MODELS = {
     "cloudflare": "@cf/openai/gpt-oss-120b",
     # Eval run of 2026-12-28: 49 of 51 statuses right, median $0.0175 per PR. Anthropic keeps the
     # requests of this model for 30 days; "claude-opus-5-5" costs the same and has no such rule.
-    # Other priced models (domain/cost.py): "claude-sonnet-5-5", "claude-haiku-4-5".
+    # Other priced models (domain/cost.py): "claude-sonnet-5-6", "claude-haiku-5-5".
     "anthropic": "claude-opus-5-6",
 }
 

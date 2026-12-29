@@ -9,3 +9,5 @@ scratch/
 experiments/results/
 # Raw results of the eval runner (evals/run_evals.py)
 evals/results/
+# Keys of the demo page (demo/)
+.streamlit/secrets.toml

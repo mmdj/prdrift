@@ -1,0 +1,30 @@
+# Settings of the demo page (demo/). Here and not in demo/, because Streamlit reads this folder from
+# the place the app is started in, and the hosting starts it in the repository root.
+
+[theme]
+base = "dark"
+primaryColor = "#82b4dc"
+backgroundColor = "#2b2b2b"
+secondaryBackgroundColor = "#3c3f41"
+codeBackgroundColor = "#313335"
+textColor = "#dfe1e5"
+linkColor = "#82b4dc"
+borderColor = "#515658"
+redColor = "#e57373"
+greenColor = "#8fbf7a"
+yellowColor = "#ffc66d"
+orangeColor = "#ffc66d"
+blueColor = "#82b4dc"
+grayColor = "#a9b7c6"
+
+[client]
+# A visitor never sees a stack trace or the developer menu.
+showErrorDetails = "none"
+toolbarMode = "minimal"
+
+[server]
+# The page takes no files; 1 MB is the smallest limit.
+maxUploadSize = 1
+
+[browser]
+gatherUsageStats = false
