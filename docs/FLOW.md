@@ -634,7 +634,8 @@ flowchart LR
     p_proofs["demo/quote_check.py<br/>ready answers DONE, each with another proof"] --> p_gate["apply_status_gate()<br/>the product's check, no model"] --> p_page
     p_draw["python -m demo.draw_scheme"] --> p_scheme(["demo/how_it_works_wide.svg, _phone.svg"]) --> p_page
     p_inside["demo/inside.html, style.css"] --> p_page
-    p_prd["demo/prds/{name}.md<br/>English and Hebrew"] --> p_build_prds["python -m demo.build_prds<br/>by hand"] --> p_prds(["demo/prds/{name}.json<br/>requirements with quotes"]) --> p_page
+    p_prd["demo/prds/{name}.md<br/>English and Hebrew"] --> p_build_prds["python -m demo.build_prds<br/>by hand"] --> p_prds(["demo/prds/{name}.json<br/>requirements with quotes"]) --> p_read_prds["demo/saved_prds.py<br/>read_prd(), load_extraction()"] --> p_page
+    p_prd --> p_read_prds
     p_visitor(["browser: a PRD, a ready breakage<br/>or the visitor's own text"]) --> p_page
     p_page -->|"button, at most 10 per visit"| p_live["demo/live_check.py<br/>run_live_extraction(), run_live_check()<br/>one accounted call each"]
     p_live --> p_limits["demo/limits.py DailyLimits<br/>60 calls, $0.10 in 24 hours, in memory"]

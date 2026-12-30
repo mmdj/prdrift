@@ -842,8 +842,61 @@ def test_hebrew_ready_bug_gets_no_english_saved_answer():
 
     app.button(key="ask-model").click().run()
 
-    assert "with the English PRD still show a saved answer" in app.warning[0].value
+    assert page.SAVED_ANSWER_HINT in app.warning[0].value
     assert not app.info
+
+
+def test_steps_of_the_hint_bring_a_saved_answer_back():
+    app = run_page()
+    app.text_area(key="prd_text").set_value("My own PRD.")
+    app.text_area(key="requirement_1").set_value("My own rule.")
+    app.text_area(key="diff_text").set_value("+my own line")
+    app.button(key="ask-model").click().run()
+    assert page.SAVED_ANSWER_HINT in app.warning[-1].value
+
+    app.segmented_control(key="prd_language").set_value(page.HEBREW).run()
+    app.segmented_control(key="prd_language").set_value(page.ENGLISH).run()
+    app.button(key="break-no-cap").click().run()
+    app.button(key="ask-model").click().run()
+
+    assert not app.warning
+    assert "This is a saved answer" in app.info[0].value
+
+
+def test_requirement_from_an_own_prd_is_checked_against_a_planted_bug(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    client = use_fake_extractor(
+        monkeypatch, tmp_path, {"Tea is free.": "tea costs nothing", "Invented.": "coffee"}
+    )
+    app = run_page()
+    app.text_area(key="prd_text").set_value("People like tea, so tea costs nothing.")
+    app.button(key="extract").click().run()
+    app.button(key="break-no-cap").click().run()
+    # DONE without a line of the code as its proof.
+    status = {"req_id": "REQ-001", "status": "DONE", "reason": "It is there."}
+    client.answer_text = json.dumps({"statuses": [status], "undocumented_behaviour": []})
+
+    app.button(key="ask-model").click().run()
+
+    assert not app.exception
+    _, check_prompt = client.prompts
+    assert "Tea is free." in check_prompt
+    assert "Invented." not in check_prompt
+    # The whole text of the card: the other blocks add the meaning of the status after it.
+    assert page.format_status("NEEDS_DECISION") in [item.value for item in app.markdown]
+    assert f"Live checks left: {MAX_CALLS_PER_VISIT - 2} of" in read_markdown(app)
+
+
+def test_answer_does_not_move_the_blocks_under_it():
+    # Streamlit closes an open table when its place on the page changes.
+    app = run_page()
+    block_count = len(app.main.children)
+
+    app.button(key="ask-model").click().run()
+
+    assert "What the model found" in [item.value for item in app.subheader]
+    assert len(app.main.children) == block_count
 
 
 def test_only_the_code_field_keeps_one_direction():

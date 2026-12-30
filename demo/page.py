@@ -81,7 +81,11 @@ ENGLISH = "English"
 HEBREW = "\u05e2\u05d1\u05e8\u05d9\u05ea"
 # The file name of the ready PRD in every language of the switch.
 PRD_NAMES = {ENGLISH: "english", HEBREW: "hebrew"}
-SAVED_ANSWER_HINT = "The ready bugs with the English PRD still show a saved answer."
+# Only the switch of the language brings back both the PRD and its requirements.
+SAVED_ANSWER_HINT = (
+    "Only the ready English texts have a saved answer. To get them back, switch the PRD to Hebrew "
+    "and then to English, and choose a ready bug."
+)
 WINNER_MARK = '<span class="prdrift-winner" title="the best result">\N{TROPHY}</span> '
 BUTTONS_PER_ROW = 3
 # About as high as the four ready requirements next to it.
@@ -333,10 +337,13 @@ def show_sandbox(numbers_by_model: dict[str, EvalNumbers]) -> None:
             check_texts(example, requirements, diff, finished_calls)
         # Draw the page again: the buttons are on and the number of checks left is new.
         st.rerun()
-    show_problem("problem", (requirements, diff))
-    result = finished_calls.result
-    if result and (result.requirements, result.diff) == (requirements, diff):
-        show_result(example, result, numbers_by_model)
+    # The container is always there, so a new answer does not move the blocks under it: Streamlit
+    # would draw them again and close the tables the visitor has opened.
+    with st.container(key="answer"):
+        show_problem("problem", (requirements, diff))
+        result = finished_calls.result
+        if result and (result.requirements, result.diff) == (requirements, diff):
+            show_result(example, result, numbers_by_model)
 
 
 def show_prd(is_running: bool) -> str:

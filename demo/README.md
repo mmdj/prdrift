@@ -10,8 +10,9 @@ uv run --env-file .env streamlit run demo/streamlit_app.py
 The buttons "Extract the requirements" and "Check with the AI model" make one real call of Claude
 Haiku 5.5 each, about $0.0006. They need
 `ANTHROPIC_API_KEY`; on a public server use a separate key with a low spending limit, because a restart
-resets the page's own daily limit ($0.10). Without the key, or over a limit, the
-ready bugs show a saved answer from `examples/`. No database is needed.
+resets the page's own daily limit ($0.10). Without the key, or over a limit, a ready bug shows a saved
+answer from `examples/`, but only with the ready English requirements: after an edit the page says how to
+get them back. No database is needed.
 
 | File | What it is |
 |---|---|
@@ -49,5 +50,6 @@ uv run --env-file .env python -m demo.build_prds
 
 1. Delete `demo/` and `.streamlit/`.
 2. In `pyproject.toml`, remove the `demo` dependency group, `default-groups`, `demo/tests` in
-   `testpaths`, `demo` in the mypy `files`, and `demo` and `streamlit` in the `no-experiments` contract.
+   `testpaths`, `demo` in the mypy `files`, `demo.tests.*` in the mypy overrides, and in the
+   `no-experiments` contract `demo` and `streamlit` with their comment and "no demo page" in the name.
 3. Run `uv lock`, then remove the page from `README.md`, `docs/FLOW.md` and `.gitignore`.
