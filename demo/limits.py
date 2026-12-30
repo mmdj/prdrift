@@ -9,7 +9,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-MAX_REQUIREMENTS_CHARACTERS = 3_000
+MAX_PRD_CHARACTERS = 3_000
+MAX_REQUIREMENT_CHARACTERS = 250
 MAX_REQUIREMENT_COUNT = 12
 MAX_DIFF_CHARACTERS = 6_000
 

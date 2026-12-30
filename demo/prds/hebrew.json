@@ -1,0 +1,30 @@
+{
+  "model": "claude-haiku-5-5",
+  "answered_at": "2026-12-30T10:56:16.899988+00:00",
+  "prompt_hash": "c16bdbdbbebed545c6618ee531c0465a6b17debfe13f85b8bd98e0624b10a86a",
+  "requirements": [
+    {
+      "text": "Orders with a total amount of 100 or more receive a 10% discount.",
+      "quote": "הזמנות בסכום כולל של 100 ומעלה מזכות בהנחה של 10%",
+      "ambiguity_reason": null
+    },
+    {
+      "text": "The discount never exceeds 50.",
+      "quote": "ההנחה אינה עולה לעולם על 50",
+      "ambiguity_reason": null
+    },
+    {
+      "text": "Orders with a total amount below 100 do not receive a discount.",
+      "quote": "הזמנות בסכום הנמוך מ-100 אינן מזכות בהנחה",
+      "ambiguity_reason": null
+    },
+    {
+      "text": "The discount is shown on the receipt as a separate line.",
+      "quote": "ההנחה מוצגת בקבלה כשורה נפרדת",
+      "ambiguity_reason": null
+    }
+  ],
+  "ungrounded_count": 0,
+  "cost_usd": 0.00074,
+  "duration_ms": 4420
+}

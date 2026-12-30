@@ -7,7 +7,8 @@ so nothing in `src/` knows about it.
 uv run --env-file .env streamlit run demo/streamlit_app.py
 ```
 
-The button "Check with the AI model" makes a real call of Claude Haiku 5.5, about $0.0006. It needs
+The buttons "Extract the requirements" and "Check with the AI model" make one real call of Claude
+Haiku 5.5 each, about $0.0006. They need
 `ANTHROPIC_API_KEY`; on a public server use a separate key with a low spending limit, because a restart
 resets the page's own daily limit ($0.10). Without the key, or over a limit, the
 ready bugs show a saved answer from `examples/`. No database is needed.
@@ -16,8 +17,9 @@ ready bugs show a saved answer from `examples/`. No database is needed.
 |---|---|
 | `streamlit_app.py`, `page.py`, `style.css` | the page |
 | `inside.html` | the cards "What is inside" |
+| `prds/*.md`, `prds/*.json`, `saved_prds.py` | the ready PRDs in English and Hebrew and the requirements extracted from them |
 | `prices.py` | the list prices of the Cloudflare models |
-| `live_check.py`, `limits.py` | the live check and its limits |
+| `live_check.py`, `limits.py` | the live extraction and check, and their limits |
 | `saved_examples.py`, `examples/*.json` | the saved answers and how they are read |
 | `eval_numbers.py` | the numbers from `evals/reports/` |
 | `breakages.py`, `build_examples.py` | the breakages of the shop and the script that asks the models |
@@ -33,6 +35,12 @@ uv run --env-file .env python -m demo.build_examples --provider anthropic
 ```
 
 It costs about $0.11 for the six examples. Without `--provider` only the texts are written again.
+
+The same for the PRDs, after a change of their text or of the extraction prompt; about $0.0015:
+
+```bash
+uv run --env-file .env python -m demo.build_prds
+```
 
 ## Delete the page
 

@@ -8,11 +8,12 @@ load a picture or show a link. The other texts are our own and are committed in 
 import base64
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from typing import Literal
 
 import streamlit as st
 
@@ -28,18 +29,22 @@ from demo.limits import (
     DAILY_LIMITS,
     MAX_CALLS_PER_VISIT,
     MAX_DIFF_CHARACTERS,
-    MAX_REQUIREMENTS_CHARACTERS,
+    MAX_PRD_CHARACTERS,
+    MAX_REQUIREMENT_CHARACTERS,
+    MAX_REQUIREMENT_COUNT,
     LimitReachedError,
 )
 from demo.live_check import (
     LIVE_MODEL,
     LiveCheckError,
+    clean_requirements,
+    find_prd_problem,
     find_text_problem,
     is_live_check_ready,
     make_live_client,
     make_live_ledger,
     run_live_check,
-    split_requirements,
+    run_live_extraction,
 )
 from demo.saved_examples import (
     AnswerStatus,
@@ -48,6 +53,7 @@ from demo.saved_examples import (
     ShownStatus,
     load_example,
 )
+from demo.saved_prds import ExtractedText, Extraction, load_extraction, read_prd
 from evals.matching import is_undocumented_behaviour_right
 
 logger = logging.getLogger(__name__)
@@ -73,8 +79,19 @@ EXAMPLE_ICONS = {
 }
 # The languages whose code the product cuts by functions (adapters/retrieval/tree_sitter_chunker.py).
 CODE_LANGUAGES = ("Python", "C#", "Java", "JavaScript", "TypeScript", "Go")
+ENGLISH = "English"
+# The word "Hebrew" in Hebrew.
+HEBREW = "\u05e2\u05d1\u05e8\u05d9\u05ea"
+# The file name of the ready PRD in every language of the switch.
+PRD_NAMES = {ENGLISH: "english", HEBREW: "hebrew"}
+SAVED_ANSWER_HINT = "The ready bugs with the English PRD still show a saved answer."
 WINNER_MARK = '<span class="prdrift-winner" title="the best result">\N{TROPHY}</span> '
 BUTTONS_PER_ROW = 3
+# About as high as the four ready requirements next to it.
+PRD_HEIGHT = 311
+
+# What the model can be doing for the visitor.
+RunningStep = Literal["extraction", "check"]
 FIRST_EXAMPLE_NAME = "wrong-cap"
 FIRST_SCREEN_REQUIREMENT = "REQ-002"
 
@@ -92,7 +109,7 @@ STATUS_LOOKS: dict[ShownStatus, tuple[str, str, str]] = {
 class ShownResult:
     """The last answer of this visit and the texts it belongs to."""
 
-    requirements_text: str
+    requirements: tuple[str, ...]
     diff: str
     answer: ModelAnswer
     # Why a saved answer is shown instead of a live one; None for a live answer.
@@ -101,11 +118,33 @@ class ShownResult:
 
 @dataclass(frozen=True)
 class ShownProblem:
-    """Why the last click of this visit gave no answer, and the texts it belongs to."""
+    """Why the last click of this visit gave no answer, and the texts the model was to read."""
 
-    requirements_text: str
-    diff: str
+    texts: tuple[object, ...]
     message: str
+
+
+@dataclass(frozen=True)
+class ShownExtraction:
+    """Where the requirements in the fields come from: the PRD and the answer to it."""
+
+    prd: str
+    extraction: Extraction
+    is_live: bool
+
+
+@dataclass
+class FinishedCalls:
+    """The answers of this visit.
+
+    A plain object in the session. When the visitor changes something during a call, Streamlit stops
+    the script at its next command, and writing to st.session_state is one; writing here is not, so a
+    paid answer is never lost.
+    """
+
+    # Not in the fields yet; None after they are filled.
+    new_extraction: ShownExtraction | None = None
+    result: ShownResult | None = None
 
 
 def show_page() -> None:
@@ -180,7 +219,7 @@ def show_mismatch(example: SavedExample) -> None:
             st.markdown(f"{format_status(status.status)}: {meaning}")
             st.text(status.reason, width="stretch")
         st.caption(
-            f"A real answer of {get_model_label(answer.model)}, saved on {format_day(answer)}. "
+            f"A real answer of {get_model_label(answer.model)}, saved on {format_day(answer.answered_at)}. "
             "You can run a live check below."
         )
 
@@ -219,82 +258,291 @@ def show_inside() -> None:
 def show_sandbox(numbers_by_model: dict[str, EvalNumbers]) -> None:
     """Let the visitor break the shop, edit its texts and ask a model about them."""
     st.header("Try to break it", anchor="try-to-break-it")
-    st.markdown("**1. Plant a bug** in the pull request of a small shop.")
+    ready_prds = load_ready_prds()
+    if len(ready_prds) < len(PRD_NAMES):
+        st.warning("A ready PRD cannot be shown now.")
+    if not ready_prds:
+        return
     loaded_examples = {name: load_example_or_warn(name) for name in EXAMPLE_ICONS}
     examples = {name: example for name, example in loaded_examples.items() if example is not None}
     if not examples:
         return
     if st.session_state.get("chosen_example") not in examples:
         choose_example(next(iter(examples.values())))
-    show_breakage_buttons(list(examples.values()))
+        fill_ready_prd()
+    finished_calls: FinishedCalls = st.session_state.setdefault("finished_calls", FinishedCalls())
+    if finished_calls.new_extraction is not None:
+        # Here and not right after the call: a field that is already drawn cannot be changed.
+        fill_requirements(finished_calls.new_extraction)
+        finished_calls.new_extraction = None
+    # The step the model works on now, or None. Every button is off then: a second click would pay
+    # for a second call. The text fields stay on, because Streamlit ignores the last edit of a field
+    # that is switched off by the same click.
+    running_step: RunningStep | None = st.session_state.get("running_step")
+    is_running = running_step is not None
+
+    st.caption(
+        f"The two model buttons send your text to Anthropic ({get_model_label(LIVE_MODEL)}): do not "
+        "paste anything confidential."
+    )
+
+    st.segmented_control(
+        "Language of the PRD",
+        tuple(ready_prds),
+        default=next(iter(ready_prds)),
+        required=True,
+        key="prd_language",
+        disabled=is_running,
+        on_change=fill_ready_prd,
+    )
+    prd_column, requirements_column = st.columns(2)
+    with prd_column.container(gap="xsmall"):
+        prd = show_prd(is_running)
+    with requirements_column.container(gap="xsmall"):
+        requirements = show_requirement_fields(prd, is_running)
+
+    st.markdown("**3. Plant a bug** in the pull request, or change its text yourself.")
+    show_breakage_buttons(list(examples.values()), is_running)
     example = examples[st.session_state["chosen_example"]]
     st.markdown(example.explanation)
-
-    st.markdown("**2. Or change the texts yourself:** a number, a word, a whole line.")
-    requirements_column, code_column = st.columns([2, 3])
-    requirements_text = requirements_column.text_area(
-        "Requirements, one per line",
-        key="requirements_text",
-        height=420,
-        max_chars=MAX_REQUIREMENTS_CHARACTERS,
-    )
-    diff = code_column.text_area(
+    diff = st.text_area(
         "Pull request: lines with + are new, lines with - are removed",
         key="diff_text",
         height=420,
         max_chars=MAX_DIFF_CHARACTERS,
     )
 
-    st.markdown("**3. Ask the model** whether the code does what the requirements say.")
-    is_checking = st.session_state.get("is_checking", False)
-    # Off while the model answers: a second click would start and pay for a second call.
+    st.markdown("**4. Ask the model** whether the code does what the requirements say.")
     st.button(
         "Check with the AI model",
         key="ask-model",
         type="primary",
         icon=":material/play_arrow:",
         width="stretch",
-        disabled=is_checking,
-        on_click=start_checking,
+        disabled=is_running,
+        on_click=start_step,
+        args=("check",),
     )
     st.markdown(describe_calls_left())
-    st.caption(
-        f"A real call of {get_model_label(LIVE_MODEL)}, a few seconds. Your text "
-        "goes to Anthropic: do not paste anything confidential."
-    )
-    if is_checking:
+    st.caption("A real call of the model, a few seconds.")
+    if running_step is not None:
         # Before the call: one click must ask once, also when the visitor interrupts this run.
-        st.session_state["is_checking"] = False
-        check_texts(example, requirements_text, diff)
-        # Draw the page again: the button is on and the number of checks left is new.
+        st.session_state["running_step"] = None
+        if running_step == "extraction":
+            with prd_column:
+                extract_from_prd(prd, finished_calls)
+        else:
+            check_texts(example, requirements, diff, finished_calls)
+        # Draw the page again: the buttons are on and the number of checks left is new.
         st.rerun()
-    # A message or an answer about an earlier text would mislead, so any change hides it.
-    problem: ShownProblem | None = st.session_state.get("problem")
-    if problem and (problem.requirements_text, problem.diff) == (requirements_text, diff):
-        st.warning(problem.message)
-    result: ShownResult | None = st.session_state.get("result")
-    if result and (result.requirements_text, result.diff) == (requirements_text, diff):
+    show_problem("problem", (requirements, diff))
+    result = finished_calls.result
+    if result and (result.requirements, result.diff) == (requirements, diff):
         show_result(example, result, numbers_by_model)
 
 
-def start_checking() -> None:
-    """Remember the click: the page is drawn again with the button off, and then asks the model."""
-    st.session_state["is_checking"] = True
+def show_prd(is_running: bool) -> str:
+    """Show the PRD and the button that extracts its requirements; return the text."""
+    st.markdown("**1. The PRD** as a product manager writes it. You can change it.")
+    prd = st.text_area(
+        "PRD",
+        key="prd_text",
+        height=PRD_HEIGHT,
+        max_chars=MAX_PRD_CHARACTERS,
+        label_visibility="collapsed",
+    )
+    st.button(
+        "Extract the requirements",
+        key="extract",
+        icon=":material/arrow_forward:",
+        help="A real call of the model. It uses one live check.",
+        disabled=is_running,
+        on_click=start_step,
+        args=("extraction",),
+    )
+    show_problem("extraction_problem", (prd,))
+    return prd
+
+
+def show_problem(key: str, texts: tuple[object, ...]) -> None:
+    """Show the message kept under the key, but only while it is about these texts."""
+    problem: ShownProblem | None = st.session_state.get(key)
+    if problem and problem.texts == texts:
+        st.warning(problem.message)
+
+
+def show_requirement_fields(prd: str, is_running: bool) -> tuple[str, ...]:
+    """Show one field per requirement and return the texts that are not empty."""
+    st.markdown("**2. The requirements** the model found in it. A person corrects them.")
+    shown_extraction: ShownExtraction = st.session_state["extraction"]
+    if prd != shown_extraction.prd:
+        st.warning("These requirements are from an earlier text of the PRD. Extract them again.")
+    extracted = get_fitting_requirements(shown_extraction.extraction)
+    texts = []
+    for number in range(1, st.session_state["requirement_count"] + 1):
+        text = st.text_area(
+            f"Requirement {number}",
+            key=make_requirement_key(number),
+            height="content",
+            max_chars=MAX_REQUIREMENT_CHARACTERS,
+            placeholder="An empty field is not checked",
+            label_visibility="collapsed",
+        )
+        texts.append(text)
+        # The words of the PRD prove the model's text, not what the visitor made of it.
+        if number <= len(extracted) and text == extracted[number - 1].text:
+            with st.container(key=f"quote-{number}"):
+                st.text(f'"{extracted[number - 1].quote}"', width="stretch")
+            ambiguity_reason = extracted[number - 1].ambiguity_reason
+            if ambiguity_reason is not None:
+                with st.container(key=f"unclear-{number}"):
+                    st.text(f"Unclear: {ambiguity_reason}", width="stretch")
+    st.button(
+        "Add a requirement",
+        key="add-requirement",
+        icon=":material/add:",
+        disabled=is_running or len(texts) >= MAX_REQUIREMENT_COUNT,
+        on_click=add_requirement,
+    )
+    st.caption(describe_extraction(shown_extraction))
+    return clean_requirements(texts)
+
+
+def describe_extraction(shown_extraction: ShownExtraction) -> str:
+    """Return who extracted the requirements, and how many of them are not shown."""
+    extraction = shown_extraction.extraction
+    source = (
+        "Live answer"
+        if shown_extraction.is_live
+        else f"Saved answer of {format_day(extraction.answered_at)}"
+    )
+    facts = [source, *describe_call(extraction), "in grey: the words of the PRD"]
+    if extraction.ungrounded_count:
+        facts.append(f"{extraction.ungrounded_count} left out: no such words in the PRD")
+    hidden_count = len(extraction.requirements) - len(get_fitting_requirements(extraction))
+    if hidden_count > 0:
+        facts.append(f"{hidden_count} more do not fit on this page")
+    return " · ".join(facts)
+
+
+def describe_call(answer: ModelAnswer | Extraction) -> list[str]:
+    """Return the model of a call, its time and its price."""
+    facts = [get_model_label(answer.model), f"{answer.duration_ms / 1000:.1f} s"]
+    if answer.cost_usd is not None:
+        facts.append(rf"\${answer.cost_usd:.4f}")
+    return facts
+
+
+def get_fitting_requirements(extraction: Extraction) -> tuple[ExtractedText, ...]:
+    """Return the requirements the page has room for.
+
+    A longer one is left out whole: Streamlit would cut its end, and with it maybe the exception
+    that changes its meaning.
+    """
+    short_requirements = [
+        requirement
+        for requirement in extraction.requirements
+        if len(requirement.text) <= MAX_REQUIREMENT_CHARACTERS
+    ]
+    return tuple(short_requirements[:MAX_REQUIREMENT_COUNT])
+
+
+def make_requirement_key(number: int) -> str:
+    """Return the session key of the field; numbers start at 1."""
+    return f"requirement_{number}"
+
+
+def add_requirement() -> None:
+    """Add one empty field under the others."""
+    st.session_state["requirement_count"] += 1
+    st.session_state[make_requirement_key(st.session_state["requirement_count"])] = ""
+
+
+def start_step(step: RunningStep) -> None:
+    """Remember the click: the page is drawn again with the buttons off, and then asks the model."""
+    st.session_state["running_step"] = step
 
 
 def choose_example(example: SavedExample) -> None:
-    """Put the texts of the example into the two text fields."""
+    """Put the pull request of the example into its field; the requirements stay."""
     st.session_state["chosen_example"] = example.name
-    st.session_state["requirements_text"] = make_requirements_text(example)
     st.session_state["diff_text"] = example.diff
 
 
-def make_requirements_text(example: SavedExample) -> str:
-    """Return the requirements of the example, one per line."""
-    return "\n".join(requirement.text for requirement in example.requirements)
+def load_ready_prds() -> dict[str, ShownExtraction]:
+    """Return the ready PRDs with their saved requirements by language, without the broken ones."""
+    ready_prds = {}
+    for language, name in PRD_NAMES.items():
+        try:
+            ready_prds[language] = ShownExtraction(
+                read_prd(name), load_extraction(name), is_live=False
+            )
+        except ValueError, OSError:
+            logger.exception("the ready PRD %s cannot be shown", name)
+    return ready_prds
 
 
-def show_breakage_buttons(examples: list[SavedExample]) -> None:
+def fill_ready_prd() -> None:
+    """Put the ready PRD in the chosen language and its saved requirements into the fields."""
+    ready_prds = load_ready_prds()
+    language = st.session_state.get("prd_language", next(iter(ready_prds)))
+    st.session_state["prd_text"] = ready_prds[language].prd
+    fill_requirements(ready_prds[language])
+
+
+def fill_requirements(shown_extraction: ShownExtraction) -> None:
+    """Put the extracted requirements into their fields, as many as the page allows."""
+    requirements = get_fitting_requirements(shown_extraction.extraction)
+    st.session_state["extraction"] = shown_extraction
+    st.session_state["requirement_count"] = len(requirements)
+    for number, requirement in enumerate(requirements, start=1):
+        st.session_state[make_requirement_key(number)] = requirement.text
+
+
+def extract_from_prd(prd: str, finished_calls: FinishedCalls) -> None:
+    """Ask the model for the requirements of the PRD and keep them or the problem.
+
+    Without a live answer a ready PRD gets its saved requirements back.
+    """
+    st.session_state["extraction_problem"] = None
+    text_problem = find_prd_problem(prd)
+    if text_problem is not None:
+        st.session_state["extraction_problem"] = ShownProblem((prd,), text_problem)
+        return
+
+    def ask() -> Extraction:
+        extraction = run_live_extraction(prd, make_live_client(), make_live_ledger(), DAILY_LIMITS)
+        if extraction.requirements:
+            finished_calls.new_extraction = ShownExtraction(prd, extraction, is_live=True)
+        return extraction
+
+    try:
+        with st.spinner("The model reads the PRD..."):
+            extraction = make_live_call(ask)
+    except (LimitReachedError, LiveCheckError) as error:
+        message = str(error)
+        for ready_prd in load_ready_prds().values():
+            if prd == ready_prd.prd:
+                message += " These are the saved requirements."
+                finished_calls.new_extraction = ready_prd
+        st.session_state["extraction_problem"] = ShownProblem((prd,), message)
+        return
+    if not extraction.requirements:
+        message = "The model found no requirement in this text."
+        if extraction.ungrounded_count:
+            message = (
+                f"Requirements left out: {extraction.ungrounded_count}. The model gave them quotes "
+                "that are not in the PRD."
+            )
+        st.session_state["extraction_problem"] = ShownProblem((prd,), message)
+
+
+def get_example_requirements(example: SavedExample) -> tuple[str, ...]:
+    """Return the texts of the requirements the saved answer is about."""
+    return tuple(requirement.text for requirement in example.requirements)
+
+
+def show_breakage_buttons(examples: list[SavedExample], is_running: bool) -> None:
     """Show one coloured button per breakage, in rows."""
     for start in range(0, len(examples), BUTTONS_PER_ROW):
         columns = st.columns(BUTTONS_PER_ROW)
@@ -307,14 +555,24 @@ def show_breakage_buttons(examples: list[SavedExample]) -> None:
                 icon=f":material/{EXAMPLE_ICONS[example.name]}:",
                 help=example.explanation,
                 width="stretch",
+                disabled=is_running,
                 on_click=choose_example,
                 args=(example,),
             )
 
 
-def is_unchanged(example: SavedExample, requirements_text: str, diff: str) -> bool:
-    """Say whether the texts are still those of the example, so its right answer is known."""
-    return (requirements_text, diff) == (make_requirements_text(example), example.diff)
+def has_saved_answer(example: SavedExample, requirements: tuple[str, ...], diff: str) -> bool:
+    """Say whether the saved answer is about these texts; it is only for the English PRD."""
+    return (requirements, diff) == (get_example_requirements(example), example.diff)
+
+
+def is_right_answer_known(example: SavedExample, requirements: tuple[str, ...], diff: str) -> bool:
+    """Say whether the texts are ready ones; the language does not change the right answer."""
+    ready_requirements = [
+        tuple(requirement.text for requirement in ready_prd.extraction.requirements)
+        for ready_prd in load_ready_prds().values()
+    ]
+    return requirements in ready_requirements and diff == example.diff
 
 
 def describe_calls_left() -> str:
@@ -324,38 +582,48 @@ def describe_calls_left() -> str:
     visit_calls_left = max(0, MAX_CALLS_PER_VISIT - st.session_state.get("call_count", 0))
     day_calls_left = DAILY_LIMITS.count_calls_left()
     if min(visit_calls_left, day_calls_left) == 0:
-        return "**No live checks left.** The ready bugs above still show a saved answer."
+        return f"**No live checks left.** {SAVED_ANSWER_HINT}"
     if day_calls_left < visit_calls_left:
         return f"**Live checks left: {day_calls_left}** today, for all visitors together"
     return f"**Live checks left: {visit_calls_left} of {MAX_CALLS_PER_VISIT}**"
 
 
-def check_texts(example: SavedExample, requirements_text: str, diff: str) -> None:
+def check_texts(
+    example: SavedExample,
+    requirements: tuple[str, ...],
+    diff: str,
+    finished_calls: FinishedCalls,
+) -> None:
     """Ask the model and keep its answer or the problem for this visit.
 
-    Without a live answer an unchanged example gets its saved one.
+    Without a live answer an unchanged example with the English PRD gets its saved one.
     """
     st.session_state["problem"] = None
-    text_problem = find_text_problem(requirements_text, diff)
+    text_problem = find_text_problem(requirements, diff)
     if text_problem is not None:
-        st.session_state["problem"] = ShownProblem(requirements_text, diff, text_problem)
+        st.session_state["problem"] = ShownProblem((requirements, diff), text_problem)
         return
+
+    def ask() -> None:
+        answer = run_live_check(
+            requirements, diff, make_live_client(), make_live_ledger(), DAILY_LIMITS
+        )
+        finished_calls.result = ShownResult(requirements, diff, answer, None)
+
     try:
         with st.spinner("The model reads the pull request..."):
-            answer = ask_live_model(requirements_text, diff)
+            make_live_call(ask)
     except (LimitReachedError, LiveCheckError) as error:
         reason = str(error)
-        if not is_unchanged(example, requirements_text, diff):
-            message = f"{reason} The ready bugs above still show a saved answer."
-            st.session_state["problem"] = ShownProblem(requirements_text, diff, message)
+        if not has_saved_answer(example, requirements, diff):
+            message = f"{reason} {SAVED_ANSWER_HINT}"
+            st.session_state["problem"] = ShownProblem((requirements, diff), message)
             return
-        st.session_state["result"] = ShownResult(requirements_text, diff, example.answer, reason)
-        return
-    st.session_state["result"] = ShownResult(requirements_text, diff, answer, None)
+        finished_calls.result = ShownResult(requirements, diff, example.answer, reason)
 
 
-def ask_live_model(requirements_text: str, diff: str) -> ModelAnswer:
-    """Run one live check when the server and the visit allow it."""
+def make_live_call[AnswerT](ask: Callable[[], AnswerT]) -> AnswerT:
+    """Run one call of the live model when the server and the visit allow it."""
     if not is_live_check_ready():
         raise LiveCheckError("The live check is off on this server.")
     call_count = st.session_state.get("call_count", 0)
@@ -363,9 +631,7 @@ def ask_live_model(requirements_text: str, diff: str) -> ModelAnswer:
         raise LimitReachedError(f"You have used the {MAX_CALLS_PER_VISIT} live checks of a visit.")
     st.session_state["call_count"] = call_count + 1
     try:
-        return run_live_check(
-            requirements_text, diff, make_live_client(), make_live_ledger(), DAILY_LIMITS
-        )
+        return ask()
     except LimitReachedError:
         # The limit of the day refused it before a call, so the visitor keeps this check.
         st.session_state["call_count"] = call_count
@@ -378,35 +644,32 @@ def show_result(
     """Show the answer: the problems first, then what is done, then the extra behaviour."""
     answer = result.answer
     st.subheader("What the model found", anchor=False)
-    facts = [get_model_label(answer.model), f"{answer.duration_ms / 1000:.1f} s"]
-    if answer.cost_usd is not None:
-        facts.append(rf"\${answer.cost_usd:.4f}")
     if result.saved_answer_reason is None:
-        st.caption(" · ".join(["Live answer", *facts]))
+        st.caption(" · ".join(["Live answer", *describe_call(answer)]))
     else:
         st.info(
             f"{result.saved_answer_reason} This is a saved answer of "
-            f"{get_model_label(answer.model)} from {format_day(answer)}."
+            f"{get_model_label(answer.model)} from {format_day(answer.answered_at)}."
         )
 
-    texts = split_requirements(result.requirements_text)
+    texts = result.requirements
     expected_statuses: list[ShownStatus | None] = [None] * len(texts)
-    is_right_answer_known = is_unchanged(example, result.requirements_text, result.diff)
-    if is_right_answer_known:
+    is_ready_bug = is_right_answer_known(example, result.requirements, result.diff)
+    if is_ready_bug:
         expected_statuses = [requirement.expected_status for requirement in example.requirements]
     rows = list(zip(texts, answer.statuses, expected_statuses, strict=True))
     # sorted() keeps the order inside each group: False comes before True.
     for text, status, expected_status in sorted(rows, key=lambda row: row[1].status == "DONE"):
         show_status(text, status, expected_status)
-    show_extra_behaviour(example if is_right_answer_known else None, answer, numbers_by_model)
+    show_extra_behaviour(example if is_ready_bug else None, answer, numbers_by_model)
     with st.expander("What the statuses mean"):
         for shown_status, (_, _, meaning) in STATUS_LOOKS.items():
             st.markdown(f"{format_status(shown_status)}: {meaning}")
 
 
-def format_day(answer: ModelAnswer) -> str:
-    """Return the day of the answer, for example "29 December 2026"."""
-    answered_on = datetime.fromisoformat(answer.answered_at)
+def format_day(answered_at: str) -> str:
+    """Return the day of an ISO 8601 time, for example "29 December 2026"."""
+    answered_on = datetime.fromisoformat(answered_at)
     return f"{answered_on.day} {answered_on:%B %Y}"
 
 

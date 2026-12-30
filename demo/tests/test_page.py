@@ -2,9 +2,11 @@
 
 import json
 import re
+import shutil
 import socket
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -12,16 +14,19 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from demo import page, saved_examples
+from demo import page, saved_examples, saved_prds
 from demo.draw_scheme import draw_phone_scheme, draw_wide_scheme
 from demo.eval_numbers import load_newest_numbers
 from demo.limits import (
     MAX_CALLS_PER_DAY,
     MAX_CALLS_PER_VISIT,
+    MAX_REQUIREMENT_CHARACTERS,
+    MAX_REQUIREMENT_COUNT,
     DailyLimits,
     LimitReachedError,
 )
 from demo.saved_examples import load_example
+from demo.saved_prds import load_extraction, read_prd
 from prdrift.adapters.llm.factory import ANTHROPIC_API_KEY_VARIABLE
 from prdrift.adapters.retrieval.tree_sitter_chunker import DEFINITION_KINDS
 from prdrift.application.accounting import JsonLinesLedger
@@ -85,6 +90,18 @@ def run_page() -> AppTest:
     return app
 
 
+def read_requirement_fields(app: AppTest) -> tuple[str | None, ...]:
+    """Return the texts of the requirement fields, from top to bottom."""
+    return tuple(
+        field.value for field in app.text_area if field.key and field.key.startswith("requirement_")
+    )
+
+
+def get_saved_texts(name: str) -> tuple[str, ...]:
+    """Return the texts of the requirements saved for the ready PRD."""
+    return tuple(requirement.text for requirement in load_extraction(name).requirements)
+
+
 def read_markdown(app: AppTest) -> str:
     """Return every Markdown text of the page."""
     return "\n".join(
@@ -112,9 +129,7 @@ def test_every_breakage_fills_the_text_fields(name: str):
     example = load_example(name)
     assert example.explanation in read_markdown(app)
     assert app.text_area(key="diff_text").value == example.diff
-    assert (app.text_area(key="requirements_text").value or "").splitlines() == [
-        requirement.text for requirement in example.requirements
-    ]
+    assert read_requirement_fields(app) == page.get_example_requirements(example)
 
 
 def test_no_answer_is_shown_before_the_visitor_asks():
@@ -126,7 +141,7 @@ def test_live_check_sends_the_edited_texts_and_shows_the_answer(
 ):
     client = use_fake_model(monkeypatch, tmp_path)
     app = run_page()
-    app.text_area(key="requirements_text").set_value("- The discount is never more than 70.")
+    app.text_area(key="requirement_2").set_value("The discount is never more than 70.")
     app.text_area(key="diff_text").set_value("+return min(discount, 71)")
 
     app.button(key="ask-model").click().run()
@@ -303,7 +318,8 @@ def test_empty_requirements_are_refused_before_a_call(
 ):
     client = use_fake_model(monkeypatch, tmp_path)
     app = run_page()
-    app.text_area(key="requirements_text").set_value(" \n - \n")
+    for number in range(1, 5):
+        app.text_area(key=f"requirement_{number}").set_value(" \n ")
 
     app.button(key="ask-model").click().run()
 
@@ -351,13 +367,13 @@ def test_text_of_a_model_or_a_visitor_is_never_markdown_or_html(
 ):
     use_fake_model(monkeypatch, tmp_path)
     app = run_page()
-    app.text_area(key="requirements_text").set_value(HOSTILE_TEXT)
+    app.text_area(key="requirement_1").set_value(HOSTILE_TEXT)
 
     app.button(key="ask-model").click().run()
 
-    # The visitor's requirement, the model's reason and the extra behaviour it reports.
+    # The visitor's requirement, the model's reason for each of the four and its extra behaviour.
     shown_texts = [text.value for text in app.text]
-    assert sum(HOSTILE_TEXT in text for text in shown_texts) == 3
+    assert sum(HOSTILE_TEXT in text for text in shown_texts) == 1 + 4 + 1
     assert "evil.example" not in read_markdown(app)
     assert all("evil.example" not in str(item.proto) for item in app.get("html"))
     assert all("evil.example" not in expander.label for expander in app.expander)
@@ -379,7 +395,7 @@ def test_hebrew_requirement_is_checked_and_shown_as_it_is(
 ):
     client = use_fake_model(monkeypatch, tmp_path)
     app = run_page()
-    app.text_area(key="requirements_text").set_value(HEBREW_RULE)
+    app.text_area(key="requirement_1").set_value(HEBREW_RULE)
 
     app.button(key="ask-model").click().run()
 
@@ -387,13 +403,364 @@ def test_hebrew_requirement_is_checked_and_shown_as_it_is(
     assert HEBREW_RULE in [text.value for text in app.text]
 
 
+def test_added_requirement_is_checked_and_gets_its_own_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    client = use_fake_model(monkeypatch, tmp_path)
+    app = run_page()
+    app.button(key="add-requirement").click().run()
+    app.text_area(key="requirement_5").set_value("Shipping is\nfree.")
+
+    app.button(key="ask-model").click().run()
+
+    assert not app.exception
+    # One field is one requirement, also when the visitor breaks its line.
+    assert "REQ-005: Shipping is free." in client.prompts[0]
+    assert "Shipping is free." in [text.value for text in app.text]
+
+
+def test_empty_field_is_not_checked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    client = use_fake_model(monkeypatch, tmp_path)
+    app = run_page()
+    app.text_area(key="requirement_1").set_value("")
+
+    app.button(key="ask-model").click().run()
+
+    assert not app.exception
+    assert "REQ-003" in client.prompts[0]
+    assert "REQ-004:" not in client.prompts[0]
+
+
+def test_planted_bug_keeps_the_requirements_of_the_visitor():
+    app = run_page()
+    app.text_area(key="requirement_1").set_value("My own rule.").run()
+
+    app.button(key="break-no-cap").click().run()
+
+    assert app.text_area(key="requirement_1").value == "My own rule."
+    assert app.text_area(key="diff_text").value == load_example("no-cap").diff
+
+
+def test_removed_field_comes_back_empty():
+    app = run_page()
+    app.button(key="add-requirement").click().run()
+    app.text_area(key="requirement_5").set_value("My own rule.").run()
+    app.segmented_control(key="prd_language").set_value(page.HEBREW).run()
+    assert len(read_requirement_fields(app)) == 4
+
+    app.button(key="add-requirement").click().run()
+
+    assert app.text_area(key="requirement_5").value == ""
+
+
+def test_no_field_can_be_added_over_the_limit():
+    app = run_page()
+    for _ in range(MAX_REQUIREMENT_COUNT - 4):
+        app.button(key="add-requirement").click().run()
+
+    assert len(read_requirement_fields(app)) == MAX_REQUIREMENT_COUNT
+    assert app.button(key="add-requirement").disabled
+
+
+def test_language_switch_changes_the_prd_and_its_requirements_but_not_the_code():
+    app = run_page()
+    app.text_area(key="diff_text").set_value("+my own line")
+
+    app.segmented_control(key="prd_language").set_value(page.HEBREW).run()
+
+    assert app.text_area(key="prd_text").value == read_prd("hebrew")
+    assert read_requirement_fields(app) == get_saved_texts("hebrew")
+    assert app.text_area(key="diff_text").value == "+my own line"
+    # The requirement is in English, the proof under it is in the words of the PRD.
+    quotes = [f'"{item.quote}"' for item in load_extraction("hebrew").requirements]
+    assert set(quotes) <= {text.value for text in app.text}
+
+    app.segmented_control(key="prd_language").set_value(page.ENGLISH).run()
+    assert read_requirement_fields(app) == get_saved_texts("english")
+
+
+def use_fake_extractor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, quotes_by_text: dict[str, str]
+) -> FakeLLMClient:
+    """Turn the live model on with one that extracts these requirements."""
+    client = use_fake_model(monkeypatch, tmp_path)
+    requirements = [
+        {"text": text, "quote": quote, "category": "functional"}
+        for text, quote in quotes_by_text.items()
+    ]
+    client.answer_text = json.dumps({"requirements": requirements})
+    return client
+
+
+def test_extraction_reads_the_edited_prd_and_fills_the_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    client = use_fake_extractor(monkeypatch, tmp_path, {"Tea is free.": "tea costs nothing"})
+    app = run_page()
+    app.text_area(key="prd_text").set_value("People like tea, so tea costs nothing.")
+
+    app.button(key="extract").click().run()
+
+    assert not app.exception
+    [prompt] = client.prompts
+    assert "so tea costs nothing" in prompt
+    assert read_requirement_fields(app) == ("Tea is free.",)
+    assert '"tea costs nothing"' in [text.value for text in app.text]
+    assert "Live answer" in read_markdown(app)
+    assert f"Live checks left: {MAX_CALLS_PER_VISIT - 1} of" in read_markdown(app)
+
+
+def test_quote_is_hidden_after_the_visitor_changes_the_requirement():
+    app = run_page()
+    quote = f'"{load_extraction("english").requirements[1].quote}"'
+    assert quote in [text.value for text in app.text]
+
+    app.text_area(key="requirement_2").set_value("The discount is never more than 70.").run()
+
+    assert quote not in [text.value for text in app.text]
+
+
+def test_requirement_without_real_words_of_the_prd_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    use_fake_extractor(monkeypatch, tmp_path, {"Real.": "tea", "Invented.": "coffee"})
+    app = run_page()
+    app.text_area(key="prd_text").set_value("Only tea.")
+
+    app.button(key="extract").click().run()
+
+    assert read_requirement_fields(app) == ("Real.",)
+    assert "1 left out: no such words in the PRD" in read_markdown(app)
+
+
+def test_only_invented_requirements_are_named_and_not_shown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    use_fake_extractor(monkeypatch, tmp_path, {"Invented.": "coffee", "Also.": "milk"})
+    app = run_page()
+    app.text_area(key="prd_text").set_value("Only tea.")
+
+    app.button(key="extract").click().run()
+
+    assert "Requirements left out: 2." in app.warning[0].value
+    assert read_requirement_fields(app) == get_saved_texts("english")
+
+
+def test_requirement_too_long_for_a_field_is_left_out_whole(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    longest = "x" * MAX_REQUIREMENT_CHARACTERS
+    quotes_by_text = {longest + "x": "tea", longest: "tea", "Tea is hot.": "tea"}
+    use_fake_extractor(monkeypatch, tmp_path, quotes_by_text)
+    app = run_page()
+    app.text_area(key="prd_text").set_value("Only tea.")
+
+    app.button(key="extract").click().run()
+
+    assert read_requirement_fields(app) == (longest, "Tea is hot.")
+    assert "1 more do not fit on this page" in read_markdown(app)
+
+
+def test_vague_requirement_shows_why_it_is_unclear(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    client = use_fake_model(monkeypatch, tmp_path)
+    requirement = {"text": "Tea is nice.", "quote": "tea", "category": "ui", "ambiguous": True}
+    requirement["ambiguity_reason"] = HOSTILE_TEXT
+    client.answer_text = json.dumps({"requirements": [requirement]})
+    app = run_page()
+    app.text_area(key="prd_text").set_value("Only tea.")
+
+    app.button(key="extract").click().run()
+
+    assert f"Unclear: {HOSTILE_TEXT}" in [text.value for text in app.text]
+
+
+def test_changed_prd_warns_that_the_requirements_are_old():
+    app = run_page()
+    assert not app.warning
+
+    app.text_area(key="prd_text").set_value("Tea is free.").run()
+    assert "from an earlier text of the PRD" in app.warning[0].value
+
+    app.text_area(key="prd_text").set_value(read_prd("english")).run()
+    assert not app.warning
+
+
+@pytest.mark.parametrize("button", ["extract", "ask-model"])
+def test_paid_answer_survives_a_change_during_the_call(
+    button: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    client = use_fake_model(monkeypatch, tmp_path)
+    if button == "extract":
+        client = use_fake_extractor(monkeypatch, tmp_path, {"Tea is free.": "Orders"})
+    app = run_page()
+
+    @contextmanager
+    def stop_after_the_call(text: str) -> Iterator[None]:
+        # Streamlit stops the script here when the visitor has changed something meanwhile.
+        yield
+        st.stop()
+
+    monkeypatch.setattr(st, "spinner", stop_after_the_call)
+    app.button(key=button).click().run()
+    app.run()
+
+    assert len(client.prompts) == 1
+    if button == "extract":
+        assert read_requirement_fields(app) == ("Tea is free.",)
+    else:
+        assert "What the model found" in [item.value for item in app.subheader]
+
+
+def test_change_during_a_call_waits_for_its_answer():
+    # A test runs one script at a time, so it can only see that the setting is there.
+    settings = tomllib.loads(
+        (REPOSITORY_FOLDER / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    )
+
+    assert settings["runner"]["fastReruns"] is False
+
+
+def test_broken_ready_prd_hides_only_its_language(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    shutil.copytree(saved_prds.PRDS_FOLDER, tmp_path / "prds")
+    (tmp_path / "prds" / "hebrew.json").write_text("{", encoding="utf-8")
+    monkeypatch.setattr(saved_prds, "PRDS_FOLDER", tmp_path / "prds")
+
+    app = run_page()
+
+    assert [warning.value for warning in app.warning] == ["A ready PRD cannot be shown now."]
+    assert app.segmented_control(key="prd_language").options == [page.ENGLISH]
+    assert read_requirement_fields(app) == get_saved_texts("english")
+
+
+def test_page_without_ready_prds_still_shows_the_evals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(saved_prds, "PRDS_FOLDER", tmp_path)
+
+    app = run_page()
+
+    assert any(header.value.startswith("Evals") for header in app.header)
+
+
+def test_saved_requirements_show_their_day_and_the_notice_stands_before_the_prd():
+    app = run_page()
+
+    assert "Saved answer of 30 December 2026" in read_markdown(app)
+    captions = [caption.value for caption in app.caption]
+    notice = next(number for number, text in enumerate(captions) if "confidential" in text)
+    source = next(number for number, text in enumerate(captions) if "Saved answer of" in text)
+    assert notice < source
+
+
+def test_requirements_over_the_limit_are_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    quotes_by_text = {f"Rule {number}.": "tea" for number in range(MAX_REQUIREMENT_COUNT + 2)}
+    use_fake_extractor(monkeypatch, tmp_path, quotes_by_text)
+    app = run_page()
+    app.text_area(key="prd_text").set_value("Only tea.")
+
+    app.button(key="extract").click().run()
+
+    assert len(read_requirement_fields(app)) == MAX_REQUIREMENT_COUNT
+    assert "2 more do not fit on this page" in read_markdown(app)
+
+
+def test_prd_without_requirements_keeps_the_fields(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    use_fake_extractor(monkeypatch, tmp_path, {})
+    app = run_page()
+    app.text_area(key="prd_text").set_value("We like tea.")
+
+    app.button(key="extract").click().run()
+
+    assert "found no requirement" in app.warning[0].value
+    assert read_requirement_fields(app) == get_saved_texts("english")
+
+
+def test_empty_prd_is_refused_before_a_call(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    client = use_fake_extractor(monkeypatch, tmp_path, {})
+    app = run_page()
+    app.text_area(key="prd_text").set_value(" ")
+
+    app.button(key="extract").click().run()
+
+    assert app.warning[0].value == "The PRD is empty."
+    assert client.prompts == []
+
+
+def test_ready_prd_gets_its_saved_requirements_when_the_live_check_is_off():
+    app = run_page()
+    app.text_area(key="requirement_1").set_value("My own rule.").run()
+
+    app.button(key="extract").click().run()
+
+    assert "These are the saved requirements." in app.warning[0].value
+    assert read_requirement_fields(app) == get_saved_texts("english")
+
+
+def test_own_prd_keeps_the_fields_when_the_live_check_is_off():
+    app = run_page()
+    app.text_area(key="prd_text").set_value("Tea is free.")
+
+    app.button(key="extract").click().run()
+
+    assert app.warning[0].value == "The live check is off on this server."
+    assert read_requirement_fields(app) == get_saved_texts("english")
+
+
+def test_every_button_is_off_while_the_model_reads_the_prd(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(page, "extract_from_prd", lambda *arguments: st.stop())
+    app = run_page()
+
+    app.button(key="extract").click().run()
+
+    assert all(button.disabled for button in app.button)
+    assert app.segmented_control(key="prd_language").disabled
+    # A field that is switched off would lose the edit made right before the click.
+    assert not any(field.disabled for field in app.text_area)
+
+
+def test_extracted_text_is_never_markdown_or_html(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    use_fake_extractor(monkeypatch, tmp_path, {HOSTILE_TEXT: HOSTILE_TEXT})
+    app = run_page()
+    app.text_area(key="prd_text").set_value(HOSTILE_TEXT)
+
+    app.button(key="extract").click().run()
+
+    assert read_requirement_fields(app) == (HOSTILE_TEXT,)
+    assert f'"{HOSTILE_TEXT}"' in [text.value for text in app.text]
+    assert "evil.example" not in read_markdown(app)
+    assert all("evil.example" not in str(item.proto) for item in app.get("html"))
+
+
+def test_wrong_answers_about_a_hebrew_ready_bug_are_marked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    use_fake_model(monkeypatch, tmp_path)
+    app = run_page()
+    app.segmented_control(key="prd_language").set_value(page.HEBREW).run()
+
+    app.button(key="ask-model").click().run()
+
+    assert read_markdown(app).count("Wrong answer.") == 4
+
+
+def test_hebrew_ready_bug_gets_no_english_saved_answer():
+    app = run_page()
+    app.segmented_control(key="prd_language").set_value(page.HEBREW).run()
+
+    app.button(key="ask-model").click().run()
+
+    assert "with the English PRD still show a saved answer" in app.warning[0].value
+    assert not app.info
+
+
 def test_only_the_code_field_keeps_one_direction():
     # A browser draws the direction, so the test can only see that the rule is there.
     style = (DEMO_FOLDER / "style.css").read_text(encoding="utf-8")
-    [selectors] = re.findall(r"([^{}]+)\{\s*unicode-bidi: plaintext", style)
+    selectors = "".join(re.findall(r"([^{}]+)\{\s*unicode-bidi: plaintext", style))
 
-    assert ".st-key-requirements_text textarea" in selectors
+    assert '[class*="st-key-requirement_"] textarea' in selectors
     assert '[data-testid="stText"]' in selectors
+    assert ".st-key-prd_text textarea" in selectors
     assert "diff_text" not in selectors
 
 

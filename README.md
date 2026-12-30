@@ -18,14 +18,14 @@ architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the flow as built:
 
 ## Run the demo
 
-A page in the browser that shows PRDrift on a small invented shop: break its pull request, or edit the
-requirements and the code, and ask a real model what is wrong.
+A page in the browser that shows PRDrift on a small invented shop: extract the requirements from its
+PRD, break its pull request or edit any text, and ask a real model what is wrong.
 
 ```bash
 uv run --env-file .env streamlit run demo/streamlit_app.py
 ```
 
-The live check needs `ANTHROPIC_API_KEY` and costs about $0.0006. Without the key (and without
+The live calls need `ANTHROPIC_API_KEY` and cost about $0.0006 each. Without the key (and without
 `--env-file .env`) the page still works and shows saved answers.
 
 More about the page: [`demo/README.md`](demo/README.md).

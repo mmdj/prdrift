@@ -22,6 +22,11 @@ grayColor = "#a9b7c6"
 showErrorDetails = "none"
 toolbarMode = "minimal"
 
+[runner]
+# A change during a model call waits for its answer. With the default, true, the page starts again
+# at once beside the call, and an answer that is already paid for is never drawn.
+fastReruns = false
+
 [server]
 # The page takes no files; 1 MB is the smallest limit.
 maxUploadSize = 1

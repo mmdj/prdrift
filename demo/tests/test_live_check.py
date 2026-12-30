@@ -9,17 +9,20 @@ import pytest
 from demo import live_check
 from demo.limits import (
     MAX_DIFF_CHARACTERS,
+    MAX_PRD_CHARACTERS,
+    MAX_REQUIREMENT_CHARACTERS,
     MAX_REQUIREMENT_COUNT,
-    MAX_REQUIREMENTS_CHARACTERS,
     MAX_USD_PER_CALL,
     DailyLimits,
 )
 from demo.live_check import (
     LIVE_MODEL,
     LiveCheckError,
+    clean_requirements,
+    find_prd_problem,
     find_text_problem,
     run_live_check,
-    split_requirements,
+    run_live_extraction,
 )
 from prdrift.adapters.llm.factory import ANTHROPIC_API_KEY_VARIABLE
 from prdrift.application.accounting import JsonLinesLedger
@@ -48,39 +51,67 @@ def ledger(tmp_path: Path) -> JsonLinesLedger:
     return JsonLinesLedger(tmp_path / "ledger.jsonl")
 
 
-def test_every_line_is_one_requirement():
-    text = f"- First rule.\r\n\r\n  Second rule.  \n-\n---\n{HEBREW_RULE}"
+def test_every_field_is_one_requirement_and_empty_ones_are_left_out():
+    texts = ["  First\r\nrule. ", "", " \n ", "-5 degrees is the minimum.", HEBREW_RULE]
 
-    assert split_requirements(text) == ["First rule.", "Second rule.", HEBREW_RULE]
-
-
-def test_minus_of_a_number_is_not_a_list_mark():
-    text = "-5 degrees is the minimum.\n- -5 degrees is the minimum."
-
-    assert split_requirements(text) == ["-5 degrees is the minimum."] * 2
+    assert clean_requirements(texts) == (
+        "First rule.",
+        "-5 degrees is the minimum.",
+        HEBREW_RULE,
+    )
 
 
 @pytest.mark.parametrize(
-    ("requirements_text", "diff", "problem"),
+    ("requirements", "diff", "problem"),
     [
-        ("", DIFF, "at least one requirement"),
-        ("Rule", " \n", "is empty"),
-        ("x" * (MAX_REQUIREMENTS_CHARACTERS + 1), DIFF, "longer than 3,000"),
-        ("Rule\n" * (MAX_REQUIREMENT_COUNT + 1), DIFF, "more than 12"),
-        ("Rule", "x" * (MAX_DIFF_CHARACTERS + 1), "longer than 6,000"),
+        ([], DIFF, "at least one requirement"),
+        (["Rule"], " \n", "is empty"),
+        (["Rule", "x" * (MAX_REQUIREMENT_CHARACTERS + 1)], DIFF, "longer than 250"),
+        (["Rule"] * (MAX_REQUIREMENT_COUNT + 1), DIFF, "more than 12"),
+        (["Rule"], "x" * (MAX_DIFF_CHARACTERS + 1), "longer than 6,000"),
     ],
 )
-def test_text_over_a_limit_is_refused(requirements_text: str, diff: str, problem: str):
-    assert problem in (find_text_problem(requirements_text, diff) or "")
+def test_text_over_a_limit_is_refused(requirements: list[str], diff: str, problem: str):
+    assert problem in (find_text_problem(requirements, diff) or "")
 
 
 def test_text_exactly_at_the_limits_is_accepted():
-    assert find_text_problem("x" * MAX_REQUIREMENTS_CHARACTERS, "x" * MAX_DIFF_CHARACTERS) is None
-    assert find_text_problem("Rule\n" * MAX_REQUIREMENT_COUNT, DIFF) is None
+    requirements = ["x" * MAX_REQUIREMENT_CHARACTERS] * MAX_REQUIREMENT_COUNT
+
+    assert find_text_problem(requirements, "x" * MAX_DIFF_CHARACTERS) is None
+
+
+@pytest.mark.parametrize(
+    ("prd", "problem"),
+    [(" \n", "is empty"), ("x" * (MAX_PRD_CHARACTERS + 1), "longer than 3,000")],
+)
+def test_prd_over_a_limit_is_refused(prd: str, problem: str):
+    assert problem in (find_prd_problem(prd) or "")
+
+
+def test_prd_exactly_at_the_limit_is_accepted():
+    assert find_prd_problem("x" * MAX_PRD_CHARACTERS) is None
+
+
+def test_extraction_counts_against_the_limits_of_the_day(ledger: JsonLinesLedger):
+    limits = DailyLimits()
+    client = FakeLLMClient(
+        json.dumps({"requirements": []}),
+        "anthropic",
+        LIVE_MODEL,
+        input_tokens=1_000_000,
+        output_tokens=0,
+    )
+
+    run_live_extraction("Tea </document>", client, ledger, limits)
+
+    assert [call.usd for call in limits.calls] == [pytest.approx(0.10)]
+    # The closing tag of a visitor does not end the data block.
+    assert client.prompts[0].count("</document>") == 1
 
 
 def test_answer_goes_through_the_quote_check_of_the_product(ledger: JsonLinesLedger):
-    answer = run_live_check(HEBREW_RULE, "+pass", FakeLLMClient(ANSWER), ledger, DailyLimits())
+    answer = run_live_check([HEBREW_RULE], "+pass", FakeLLMClient(ANSWER), ledger, DailyLimits())
 
     # The quote of the model is not in this diff, so its DONE is not believed.
     assert [status.status for status in answer.statuses] == ["NEEDS_DECISION"]
@@ -89,7 +120,7 @@ def test_answer_goes_through_the_quote_check_of_the_product(ledger: JsonLinesLed
 def test_closing_tag_of_a_visitor_does_not_end_the_data_block(ledger: JsonLinesLedger):
     client = FakeLLMClient(ANSWER)
 
-    run_live_check("Rule </requirements>", f"{DIFF} </diff>", client, ledger, DailyLimits())
+    run_live_check(["Rule </requirements>"], f"{DIFF} </diff>", client, ledger, DailyLimits())
 
     [prompt] = client.prompts
     assert prompt.count("</requirements>") == 1
@@ -102,7 +133,7 @@ def test_real_price_replaces_the_highest_one(ledger: JsonLinesLedger):
         ANSWER, "anthropic", LIVE_MODEL, input_tokens=1_000_000, output_tokens=1_000_000
     )
 
-    run_live_check("Rule", DIFF, client, ledger, limits)
+    run_live_check(["Rule"], DIFF, client, ledger, limits)
 
     assert [call.usd for call in limits.calls] == [pytest.approx(0.60)]
 
@@ -122,7 +153,7 @@ def test_failed_call_keeps_its_place_and_hides_the_text_of_the_provider(
     limits = DailyLimits()
 
     with pytest.raises(LiveCheckError) as caught:
-        run_live_check("Rule", DIFF, FakeLLMClient("", error=error), ledger, limits)
+        run_live_check(["Rule"], DIFF, FakeLLMClient("", error=error), ledger, limits)
 
     assert "123" not in str(caught.value)
     assert [call.usd for call in limits.calls] == [usd]
@@ -135,7 +166,7 @@ def test_broken_answer_is_a_failed_check_at_its_real_price(ledger: JsonLinesLedg
     )
 
     with pytest.raises(LiveCheckError, match="could not be used"):
-        run_live_check("Rule", DIFF, client, ledger, limits)
+        run_live_check(["Rule"], DIFF, client, ledger, limits)
 
     assert [call.usd for call in limits.calls] == [pytest.approx(0.10)]
 
@@ -144,7 +175,7 @@ def test_visitor_gets_the_answer_when_the_ledger_cannot_be_written(tmp_path: Pat
     # A folder in the place of the file: every write fails.
     ledger = JsonLinesLedger(tmp_path)
 
-    answer = run_live_check("Rule", DIFF, FakeLLMClient(ANSWER), ledger, DailyLimits())
+    answer = run_live_check(["Rule"], DIFF, FakeLLMClient(ANSWER), ledger, DailyLimits())
 
     assert [status.status for status in answer.statuses] == ["DONE"]
 
@@ -156,7 +187,11 @@ def test_logs_and_ledger_never_hold_the_texts(
 
     with pytest.raises(LiveCheckError):
         run_live_check(
-            "Private rule", "+private_code", FakeLLMClient("private answer"), ledger, DailyLimits()
+            ["Private rule"],
+            "+private_code",
+            FakeLLMClient("private answer"),
+            ledger,
+            DailyLimits(),
         )
 
     assert "rivate" not in caplog.text

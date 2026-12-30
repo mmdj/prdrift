@@ -85,10 +85,18 @@
 [data-testid="InputInstructions"] span::before { content: none !important; }
 /* Every line of a requirement or a reason takes its direction from its own first letter, so Hebrew
    stands right to left next to English. The diff and st.code() are code and stay left to right. */
-.st-key-requirements_text textarea, [data-testid="stText"] span {
+[class*="st-key-requirement_"] textarea, [data-testid="stText"] span {
   unicode-bidi: plaintext; text-align: start;
 }
 [data-testid="stText"] span { display: block; }
+/* A requirement field is as high as its text; an older browser keeps the higher field. */
+[class*="st-key-requirement_"] textarea {
+  field-sizing: content; height: auto !important; min-height: 0; padding: 10px 12px;
+}
+/* The words of the PRD stand back behind the requirement above them. */
+[class*="st-key-quote-"] [data-testid="stText"] * { color: #a9b7c6; font-size: 0.85rem; }
+[class*="st-key-unclear-"] [data-testid="stText"] * { color: #ffc66d; font-size: 0.85rem; }
+.st-key-prd_text textarea { unicode-bidi: plaintext; text-align: start; }
 .st-key-diff_text textarea { font-family: Consolas, "Source Code Pro", monospace; font-size: 0.9rem; }
 
 @media (max-width: 1000px) {
