@@ -17,11 +17,14 @@ from typing import Literal
 
 import streamlit as st
 
+from demo.case_table import make_case_table
+from demo.eval_cases import load_compared_cases
 from demo.eval_numbers import (
     VALUE_MARGIN,
     EvalNumbers,
     Share,
     find_best_value,
+    get_model_label,
     is_clearly_different,
     load_newest_numbers,
 )
@@ -46,6 +49,8 @@ from demo.live_check import (
     run_live_check,
     run_live_extraction,
 )
+from demo.measured_decisions import MEASURED_DECISIONS, MeasuredDecision
+from demo.quote_check import CHECKED_REQUIREMENT, CLAIMED_PROOFS, check_claimed_proof
 from demo.saved_examples import (
     AnswerStatus,
     ModelAnswer,
@@ -59,14 +64,6 @@ from evals.matching import is_undocumented_behaviour_right
 logger = logging.getLogger(__name__)
 
 DEMO_FOLDER = Path(__file__).parent
-MODEL_LABELS = {
-    "claude-opus-5-6": "Claude Opus 5.6",
-    "@cf/openai/gpt-oss-120b": "gpt-oss-120b",
-    "claude-sonnet-5-6": "Claude Sonnet 5.6",
-    "claude-haiku-5-5": "Claude Haiku 5.5",
-    "@cf/openai/gpt-oss-20b": "gpt-oss-20b",
-    "@cf/zai-org/glm-4.7-flash": "GLM-4.7 Flash",
-}
 
 # The order of the buttons and their icons; the first one is also the example of the first screen.
 EXAMPLE_ICONS = {
@@ -156,6 +153,7 @@ def show_page() -> None:
     show_scheme()
     show_inside()
     show_sandbox(numbers_by_model)
+    show_quote_check()
     show_evals(numbers_by_model)
     st.caption("The shop and its code are invented.")
 
@@ -726,9 +724,45 @@ def show_extra_behaviour(
             )
 
 
-def get_model_label(model: str) -> str:
-    """Return the short name of the model."""
-    return MODEL_LABELS.get(model, model)
+def show_quote_check() -> None:
+    """Let the visitor choose the proof of a model that says DONE and see what the code decides."""
+    st.header("Code checks the model", anchor="code-checks-the-model")
+    st.markdown(
+        "A model does not copy a line of code, it writes the line again, and in a large pull "
+        "request it can make a mistake. So plain code looks for the line: **no real line, no "
+        "DONE.**"
+    )
+    proofs = {proof.title: proof for proof in CLAIMED_PROOFS}
+    title = st.segmented_control(
+        "The line the model shows as its proof",
+        tuple(proofs),
+        default=CLAIMED_PROOFS[0].title,
+        required=True,
+        key="claimed_proof",
+    )
+    proof = proofs[title]
+    status = check_claimed_proof(proof)
+    claim_column, code_column, decision_column = st.columns(3)
+    with claim_column.container(border=True, height="stretch"):
+        st.caption("The model says")
+        st.markdown(f"{format_status('DONE')}: {CHECKED_REQUIREMENT}")
+        if proof.quote is None:
+            st.markdown("It shows no line of code.")
+        else:
+            st.code(proof.quote, language="python", wrap_lines=True)
+    with code_column.container(border=True, height="stretch"):
+        st.caption("The pull request")
+        # Without the first line, "diff --git ...": the two lines under it name the file too.
+        st.code(proof.diff.partition("\n")[2], language="diff", wrap_lines=True)
+    with decision_column.container(border=True, height="stretch"):
+        st.caption("PRDrift answers")
+        st.markdown(f"{format_status(status.status)}: {STATUS_LOOKS[status.status][2]}")
+        st.markdown(proof.explanation)
+    st.caption(
+        "We wrote these answers; the check is the real code of the product, without a model. It "
+        "proves that the line exists, not that the model understood it: for that there are the "
+        "evals and a person."
+    )
 
 
 def show_evals(numbers_by_model: dict[str, EvalNumbers]) -> None:
@@ -770,16 +804,74 @@ def show_evals(numbers_by_model: dict[str, EvalNumbers]) -> None:
     ]
     st.html(f'<div class="prdrift-cards prdrift-cards-evals">{"".join(cards)}</div>')
     st.caption("The cases are invented, their code is in Python, with one run per model.")
+    with st.expander("Case by case: which model failed where"):
+        show_cases(models)
+    with st.expander("Decisions made by measuring: search, code size, prompt"):
+        st.markdown(
+            "Each one had its own cases, so do not compare them with the numbers above or with "
+            "each other."
+        )
+        cards = [make_decision_card(decision) for decision in MEASURED_DECISIONS]
+        st.html(f'<div class="prdrift-cards prdrift-cards-decisions">{"".join(cards)}</div>')
+
+
+def show_cases(models: list[EvalNumbers]) -> None:
+    """Show the answer of every model in every case; name the models whose files are unusable."""
+    cases = load_compared_cases(models)
+    if not cases:
+        st.warning("The table of cases cannot be shown now.")
+        return
+    shown_models = {model for case in cases for model in case.answers}
+    st.markdown(
+        "**Right** means no mistake at all in the case: one wrong status is enough to make it "
+        "wrong. Open a case to see what went wrong."
+    )
+    st.html(
+        make_case_table(
+            cases, [numbers.model for numbers in models if numbers.model in shown_models]
+        )
+    )
+    hidden_labels = [
+        get_model_label(numbers.model) for numbers in models if numbers.model not in shown_models
+    ]
+    if hidden_labels:
+        st.caption(f"Cannot be shown now: {', '.join(hidden_labels)}.")
+
+
+def make_decision_card(decision: MeasuredDecision) -> str:
+    """Return the card of one decision: the options, the conclusion and the sources."""
+    rows = [
+        make_bar_row(
+            option.name,
+            option.detail,
+            option.right / decision.total,
+            f"{option.right} of {decision.total}",
+        )
+        for option in decision.options
+    ]
+    sources = escape(", ".join(decision.sources))
+    return make_card(
+        decision.card_kind,
+        escape(decision.title),
+        escape(decision.conditions),
+        rows,
+        f"{escape(decision.conclusion)} <small>Source: {sources}</small>",
+    )
+
+
+def make_bar_row(name: str, detail: str, filled_share: float, value: str) -> str:
+    """Return one line of a card: a name with a detail under it, a bar and the number."""
+    return (
+        f'<div class="prdrift-row"><span>{escape(name)}<small>{escape(detail)}</small></span>'
+        f'<span class="prdrift-bar"><i style="width:{filled_share:.0%}"></i></span>'
+        f"<b>{value}</b></div>"
+    )
 
 
 def make_row(numbers: EvalNumbers, filled_share: float, value: str) -> str:
     """Return one model of a card: its name, a bar and the number."""
-    price = f"${numbers.cost_usd:.4f} per PR"
-    return (
-        f'<div class="prdrift-row"><span>{escape(get_model_label(numbers.model))}'
-        f"<small>{price}</small></span>"
-        f'<span class="prdrift-bar"><i style="width:{filled_share:.0%}"></i></span>'
-        f"<b>{value}</b></div>"
+    return make_bar_row(
+        get_model_label(numbers.model), f"${numbers.cost_usd:.4f} per PR", filled_share, value
     )
 
 

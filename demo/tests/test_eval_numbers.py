@@ -15,6 +15,7 @@ from demo.eval_numbers import (
 )
 
 LISTED_MODEL = "@cf/openai/gpt-oss-120b"
+RUN_NAME = "20261201T000000Z_a"
 
 REPORT = """\
 # Eval report: {provider}, {model}
@@ -45,12 +46,12 @@ def test_every_committed_report_can_be_read():
 
     assert report_paths
     for path in report_paths:
-        parse_report(path.read_text(encoding="utf-8"))
+        parse_report(path.read_text(encoding="utf-8"), path.stem)
 
 
 def test_price_is_the_bill_or_the_list_price_of_one_pull_request():
-    billed = parse_report(make_report(total="$0.2700", median="$0.0175"))
-    listed = parse_report(make_report())
+    billed = parse_report(make_report(total="$0.2700", median="$0.0175"), RUN_NAME)
+    listed = parse_report(make_report(), RUN_NAME)
 
     assert billed.cost_usd == pytest.approx(0.27 / 15)
     assert listed.cost_usd == pytest.approx((20452 * 0.35 + 16672 * 0.75) / 1_000_000 / 15)
@@ -61,6 +62,7 @@ def make_numbers(model: str, right: int, cost_usd: float) -> EvalNumbers:
     share = Share(right=right, total=100, low=0, high=1)
     return EvalNumbers(
         model=model,
+        run_name=RUN_NAME,
         case_count=100,
         right_requirements=share,
         found_gaps=share,
@@ -83,11 +85,11 @@ def test_best_value_is_the_cheapest_model_close_to_the_best_quality():
 
 def test_model_without_a_known_price_is_refused():
     with pytest.raises(ValueError, match="price of new-model is not known"):
-        parse_report(make_report(model="new-model"))
+        parse_report(make_report(model="new-model"), RUN_NAME)
 
 
 def test_every_number_comes_from_its_own_line():
-    numbers = parse_report(make_report())
+    numbers = parse_report(make_report(), RUN_NAME)
 
     assert numbers.case_count == 21
     assert numbers.found_gaps == Share(right=19, total=21, low=0.79, high=1.0)
@@ -106,7 +108,7 @@ def test_false_alarms_are_read_when_a_pull_request_was_left_out():
         "2.50 (5 in 2 PRs)", "0.00 (0 in 1 PRs); left out for an unusable answer: 1"
     )
 
-    assert parse_report(report).correct_pull_request_count == 1
+    assert parse_report(report, RUN_NAME).correct_pull_request_count == 1
 
 
 def test_difference_is_real_only_when_the_intervals_do_not_overlap():
@@ -119,7 +121,7 @@ def test_difference_is_real_only_when_the_intervals_do_not_overlap():
 
 def test_report_without_a_number_is_refused():
     with pytest.raises(ValueError, match="lacks one of the numbers"):
-        parse_report(make_report().replace("Right yes or no", "Yes or no"))
+        parse_report(make_report().replace("Right yes or no", "Yes or no"), RUN_NAME)
 
 
 def test_newest_report_of_a_model_wins_and_a_broken_one_is_skipped(tmp_path: Path):
@@ -130,6 +132,7 @@ def test_newest_report_of_a_model_wins_and_a_broken_one_is_skipped(tmp_path: Pat
     numbers_by_model = load_newest_numbers(tmp_path)
 
     assert numbers_by_model[LISTED_MODEL].found_gaps.right == 18
+    assert numbers_by_model[LISTED_MODEL].run_name == "20261202T000000Z_a"
 
 
 def test_no_reports_give_no_numbers(tmp_path: Path):

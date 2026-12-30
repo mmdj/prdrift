@@ -12,6 +12,15 @@ logger = logging.getLogger(__name__)
 
 REPORTS_FOLDER = Path(__file__).parents[1] / "evals" / "reports"
 
+MODEL_LABELS = {
+    "claude-opus-5-6": "Claude Opus 5.6",
+    "@cf/openai/gpt-oss-120b": "gpt-oss-120b",
+    "claude-sonnet-5-6": "Claude Sonnet 5.6",
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+    "@cf/openai/gpt-oss-20b": "gpt-oss-20b",
+    "@cf/zai-org/glm-4.7-flash": "GLM-4.7 Flash",
+}
+
 # How far below the best quality a model may be and still win by its price.
 VALUE_MARGIN = 0.05
 
@@ -58,6 +67,8 @@ class EvalNumbers(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     model: str
+    # The name of the files of this run in evals/reports/, without the extension.
+    run_name: str
     case_count: int
     right_requirements: Share
     found_gaps: Share
@@ -75,13 +86,18 @@ class EvalNumbers(BaseModel):
         return sum(share.right / share.total for share in shares) / len(shares)
 
 
+def get_model_label(model: str) -> str:
+    """Return the short name of the model."""
+    return MODEL_LABELS.get(model, model)
+
+
 def make_share(match: re.Match[str]) -> Share:
     """Return the share a pattern with SHARE has found."""
     right, total, low, high = match.groups()
     return Share(right=int(right), total=int(total), low=float(low), high=float(high))
 
 
-def parse_report(report: str) -> EvalNumbers:
+def parse_report(report: str, run_name: str) -> EvalNumbers:
     """Return the numbers of one report; raise ValueError when one of them is not there."""
     model = MODEL_PATTERN.search(report)
     cases = CASES_PATTERN.search(report)
@@ -109,6 +125,7 @@ def parse_report(report: str) -> EvalNumbers:
         raise ValueError(f"the price of {model['model']} is not known")
     return EvalNumbers(
         model=model["model"],
+        run_name=run_name,
         case_count=int(cases[1]),
         right_requirements=make_share(right_requirements),
         found_gaps=make_share(found_gaps),
@@ -144,7 +161,7 @@ def load_newest_numbers(reports_folder: Path = REPORTS_FOLDER) -> dict[str, Eval
     # The file name starts with the UTC time of the run, so a later report replaces an earlier one.
     for path in sorted(reports_folder.glob("*.md")):
         try:
-            numbers = parse_report(path.read_text(encoding="utf-8"))
+            numbers = parse_report(path.read_text(encoding="utf-8"), path.stem)
         except (ValueError, OSError) as error:
             logger.warning("eval report %s is not shown: %s", path.name, error)
             continue

@@ -7,6 +7,8 @@ import socket
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +16,9 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from demo import page, saved_examples, saved_prds
+from demo import eval_cases, page, saved_examples, saved_prds
 from demo.draw_scheme import draw_phone_scheme, draw_wide_scheme
+from demo.eval_cases import load_compared_cases
 from demo.eval_numbers import load_newest_numbers
 from demo.limits import (
     MAX_CALLS_PER_DAY,
@@ -25,6 +28,7 @@ from demo.limits import (
     DailyLimits,
     LimitReachedError,
 )
+from demo.measured_decisions import MEASURED_DECISIONS
 from demo.saved_examples import load_example
 from demo.saved_prds import load_extraction, read_prd
 from prdrift.adapters.llm.factory import ANTHROPIC_API_KEY_VARIABLE
@@ -388,6 +392,95 @@ def test_evals_name_the_real_difference_between_the_models():
     assert "14 of 15" in evals_html
     assert "A real difference" in evals_html
     assert "A small lead" in evals_html
+
+
+def find_case_table(app: AppTest) -> str:
+    """Return the HTML of the table "Case by case"."""
+    return next(item.proto.body for item in app.get("html") if '"prdrift-cases"' in item.proto.body)
+
+
+def copy_reports(folder: Path) -> None:
+    """Copy the committed eval reports, so a test can break one of them."""
+    shutil.copytree(eval_cases.REPORTS_FOLDER, folder, dirs_exist_ok=True)
+
+
+def test_details_of_the_evals_are_folded():
+    expanders = {expander.label: expander for expander in run_page().expander}
+
+    for label in (
+        "Case by case: which model failed where",
+        "Decisions made by measuring: search, code size, prompt",
+    ):
+        assert not expanders[label].proto.expanded
+
+
+def test_case_table_shows_every_case_and_model():
+    table = find_case_table(run_page())
+
+    assert table.count("<details>") == 21
+    assert table.count('class="prdrift-mark ') == 21 * 6
+    assert table.count("no answer</b>") == 4
+
+
+def test_model_with_a_broken_file_leaves_only_the_case_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    copy_reports(tmp_path)
+    broken_path = next(tmp_path.glob("*glm*.csv"))
+    broken_path.write_text("half a fi", encoding="utf-8")
+    monkeypatch.setattr(
+        page, "load_compared_cases", partial(load_compared_cases, reports_folder=tmp_path)
+    )
+
+    app = run_page()
+
+    assert "GLM" not in find_case_table(app)
+    assert "Cannot be shown now: GLM-4.7 Flash." in read_markdown(app)
+    cards = next(
+        str(item.proto) for item in app.get("html") if "Extra behaviour" in str(item.proto)
+    )
+    assert "GLM-4.7 Flash" in cards
+
+
+def test_page_without_any_case_file_still_shows_the_cards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(
+        page, "load_compared_cases", partial(load_compared_cases, reports_folder=tmp_path)
+    )
+
+    app = run_page()
+
+    assert [warning.value for warning in app.warning] == ["The table of cases cannot be shown now."]
+    assert any("Best value for money" in str(item.proto) for item in app.get("html"))
+
+
+def test_measured_decisions_name_their_conditions_and_sources():
+    cards = next(item.proto.body for item in run_page().get("html") if "Source:" in item.proto.body)
+
+    for decision in MEASURED_DECISIONS:
+        assert escape(decision.title) in cards
+        assert escape(decision.conditions) in cards
+        assert ", ".join(decision.sources) in cards
+
+
+def test_changed_line_is_shown_first_and_goes_to_a_person():
+    app = run_page()
+
+    assert app.segmented_control(key="claimed_proof").value == "Changed"
+    assert "discount = min(total * 0.10, 50)" in [code.value for code in app.code]
+    assert "The code has no such line." in read_markdown(app)
+    assert "**NEEDS DECISION**" in read_markdown(app)
+
+
+def test_real_proof_keeps_the_status_done():
+    app = run_page()
+
+    app.segmented_control(key="claimed_proof").set_value("Real").run()
+
+    assert not app.exception
+    assert "so the answer stays" in read_markdown(app)
+    assert "**NEEDS DECISION**" not in read_markdown(app)
 
 
 def test_hebrew_requirement_is_checked_and_shown_as_it_is(
