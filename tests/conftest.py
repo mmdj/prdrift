@@ -25,10 +25,9 @@ def keep_generated_data_out_of_the_repo(tmp_path: Path, monkeypatch: pytest.Monk
 def hide_the_developers_provider_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove every LLM provider key and use the keyless default provider (autouse).
 
-    Without this a test passes or fails depending on the machine and on --env-file: the owner's
-    Windows user variables hold CLOUDFLARE_API_TOKEN (cloudflare then counts as ready), and .env
-    sets PRDRIFT_LLM_PROVIDER=groq with a real key. A test that needs a key or another provider
-    sets it itself.
+    Without this a test passes or fails depending on the machine and on --env-file: a developer's
+    environment may hold a key (its provider then counts as ready), and .env may choose another
+    provider. A test that needs a key or another provider sets it itself.
     """
     for variables in API_KEY_VARIABLES.values():
         for variable in variables:

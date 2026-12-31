@@ -455,5 +455,5 @@ def test_a_file_of_5000_lines_is_cut_quickly():
     elapsed_seconds = time.perf_counter() - started
 
     assert len(chunks) == 1250
-    # About 0.02 seconds on the owner's laptop; the limit leaves room for a slow CI machine.
+    # About 0.02 seconds on an ordinary laptop; the limit leaves room for a slow CI machine.
     assert elapsed_seconds < 2.0

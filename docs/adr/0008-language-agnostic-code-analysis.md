@@ -5,9 +5,8 @@
 ## Context
 
 PRD 2.0–2.2 limited structural code analysis to Python via the standard-library `ast` module and
-treated other languages as plain text. The reason was pedagogical (`ast` is built in and simple),
-not a product one. The owner rejected the limit: client repositories are written in any language,
-the owner's own background is C#, C++, Java and Kotlin, and one of the two realistic eval sources
+treated other languages as plain text, because `ast` is built in and simple; there was no
+product reason. The owner rejected the limit: client repositories are written in any language, and one of the two realistic eval sources
 (Kubernetes KEPs) is Go.
 
 Structural analysis matters in three places: chunking code by function/class for retrieval (F-10),
@@ -34,7 +33,7 @@ definitions and line ranges.
 ## Consequences
 
 - Industry-standard approach (used by code-search and AI coding tools for repository maps and
-  chunking); LlamaIndex `CodeSplitter` is also tree-sitter based — a natural comparison in week 10.
-- Slightly more learning at week 9 than `ast` (tree-sitter queries and node types), offset by
-  one mechanism for every language.
+  chunking); LlamaIndex `CodeSplitter` is also tree-sitter based.
+- Slightly more work than `ast` (tree-sitter queries and node types), offset by one mechanism for every
+  language.
 - Retrieval quality must be measured per language in the eval report.

@@ -5,7 +5,7 @@ review 2026-10-08, finding 1
 
 ## Context
 
-Until week 4 the extraction prompt told the model to number requirements: "Number requirements
+At first the extraction prompt told the model to number requirements: "Number requirements
 `REQ-001`, `REQ-002`, ... in document order" (`prompts/extract_requirements/v1.md`–`v4.md`, rule 5).
 The model reads the document from scratch on every call and does not know the numbers it gave last
 time, so an ID is only a position in today's list:
@@ -14,9 +14,9 @@ time, so an ID is only a position in today's list:
 - a new prompt version or another model can split or merge one requirement and shift the rest;
 - the eval matched model output to expected phrases partly through these IDs.
 
-Nothing stores IDs yet, so the damage is invisible today. From week 6 IDs appear in the PR comment
-and the approval command, from week 7 statuses are stored per ID in Postgres, and at week 14 the PRD
-version diff (F-24) compares requirement sets. A drifting ID would move an approval or a `DONE`
+Nothing stores IDs yet, so the damage is invisible today. At M2 IDs appear in the PR comment
+and the approval command and statuses are stored per ID in Postgres, and later the PRD version diff
+(F-24) compares requirement sets. A drifting ID would move an approval or a `DONE`
 status to another requirement.
 
 The owner proposed numbering with gaps (`REQ-0010`, `REQ-0020`, insert `REQ-0015`). Gaps fix the
@@ -51,16 +51,16 @@ and they run out (nothing fits between `0010` and `0011`).
 
 ## Consequences
 
-- Week 5: points 1, 2, 3 and 5 land in code (`domain/requirements.py` per ARCHITECTURE §4,
+- First, points 1, 2, 3 and 5 land in code (`domain/requirements.py` per ARCHITECTURE §4,
   `ExtractedRequirement` in `domain/models.py`, a new extraction prompt version, the eval). The
   `REQ-\d{3}` pattern stays.
 - Point 4 (carry IDs over from the previous version) needs to know that two snapshots belong to the
   same document (review finding 6: `Snapshot` has no document identity yet). It lands with
-  `document_id` and the Postgres tables in week 7; until then every snapshot is numbered from
+  `document_id` and the Postgres tables (M2); until then every snapshot is numbered from
   `REQ-001`, which is correct for one version.
 - Limitation: if the PM rewrites a quote, its hash changes, and the requirement reads as "removed +
   added" with a new number. Matching by meaning for edited requirements belongs to the PRD version
-  diff (F-24, week 14), which can then keep the old ID and mark the requirement "changed".
+  diff (F-24), which can then keep the old ID and mark the requirement "changed".
 - The cache key already contains the prompt version, so the new prompt re-extracts once per
   document; old cached files stay valid for their own prompt version. `quote_key` is computed again
   from the quote whenever stored requirements are loaded, so files without it (prompts v1–v4) and

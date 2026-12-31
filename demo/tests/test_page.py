@@ -17,7 +17,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from demo import eval_cases, page, saved_examples, saved_prds
-from demo.draw_scheme import draw_phone_scheme, draw_wide_scheme
+from demo.draw_scheme import draw_phone_scheme, draw_readme_scheme, draw_wide_scheme
 from demo.eval_cases import load_compared_cases
 from demo.eval_numbers import load_newest_numbers
 from demo.limits import (
@@ -957,7 +957,11 @@ def test_cards_of_the_technologies_hold_no_script_or_link():
 
 
 def test_pictures_are_current_and_hold_no_script_or_link():
-    pictures = {"wide": draw_wide_scheme(), "phone": draw_phone_scheme()}
+    pictures = {
+        "wide": draw_wide_scheme(),
+        "phone": draw_phone_scheme(),
+        "readme": draw_readme_scheme(),
+    }
     for layout, picture in pictures.items():
         saved_picture = (DEMO_FOLDER / f"how_it_works_{layout}.svg").read_text(encoding="utf-8")
 

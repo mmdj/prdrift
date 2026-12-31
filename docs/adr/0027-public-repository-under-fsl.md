@@ -5,14 +5,14 @@
 
 ## Context
 
-OQ-13 asked what becomes public for the portfolio and what stays closed for a paid product. The
-options were: (a) everything private, interviewers get temporary read access; (b) two repositories,
+OQ-13 asked what becomes public and what stays closed for a paid product. The options were:
+(a) everything private; (b) two repositories,
 a public frame and a private core with tuned prompts, labelled eval data and the multi-tenant
 service; (c) all code public under a source-available licence that forbids competing commercial use.
 
-The repository is the owner's portfolio: a hiring reviewer must be able to read all of it without
-asking. A private core would hide exactly the parts that show the most work (prompts, evals, the
-check), and two repositories double the CI, docs and release work. ADR-0009 also left the rename of
+A team that trusts PRDrift with its code and requirements must be able to read all of it, without
+asking. A private core would hide exactly the parts that decide this trust (prompts, evals, the check),
+and two repositories double the CI, docs and release work. ADR-0009 also left the rename of
 `mmdj/drift-detector` to `prdrift` open until the repository goes public.
 
 ## Decision
@@ -33,9 +33,13 @@ check), and two repositories double the CI, docs and release work. ADR-0009 also
 ## Consequences
 
 - M4 adds a `LICENSE` file (FSL), the history scan and the rename to its release steps.
-- Every committed file must be fit for strangers to read: no personal paths, names of former
-  employers or private URLs (repo rule 6 already covers the employer).
+- Every committed file must be fit for strangers to read: no personal paths, private
+  URLs or material of another company (repo rule 6).
 - A competitor may read the prompts and the eval method; the licence limits copying into a
-  competing service, and the portfolio value outweighs the risk at this stage.
+  competing service, and openness outweighs the risk at this stage.
 - If a paying customer later needs closed parts (for example a hosted multi-tenant service), they
   are built in a separate private repository then; this ADR does not plan for it.
+- Six sample Word files that nothing used were deleted from `cases/` on 2026-12-31. They stay in the git
+  history (owner's decision, 2026-12-22): the owner confirmed that they hold nothing private.
+- The licence is FSL-1.1-ALv2: the permissive licence after two years is Apache 2.0, which also grants
+  patent rights.

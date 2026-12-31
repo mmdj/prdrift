@@ -4,12 +4,11 @@
 
 ## Context
 
-The working name "Drift Detector" was checked on 2026-09-25 (`04_learning/reports/`, naming notes
-in `04_learning/research_notes/`). Problems:
+The working name "Drift Detector" was checked on 2026-09-25. Problems:
 
 - "Drift" is already a category word in three markets: infrastructure drift (Terraform, Spacelift,
-  env0), ML data/model drift (Evidently, Arize, WhyLabs) and API drift. An AI hiring manager reads
-  "drift detector" as ML monitoring first.
+  env0), ML data/model drift (Evidently, Arize, WhyLabs) and API drift. People who
+  work with AI read "drift detector" as ML monitoring first.
 - "Drift" is also Salesloft's chatbot brand, linked to the August 2025 OAuth-token breach — a bad
   association for a product that asks regulated clients for OAuth access.
 - Several GitHub repositories are already named `drift-detector`.
@@ -27,7 +26,7 @@ taken, and the search surfaced new competitors (PRDone, ReqProof, MergeAudit, Sp
 2. Identifiers: Python package `src/prdrift/`, config file `.prdrift.yml`, write-back author
    "PRDrift (AI)". Target repository and folder name `prdrift`; **the rename of the GitHub
    repository (`mmdj/drift-detector`) and the local folder is deferred by the owner (2026-09-25)** —
-   until then all paths stay `drift-detector/`. Do it before week 12 (public repository).
+   until then all paths stay `drift-detector/`. Do it before the repository goes public.
 3. Kept on purpose: comment commands `/drift check`, `/drift approve` (short, and "drift" is the
    concept), folder `tests/drift_generated/`, MCP tool `check_pr_drift`, and the glossary term
    "drift".
@@ -38,8 +37,8 @@ taken, and the search surfaced new competitors (PRDone, ReqProof, MergeAudit, Sp
 ## Consequences
 
 - Rename is cheap now: one private commit exists; GitHub redirects the old repository URL after a
-  rename. After week 12 (public repository) a rename would cost links and search history.
-- Trademark (USPTO, EUIPO) and domain checks are still open — do them before the week-12 public
-  launch.
+  rename. After publication a rename would cost links and search history.
+- Trademark (USPTO, EUIPO) and domain checks are still open — do them before the
+  public launch.
 - "PR" also means public relations, so web search for the name is noisy; the descriptor and the
   GitHub topic tags carry discoverability.

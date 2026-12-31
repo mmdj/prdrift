@@ -93,8 +93,7 @@ reach 0.95 by luck. So the search and the proof use different data.
 - Before the screen, delete the vector cache (`experiments/results/vector_cache/`) and embed on an
   otherwise idle machine: the cache keeps the time it took, and the "seconds per PR" column comes
   from it.
-  **Changed (owner, 2026-12-11):** the cache was kept, not deleted. This CPU runs at about 100 C
-  under load, and the times per text stored in it (bge-m3 about 0.5 s, Qwen3-0.6B about 1.0 s,
+  **Changed (owner, 2026-12-11):** the cache was kept, not deleted: the times per text stored in it (bge-m3 about 0.5 s, Qwen3-0.6B about 1.0 s,
   809 chunks each) were measured locally on 2026-12-10. Only texts missing from the cache are
   embedded and timed. The seconds-per-PR column is an estimate either way: stage 2 recomputes the
   cloud time from the local/Cloudflare ratio.
@@ -156,18 +155,15 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
 - Before stage 1 results are read, build held-out pairs files from **other repositories**, pinned
   to commits, frozen and never used for tuning: (a) issue -> code pairs from SWE-bench Verified
   (several Python repositories: the issue is the requirement, the functions its fix changed are
-  the implementing chunks); (b) the owner's own project outside PRDrift (the slova flashcards page
-  and the slova-mcp worker, JavaScript) with a "human PRD": short, general phrases, not detailed,
+  the implementing chunks); (b) our own project outside PRDrift (slova: a vocabulary cards page
+  and a small server, JavaScript) with a "human PRD": short, general phrases, not detailed,
   written like a real product owner would; the detailed spec of that project is used only to
   build the answer key (which code implements which requirement), never as the PRD. Runs of 2-3
   hours are accepted; the cloud embedding time is extrapolated from the local/Cloudflare ratio
   measured on the same chunks of this repo. The full check with the LLM judge runs on both sets.
   Hebrew texts are translated and checked.
-- **Set (c) cancelled (owner, 2026-12-11).** It was planned on a private C# codebase of the
-  owner's employer, with a "human PRD" for a few of its features and retrieval only. Claude, which
-  writes the human PRDs and builds the answer keys, sends every file it reads to its own API, so it
-  may not read that code, and the owner chose not to build the set by hand. The held-out step uses
-  sets (a) and (b) only. `--local-only` (no request leaves the machine; LLM rewrites only from an
+- **Set (c) cancelled (owner, 2026-12-11).** It needed one more codebase that may be sent to an outside
+  model, and none was available. The held-out step uses sets (a) and (b) only. `--local-only` (no request leaves the machine; LLM rewrites only from an
   earlier run) stays: it is the tool for any later set whose code must not leave the machine.
 - The quote variant (L4) is screened on set (a) only, and only in English: each of its pairs
   carries the full issue text as `quote_en` (the issue is English, so there is no `quote_he`).
@@ -183,14 +179,14 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
   hold 16,789 distinct chunk texts (17,208 chunks with their file and name), not ~2,000. At the
   measured 0.5 s a text for bge-m3 on this CPU (149.7 s per 300 chunks) that is about 2.3 hours
   per local model and chunk format, both formats ~4.7 hours. So the finalists' held-out run
-  embeds set (a) on a rented cloud GPU (the CPU overheats under long loads) or through the
+  embeds set (a) on a rented cloud GPU or through the
   Voyage API for the Voyage models; the vectors are cached, so it is paid once.
   Voyage estimate (2026-12-12): the dev pool took about 200 tokens a chunk, so set (a) in the
   header format is about 3.4 million tokens per Voyage model (voyage-4 ~$0.20, voyage-code-4
   ~$0.41 at list price, inside the free tokens). Without a payment method Voyage allows 10,000
   tokens a minute, about 5.5 hours per model; with one, the limits are far higher.
 - Set (b), built 2026-12-11 (DRIFT-87 Part 2): `experiments/data/heldout_b_slova_pairs.json`, a
-  human PRD for the owner's slova project written in Hebrew first (English is its translation),
+  human PRD for the slova project written in Hebrew first (English is its translation),
   before the code was opened; 26 requirements (B26, the vaguest, added by the owner): 9
   single-chunk, 12 multi-chunk or global, 5 negatives (the split came out of the code, the plan
   was 15/5/5). Its code is a frozen copy with
@@ -207,13 +203,13 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
   (b) is the fair check for it.
 - Local Qwen3-Embedding-0.6B is measured for quality first; only if it is a finalist, its speed is
   checked on Cloudflare on a small sample.
-- **Deferred (grill 2026-12-12): the audit view is not run in this gate; see section 7.**
+- **Deferred (review 2026-12-12): the audit view is not run in this gate; see section 7.**
   Audit view (owner, 2026-12-10): a whole-repository code <-> PRD audit has no 5-minute PR limit,
   so the same held-out runs also report the finalists with k = 20 and a reranker, without a time
   filter, with cost and time scaled to 300 requirements and 10,000 chunks. It decides whether a
   setup is good enough for an audit, apart from the PR gate; it reuses the cached vectors.
 - Run the finalists of both modes once on it. The gate decision uses the held-out numbers; the dev numbers
-  are reported beside them (**changed, grill 2026-12-12:** the dev pairs and set (b) decide, set
+  are reported beside them (**changed, review 2026-12-12:** the dev pairs and set (b) decide, set
   (a) carries no weight; see section 7). Each number gets a bootstrap 90% interval (with 20 pairs, 20/20 still
   means "at least about 0.86"), so the report says how sure the result is. **Changed (owner,
   2026-12-12):** recall@5 gets the exact (Clopper-Pearson) 90% interval instead, a column of the
@@ -248,12 +244,12 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
 
 - Finalists: at most 3, named after stage 1 and before stage 2. **Changed (owner, 2026-12-12):**
   two modes (free and paid) of at most 3 each, named in stage 1 step 5.
-- Threshold 0.95 per language, unchanged; held-out numbers decide. **Changed (grill 2026-12-12):**
+- Threshold 0.95 per language, unchanged; held-out numbers decide. **Changed (review 2026-12-12):**
   the dev pairs and set (b) decide, by the rule in section 7.
 - A setup that sends code to a new provider needs the owner's yes before it becomes the default,
   even if it wins.
 
-## 7. Decisions after the held-out runs (grill 2026-12-12)
+## 7. Decisions after the held-out runs (review 2026-12-12)
 
 Set (a) was run on all five finalists (recall@5 0.48-0.76, no finalist near 0.95) before this
 review. The miss analysis showed why: its code is the base commit, before the fix, so the
@@ -279,7 +275,7 @@ a PR check searches only the PR's changed code, which already holds the implemen
   model. The k = 20 judge runs on the dev pairs only (132 calls), as stage 3 says.
 - Audit mode (find each PRD requirement's implementation in the whole code; not found = not
   done; several chunks judged together) -> deferred until after the prototype (M7). It is not a
-  PRD feature; the idea and its open work go to `04_learning/product_notes.md`. Reason: PR
+  PRD feature. Reason: PR
   checking is the product; the audit needs more than a retrieval setting (assembly of multi-chunk
   solutions, the model's accuracy with 20-30 chunks) and no measurement of it is needed now.
 
@@ -351,6 +347,6 @@ requirements as `queries` with the measured instruction, code as `documents`, at
   number matched too: MRR 0.95 / 0.94 on the dev pairs, recall@5 0.78 / 0.78 on set (b), and the same
   requirements (B03, B17) at the same places outside the top 5. **Check passed: the free mode keeps
   Qwen3.**
-- Time: 17.8-18.3 s per 300 chunks (the estimate was about 12 s; the local model takes 464 s on the
-  owner's CPU). List price about $1-2 per 1,000 PRs of that size; free within the daily allowance.
+- Time: 17.8-18.3 s per 300 chunks (the estimate was about 12 s; the local model takes 464 s on a
+  desktop CPU). List price about $1-2 per 1,000 PRs of that size; free within the daily allowance.
 - Reports: `code_retrieval_20261219T062106Z` (dev), `T062126Z` (set (b)).

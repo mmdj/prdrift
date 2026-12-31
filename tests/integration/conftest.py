@@ -1,7 +1,7 @@
 """Fixtures for the tests that need a real PostgreSQL database.
 
 The database is named in PRDRIFT_TEST_DATABASE_URL and must be empty: a separate database, for
-example "prdrift_test" in the local container (README, "Run the database"). The migrations run
+example "prdrift_test" in the local container (docs/USAGE.md, "Run the database"). The migrations run
 once per test session; every test then works inside a transaction that is rolled back, so no test
 sees the rows of another one.
 
@@ -90,7 +90,7 @@ def migrated_database(alembic_config: Config) -> Iterator[Engine]:
         pytest.fail(
             f"the test database must be empty, it has: {sorted(existing_tables)}; if a killed "
             "test run left them, recreate it: docker exec prdrift-db dropdb -U prdrift "
-            "prdrift_test, then createdb as in README"
+            "prdrift_test, then createdb as in docs/USAGE.md"
         )
 
     # alembic/env.py reads the URL through config, so the test database replaces the real one.

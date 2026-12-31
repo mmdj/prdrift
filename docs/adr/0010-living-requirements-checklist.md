@@ -46,7 +46,7 @@ classic traceability tools, where a human ticks a box and nobody reads the code.
 
 ## Consequences
 
-- Portfolio: a visible, easy-to-demo artifact from week 5–6, before the dashboard exists.
+- A visible, easy-to-show result long before the dashboard exists.
 - Positioning: "every tick is backed by code evidence" is the direct answer to document-level
   traceability tools (Jama, Polarion) and to checklist tools that trust the author.
 - One more data table and one MCP tool; the domain function is small and testable without an LLM.

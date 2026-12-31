@@ -185,7 +185,7 @@ def read_database_url() -> str:
         # uv does not read .env by itself, so a forgotten --env-file looks like a missing URL.
         raise ValueError(
             "PRDRIFT_DATABASE_URL is not set; put the database URL in .env "
-            "(see .env.example and 'Run the database' in README.md) "
+            "(see .env.example and 'Run the database' in docs/USAGE.md) "
             "and run with 'uv run --env-file .env ...'"
         )
     if DATABASE_PASSWORD_PLACEHOLDER in DATABASE_URL:

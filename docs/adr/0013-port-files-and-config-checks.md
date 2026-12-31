@@ -39,5 +39,5 @@ Adding the Anthropic client and the accounting ledger raised three structure que
   only for values that every program uses.
 - ARCHITECTURE §4 lists `llm_client.py` instead of `ports.py`; FLOW.md follows.
 - An eval run with `--provider` works even when the shell holds a stale `PRDRIFT_LLM_PROVIDER`.
-- Until `mypy` arrives (week 8), the interface is checked by `abstractmethod` at creation and by
+- Until `mypy` arrives (M3), the interface is checked by `abstractmethod` at creation and by
   the unit tests, not by a type checker.

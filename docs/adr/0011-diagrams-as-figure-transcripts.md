@@ -41,4 +41,4 @@ verbatim text to quote.
   diagram lacks → `UNDOCUMENTED_BEHAVIOUR`; a drawn transition absent in code → `MISSING`.
 - New risk R-16 (vision invents or drops arrows); mitigated by preferring deterministic parsing,
   human approval and eval cases with planted diagrams.
-- M3 grows only by a small deterministic parser; the vision work uses the week-19 buffer.
+- The first version is only a small deterministic parser; the vision work comes later.

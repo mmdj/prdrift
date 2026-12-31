@@ -3,6 +3,8 @@ name = "prdrift"
 version = "0.3.0"
 description = "Checks a pull request against its PRD requirements"
 readme = "README.md"
+license = "FSL-1.1-ALv2"
+license-files = ["LICENSE"]
 authors = [
     { name = "Michael Dolzhansky", email = "mdolzhansky@gmail.com" }
 ]

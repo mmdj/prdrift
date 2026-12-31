@@ -15,8 +15,8 @@ The product review of 2026-12-13 changed the order (owner):
 
 - Reading one Jira card is already built, and the project's own cards (`DRIFT`) are a live test bed
   for comments, subtasks and conflicts. Asana has no such test bed here.
-- The audience hypothesis is regulated medtech (PRD §2); such teams, and the fintech and corporate
-  employers the portfolio targets, mostly use Jira.
+- The audience hypothesis is regulated medtech (PRD §2); such teams, like fintech and large companies,
+  mostly use Jira.
 - The guiding principle of the review is to pass every milestone with the smallest slice. One
   tracker done end to end beats two half done.
 
@@ -31,20 +31,20 @@ The product review of 2026-12-13 changed the order (owner):
   until the M5 writes, which stay drafts and comments marked as AI (NFR-5).
 - **Login in M5 stays the API token from the server's environment** (ADR-0021), now with the write
   scope as well (`read:jira-work` and `write:jira-work`), because M5 posts comments and subtasks. The
-  account should still see only the checked projects. OAuth for Jira comes in week 16 with the
-  Google OAuth work, so each customer grants access to its own site.
+  account should still see only the checked projects. OAuth for Jira comes with the Google
+  OAuth work, so each customer grants access to its own site.
 - **No `Tracker` port in M5** (AP-3): Jira is still the only tracker, so the plain `TrackerTask`
   type and reader functions passed in by the entry point stay. The port comes with the second
-  tracker, whichever it is (GitHub Issues, Asana, or Confluence-adjacent work if discovery asks).
-- OQ-12 keeps the Confluence question open: if discovery buyers keep PRDs in Confluence, the
+  tracker, whichever it is (GitHub Issues, Asana, or Confluence-adjacent work if teams ask).
+- OQ-12 keeps the Confluence question open: if the first teams keep PRDs in Confluence, the
   Confluence source moves up to M7.
 
 ## Consequences
 
-- Week 13 builds `adapters/trackers/jira.py` beyond one card instead of `asana.py`; week 15 uses a
-  Jira MCP server instead of the Asana MCP; OAuth for Jira comes with the Google work, Asana OAuth
+- `adapters/trackers/jira.py` grows beyond one card instead of a new `asana.py`; a Jira MCP server is
+  used instead of the Asana MCP; OAuth for Jira comes with the Google work, Asana OAuth
   is not built.
-- M7 keeps only the rest of F-35, so week 23 has room for the GitHub App.
+- M7 keeps only the rest of F-35, so there is room for the GitHub App.
 - The conflict, clarification and decision-log features (F-20 – F-22) are tested on real `DRIFT`
   cards from the start.
-- A team on Asana is not served by the prototype; that is accepted for the portfolio stage.
+- A team on Asana is not served by the prototype; that is accepted at this stage.

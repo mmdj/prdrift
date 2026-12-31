@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
 
     # A PostgreSQL next to the job for tests/integration, the same image as the local container
-    # (README, "Run the database"). It lives only while the job runs and is reachable only from
+    # (docs/USAGE.md, "Run the database"). It lives only while the job runs and is reachable only from
     # it, so its password is not a secret.
     services:
       postgres:

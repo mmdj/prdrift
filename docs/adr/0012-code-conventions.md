@@ -4,8 +4,8 @@
 
 ## Context
 
-The repository is also the owner's portfolio: hiring reviewers will read it to decide on an offer.
-Code written in weeks 2–3 was explainable but beginner-styled: short or vague names (`gate`, `req`,
+The repository is public, and people judge the product by its code. The first code had weak spots that
+make it harder to read and to trust: short or vague names (`gate`, `req`,
 `bad_ids`, `ENV`), loops with flags where a standard idiom exists, `print` for diagnostics, a CLI
 that crashed with `IndexError` without an argument, and a typo in `PRDRIFT_ENV` silently changing
 behaviour. Readers are international teams, so English must stay plain.
@@ -38,4 +38,3 @@ behaviour. Readers are international teams, so English must stay plain.
 - `domain/gate.py` is renamed `domain/grounding.py` (ARCHITECTURE §4). The PRD keeps the concept
   name "quality gate"; the gate step (B8) will call functions from `grounding.py`.
 - Rule 8 of `CLAUDE.md` changes from "no clever one-liners" to these conventions.
-- Slightly more idioms for the owner to learn; each is explained when first used.

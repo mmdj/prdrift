@@ -36,11 +36,11 @@ A pre-mortem on 2026-09-24 checked platform facts that the PRD 2.0 design depend
    clarification request that shows the changed passage and asks again.
 2. **Google access** uses the `drive.file` scope with Google Picker (the user selects each file), not
    the restricted `drive` scope. The OAuth app is published (not left in Testing) before any demo.
-3. A **Google platform spike on day 1 of week 16** verifies these facts in code before the rest of
+3. A **Google platform spike as the first step** verifies these facts in code before the rest of
    the Google work starts. **Amendment 2026-12-25 (ADR-0028):** the Google work moved to M7; the spike
    is still its first step.
-4. The **AWS account is created at week 20**, not earlier, so the 6-month free plan covers weeks
-   20–30 and the start of the job search; a budget alarm is set on day one; no NAT Gateway; resources
+4. The **AWS account is created when the cloud work starts**, not earlier, so the 6-month free plan is
+   not spent before it is needed; a budget alarm is set on day one; no NAT Gateway; resources
    are stopped when idle; before month 6 the owner decides between upgrading and tearing down.
    **Amendment 2026-12-25 (ADR-0028):** the account is created in the middle of January 2027, when the
    cloud work starts (M6), so the free plan ends in the middle of July 2027 or when its credits run out.

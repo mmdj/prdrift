@@ -1,4 +1,4 @@
-# Example .prdrift.yml for the shop sandbox (../drift-sandbox). In a real repository the file is
+# Example .prdrift.yml for the demo shop. In a real repository the file is
 # named .prdrift.yml and lives in the root folder. Every field is optional; a missing field takes
 # the default shown by "prdrift config".
 # Paths are relative to the repository root and may not contain "..".

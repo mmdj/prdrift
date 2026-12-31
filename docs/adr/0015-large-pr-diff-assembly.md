@@ -16,10 +16,9 @@ parsed by `config.py`, not applied yet) and the structural skip (F-11). All thre
 For a PR that hits `406` that text never arrives, so the planned filters cannot shrink it: the PR is
 skipped whatever the filters would have removed.
 
-This is not rare in some stacks. A typical Unity feature PR (measured on a private project,
-2026-11-05) changed about 600 files and 670 000 lines (21 MB of diff), and about 98 % of the lines
-were serialized assets (`.prefab`, `.anim`, `.controller`, `.meta`); the code part was about 64 `.cs`
-files and 9 000 lines (~100–120k tokens), which fits a per-file check easily.
+This is not rare in some stacks. In a game engine such as Unity one feature can change hundreds of files,
+and nearly all of the changed lines are serialized assets (`.prefab`, `.anim`, `.controller`, `.meta`);
+the code part is a small share of the diff and fits a per-file check easily.
 
 The list endpoint `GET /pulls/{number}/files` still works for such a PR: up to 3000 files, 100 per
 page, and each file carries a `patch` (its own unified diff), except binary files and very large
@@ -76,8 +75,8 @@ noise that makes teams switch AI reviewers off (ADR-0003, "noise per PR").
   rate limit (5000 per hour) is not a concern at prototype scale.
 - Very large single code files without a patch stay unread until retrieval over a checkout exists;
   they are listed, not hidden.
-- Raw asset diffs are not sent to the model and images are never read as pixels. Measured on the same
-  Unity PR: of ~520 000 changed prefab lines, visible texts were 244 (~0.05 %, mostly placeholders
-  filled by code); the rest were particle and animation curves, internal IDs and geometry. A
+- Raw asset diffs are not sent to the model and images are never read as pixels. Almost all
+  of a prefab diff is particle and animation curves, internal IDs and geometry; visible texts are a tiny
+  share, mostly placeholders filled by code. A
   deterministic asset change summary (PRD F-47, Later) is the path for asset-only requirements, built
   only when asset-driven clients appear.

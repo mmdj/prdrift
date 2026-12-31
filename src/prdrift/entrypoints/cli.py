@@ -235,7 +235,7 @@ def add_prd_and_model_arguments(
         # The environment value is not checked against choices by argparse; a typo there is
         # caught by make_llm_client() with a message that names PRDRIFT_LLM_PROVIDER.
         default=config.LLM_PROVIDER,
-        help="LLM provider (default: PRDRIFT_LLM_PROVIDER or ollama)",
+        help=f"LLM provider (default: PRDRIFT_LLM_PROVIDER or {config.DEFAULT_LLM_PROVIDER})",
     )
     parser.add_argument("--model", help="model name (default: the provider's default model)")
 
@@ -310,7 +310,7 @@ def check_document_name_argument(parser: argparse.ArgumentParser, name: str | No
 
 
 def choose_document_name(prd_path: Path, name: str | None) -> str:
-    """Return the name the PRD is stored under: --name, or else the file name (README)."""
+    """Return the name the PRD is stored under: --name, or else the file name (docs/USAGE.md)."""
     # The file name, not the whole path: "prdrift ingest cases/prd.md" and, from another folder,
     # "prdrift ingest ../cases/prd.md" must reach the same document.
     if name is None:

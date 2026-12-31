@@ -225,7 +225,7 @@
     },
     {
       "id": "G01",
-      "source": "cases/AI-Powered PRD Reviewer.docx 3.1 Document Upload & Parsing, scope cut to what PRDrift reads, with its acceptance details",
+      "source": "AI-Powered PRD Reviewer.docx (a public sample PRD, no longer in the repository) 3.1 Document Upload & Parsing, scope cut to what PRDrift reads, with its acceptance details",
       "parts": [
         {
           "path": "src/prdrift/adapters/documents/snapshot_readers.py",
@@ -255,7 +255,7 @@
     },
     {
       "id": "G02",
-      "source": "cases/AI-Powered PRD Reviewer.docx 5 Versioning & comparison feature",
+      "source": "AI-Powered PRD Reviewer.docx (a public sample PRD, no longer in the repository) 5 Versioning & comparison feature",
       "parts": [
         {
           "path": "src/prdrift/domain/requirements.py",
@@ -284,7 +284,7 @@
     },
     {
       "id": "G03",
-      "source": "cases/AI-Powered PRD Reviewer.docx 4.1 Cloud-based backend with AI engine",
+      "source": "AI-Powered PRD Reviewer.docx (a public sample PRD, no longer in the repository) 4.1 Cloud-based backend with AI engine",
       "parts": [
         {
           "path": "src/prdrift/config.py",

@@ -6,8 +6,8 @@ they no longer set the order of work)
 
 ## Context
 
-PRD 1.0.0 assumed a task with explicit acceptance criteria as the main input. The owner, from real
-practice: explicit criteria almost never exist; requirements live in Word documents and Google Docs
+PRD 1.0.0 assumed a task with explicit acceptance criteria as the main input. In real practice
+explicit criteria almost never exist; requirements live in Word documents and Google Docs
 with comment threads, and decisions are made in tracker comments, often in Hebrew. The owner wants
 the product to check the PRs of a large feature against its source PRD, to ask the product manager
 when sources disagree, and to act on the answers. PDF sources are excluded; Confluence/Notion,
@@ -28,19 +28,16 @@ auditor export and mutation testing at scale are out of the prototype.
    decisions and code become clarification requests with quotes and links; answers are logged and
    executed deterministically (subtask, AI-marked PRD edit, phase deferral, wait).
 5. **Write-back is never silent:** docx via tracked changes authored "Drift Detector (AI)"; Google
-   Docs via comments with proposed text (the Docs API cannot create suggestions — to be verified at
-   week 20).
-6. **Asana first** (owner knows it; official API and MCP; realistic "no formal criteria" data),
-   **Jira second** (week 23), both behind the `Tracker` port.
-7. **Phasing:** phase 1 (core) before the week-11 gate; phase 2 (PM loop) weeks 13–17; phase 3
-   (product) weeks 16–29. Nothing from phases 2–3 enters weeks 10–11.
+   Docs via comments with proposed text (the Docs API cannot create suggestions — to be verified
+   before that work starts).
+6. **Asana first** (official API and MCP; realistic "no formal criteria" data), **Jira second**, both behind the `Tracker` port.
+7. **Phasing:** phase 1 (core) ends with the first eval report; phase 2 (PM loop) and phase 3 (product)
+   follow and overlap. Nothing from phases 2–3 starts before that report.
 
 ## Consequences
 
-- Stronger positioning for the regulated buyer (evidence + PM loop); the portfolio story gains
-  human-in-the-loop design, a LangGraph use that is more than a loop, and document engineering.
+- Stronger positioning for regulated teams: evidence together with the PM loop.
 - New risks: extraction errors (mitigated by approval + extraction evals), ID stability across
   versions, Hebrew retrieval, Google API limits; recorded in PRD §13.
 - Eval work grows by one level (extraction), paid for by the generator that already knows the
   planted requirements.
-- Week load increases from week 13; phase-3 overflow goes to the week-30 buffer.

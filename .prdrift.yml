@@ -1,4 +1,4 @@
-# PRDrift checks its own pull requests (see "PRDrift checks its own PRs" in README.md).
+# PRDrift checks its own pull requests (see "PRDrift checks its own PRs" in docs/USAGE.md).
 # A branch named "DRIFT-N-{slug}" is checked against Jira card DRIFT-N (its "Done when" section).
 # A branch without a card key falls back to the document "current-task"
 # ("prdrift ingest {file} --name current-task"); no requirements file lives in this repository.

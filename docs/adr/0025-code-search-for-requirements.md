@@ -169,7 +169,7 @@ search missed no requirement completely, so every one was asked.
   such a PR, and the comment says so.
 - Embedding the code of 1,000 PRs of 300 chunks with voyage-4 costs about $5–11 at list price.
   Cloudflare charges $0.012 per million tokens for Qwen3, the same as for bge-m3 (read 2026-12-16).
-- Qwen3 takes about 400 s for 300 chunks on the owner's CPU, over the 300 s limit. Through Cloudflare
+- Qwen3 takes about 400 s for 300 chunks on a desktop CPU, over the 300 s limit. Through Cloudflare
   we expect about 12 s. This is an estimate from bge-m3, which took 573 s locally and 17 s there for
   the same 312 chunks, not a measurement.
 - The Cloudflare adapter needs a change: its Qwen3 endpoint takes queries and documents as separate

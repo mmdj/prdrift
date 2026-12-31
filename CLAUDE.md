@@ -7,7 +7,8 @@ Formerly "Drift Detector" (ADR-0009).
 - `docs/PRD.md` — what and why (canonical, English). `docs/PRD.ru.md` — synced Russian copy.
 - `docs/ARCHITECTURE.md` — target architecture and where each piece of code lives.
 - `docs/FLOW.md` — the flow as built today (Mermaid, file by file).
-- `docs/adr/` — accepted decisions. ADR-0003 (cost layer) overrides older proposals in `docs/adr/sources/`.
+- `docs/adr/` — accepted decisions.
+- `README.md` — the short page for customers and reviewers; `docs/USAGE.md` — commands, settings and numbers.
 
 ## Hard rules
 
@@ -17,7 +18,7 @@ Formerly "Drift Detector" (ADR-0009).
    milestone. Respect the dependency rule: `domain` has no I/O and no SDK imports.
 2. **No abstraction without a second implementation** (AP-3). Prefer a plain function.
 3. **Docs follow the code once per sprint.** A code card updates only `docs/FLOW.md` (rule 9) and
-   the README lines it breaks. The sprint's last card syncs everything else against the code, using the
+   the `docs/USAGE.md` and README lines it breaks. The sprint's last card syncs everything else against the code, using the
    sprint's commits as the list of places to look: `PRD.md` (version bump + change log row) →
    `PRD.ru.md` (same version, translated) → `ARCHITECTURE.md` + new ADR if architectural. Then run
    `uv run python scripts/check_docs_sync.py`. Exception: a card whose subject is a decision (a new
@@ -25,11 +26,13 @@ Formerly "Drift Detector" (ADR-0009).
 4. **Untrusted input:** PR content never decides tool calls; tracker writes are drafts only.
 5. **Every LLM call goes through the accounting wrapper** and uses a versioned prompt
    file from `prompts/`.
-6. **Nothing from Ilyon** in code, eval data, prompts or history. Commits use the personal
+6. **Only our own and public material** in code, eval data, prompts and history: nothing that belongs to a
+   client or another company. The repository is public and its readers are customers and engineers, so
+   committed files hold nothing personal and no link to a file outside this repository. Commits use the
    identity configured in this repo.
 7. **Secrets** only in `.env` (git-ignored); keep `.env.example` complete.
-8. **Code conventions (ADR-0012).** The repo is the owner's portfolio for hiring reviewers, and the
-   owner is learning Python: code must read well to a lead and be explainable line by line.
+8. **Code conventions (ADR-0012).** The repository is public and people judge the product by its code: it
+   must read well to a lead and be easy to explain line by line.
    - Names say what a thing is or does: modules by responsibility, functions start with a verb,
      booleans read as questions (`is_`, `has_`), full nouns for variables (`requirement`, not `req`);
      no abbreviations except `id`, `llm`, `json`, `prd`.
@@ -41,7 +44,6 @@ Formerly "Drift Detector" (ADR-0009).
    - Fail fast on bad config or CLI input; entry points are `main()` under `if __name__ == "__main__":`.
    - Clean before every commit: `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy`,
      `uv run lint-imports`, `uv run pytest -q`.
-   - When code explained to the owner uses a new idiom, explain it once in the reply.
 9. **Keep `docs/FLOW.md` current.** A file in `src/`, `prompts/`, `evals/`, `experiments/` or `scripts/` added,
    removed, renamed or rewired (new caller, new entry point, new storage) → update its diagrams and
    the "State" line in the same change.

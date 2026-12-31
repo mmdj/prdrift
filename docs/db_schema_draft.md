@@ -632,9 +632,7 @@ erDiagram
 
 ---
 
-## 6. Owner decisions (2026-11-11)
-
-Filled in from the owner's answers.
+## 6. Decisions (owner, 2026-11-11)
 
 1. **PRD OQ-5 — SQLAlchemy 2.0 + Alembic** (the PRD default, now decided). How it is used:
    2.0 style only (`select()`, typed `Mapped[...]` columns); lazy loading off (`raiseload`), so an

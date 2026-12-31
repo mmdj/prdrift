@@ -1,6 +1,6 @@
 """Decisions of the project that a measurement made, each with its own cases and conditions.
 
-The numbers are copied by hand from committed documents, because a decision record and the README
+The numbers are copied by hand from committed documents, because a decision record and the guide
 are texts and not data. A test finds every number in its source, so they cannot drift apart.
 """
 
@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 CODE_SEARCH_SOURCE = "docs/adr/0025-code-search-for-requirements.md"
 SEARCH_METHOD_SOURCE = "experiments/retrieval_gate_method.md"
-BASELINE_SOURCE = "README.md"
+BASELINE_SOURCE = "docs/USAGE.md"
 
 
 class MeasuredOption(BaseModel):

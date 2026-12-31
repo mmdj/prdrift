@@ -17,11 +17,10 @@ M7, at the end of March 2027.
 
 Two facts speak against it:
 
-- **The target job market.** PRDrift is first a portfolio project (PRD §2). Of 54 job adverts for
-  Applied AI Engineers in Israel read in December 2026, 81 % ask for agents, 44 % for a cloud, 33 %
-  for evals, 26 % for MCP and 15 % for frontend work. The old order built the two most requested
-  skills late, and spent its last seven weeks on the least requested one.
-- **Feedback.** Interviews and eval reports show what to improve. They can do so only when there is a
+- **The order of value.** The agent, the human in the loop and the cloud deployment make the product
+  usable, and they came late, while the last milestone went to a full dashboard, which a simple page
+  can replace for a long time.
+- **Feedback.** Users and eval reports show what to improve. They can do so only when there is a
   working product to look at, and three months of that are worth more than three more finished
   features.
 
@@ -45,7 +44,7 @@ Two facts speak against it:
 | M5 `v0.5.0` | 16.01.2027 | the `investigate` agent and a human in the loop (F-26), answers given in the browser page, decision log (F-22), our own MCP server run locally (F-37) | to M7: Jira writes, conflicts, questions in the tracker, manual test cases, the PRD version diff |
 | M6 `v0.6.0` | 30.01.2027 | Docker, AWS with a public URL and automatic deploy (from F-36), the minimum security for it, Langfuse (F-28), the enforced budget per PR (from F-27) | to M7: login and roles, the full security pass, the model cascade, Google Docs |
 | M7 `v0.7.0` | 20.03.2027 | depth: eval gate and real cases, full security pass, token economy, Jira writes, Google Docs (F-30), queue and worker, GitHub App, evidence export (F-40) | — |
-| M8 `v1.0.0` | 08.05.2027 | improvements that interviews and evals ask for; one React screen only if job adverts ask for it | to Later: the full Next.js dashboard |
+| M8 `v1.0.0` | 08.05.2027 | improvements that users and evals ask for; one React screen only if it is needed | to Later: the full Next.js dashboard |
 
 Rules that come with it:
 

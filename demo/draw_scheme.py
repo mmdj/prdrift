@@ -1,4 +1,4 @@
-"""Draw the "How it works" picture of the demo page as two SVG files: wide and phone.
+"""Draw the "How it works" picture as SVG files: wide and phone for the demo page, readme for GitHub.
 
 Usage: uv run python -m demo.draw_scheme
 
@@ -212,9 +212,53 @@ def draw_phone_scheme() -> str:
     return wrap_in_svg(11, 338, 1334, "".join(parts))
 
 
+def draw_readme_scheme() -> str:
+    """Return the picture for the README: four columns, so the text stays large on GitHub.
+
+    GitHub shows a README about 850 pixels wide and shrinks a wider picture with its text. The plans
+    are left out: the README lists them as text.
+    """
+    width, height = 186, 108
+    columns = (12, 230, 448, 666)
+    requirements_y, pull_request_y, result_y = 92, 226, 360
+    middle = height / 2
+    parts = [
+        draw_text(12, 36, "The model proposes, code verifies, a person decides", 25, is_bold=True),
+        draw_legend(68, (12, 118, 232, 312)),
+    ]
+    rows = (
+        (requirements_y, (REQUIREMENTS, EXTRACT, APPROVE)),
+        (pull_request_y, (PULL_REQUEST, HIDE_SECRETS, SEARCH)),
+    )
+    for y, steps in rows:
+        for x, next_x, step in zip(columns[:3], columns[1:], steps, strict=True):
+            parts.append(draw_step(x, y, width, height, step))
+            parts.append(draw_arrow(x + width + 4, y + middle, next_x - 4, y + middle))
+    check_bottom = pull_request_y + height
+    check_middle = columns[3] + width / 2
+    parts += [
+        draw_step(columns[3], requirements_y, width, check_bottom - requirements_y, CHECK),
+        draw_arrow(check_middle, check_bottom + 3, check_middle, result_y - 3),
+        draw_step(columns[3], result_y, width, height, VERIFY),
+        draw_arrow(columns[3] - 4, result_y + middle, columns[2] + width + 4, result_y + middle),
+        draw_step(columns[2], result_y, width, height, COMMENT),
+        draw_panel(columns[0], result_y, 404, height, EVALS_COLOUR),
+        draw_text(columns[0] + 18, result_y + 34, "Evals", 18, TOOL_COLOUR, is_bold=True),
+        draw_text(columns[0] + 18, result_y + 60, "cases with known answers: precision,", 16),
+        draw_text(
+            columns[0] + 18, result_y + 82, "recall, false alarms and $ per pull request", 16
+        ),
+    ]
+    return wrap_in_svg(0, 864, 482, "".join(parts))
+
+
 def main() -> None:
-    """Command-line entry: write both files."""
-    pictures = {"wide": draw_wide_scheme(), "phone": draw_phone_scheme()}
+    """Command-line entry: write the three files."""
+    pictures = {
+        "wide": draw_wide_scheme(),
+        "phone": draw_phone_scheme(),
+        "readme": draw_readme_scheme(),
+    }
     for layout, picture in pictures.items():
         path = DEMO_FOLDER / f"how_it_works_{layout}.svg"
         path.write_text(picture, encoding="utf-8", newline="\n")

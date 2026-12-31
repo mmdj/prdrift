@@ -10,8 +10,8 @@ the paid mode; PRD sections stay on bge-m3)
 
 ## Context
 
-ADR-0022 chose `BAAI/bge-m3` and runs it locally on the CPU through sentence-transformers. On the
-owner's laptop that is fine. On the cloud worker (M7, ECS or App Runner, ADR-0007) it means a
+ADR-0022 chose `BAAI/bge-m3` and runs it locally on the CPU through sentence-transformers. On a
+developer's computer that is fine. On the cloud worker (M7, ECS or App Runner, ADR-0007) it means a
 2.3 GB model, about 0.7 GB of PyTorch in the image, and 3–4 GB of RAM for every worker, more than a
 small instance has; the first rough measurement (2026-12-04, DRIFT-47) took 77 s for 50 functions
 on the CPU, plus 11 s to load the model. Under OQ-11 the code of every PR is embedded again in
@@ -91,8 +91,7 @@ for (AP-3).
 6. **Customer code never uses the free allowance.** The free 10,000 neurons are for the owner's
    own repositories and the sandbox. A customer's code is embedded only on a paid Workers plan, and
    Cloudflare is named in Annex 3 of that customer's DPA as a sub-processor for embeddings, as it
-   is for the LLM checks (`04_learning/prdrift_dpa_template.md` already says "free tiers never for
-   customer code").
+   is for the LLM checks: free tiers are never used for customer code.
 7. **Gate before the server switches.** Through the new adapter, `experiments/embedding_models.py`
    must reach the ADR-0022 bar on `experiments/data/embedding_pairs.json` (top-1 of 0.94 or more in
    every direction), and the time of a small, a medium and a large PR is measured locally and
