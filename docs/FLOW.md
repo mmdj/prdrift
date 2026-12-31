@@ -1,133 +1,169 @@
 # PRDrift — current flow (as built)
 
-What the code does today, file by file. `ARCHITECTURE.md` is the target; this file is the present.
-Update it in the same change whenever a file in `src/`, `prompts/`, `evals/`, `experiments/` or `scripts/` is
-added, removed, renamed or rewired.
+What the code does today. `ARCHITECTURE.md` is the target; this file is the present.
 
-Diagram rules (some Markdown viewers render all diagrams of a file on one page and silently drop
-one when they clash or grow too complex): node ids carry a per-diagram prefix (`a_`, `b_`, `c_`, `d_`,
-`e_`, `g_`, `h_`, `l_`, `n_`, `p_`, `r_`, `t_`, `v_`, `x_`); only plain boxes `[...]` and rounded boxes `([...])`, no diamonds, subgraphs or cylinders.
+How to read it: every flow has a small diagram of the main path in plain words. Under it, folded, are the
+cases that go another way and the code behind each step.
 
-**State:** 2026-12-30 (latest): the public demo page exists in `demo/` (Streamlit, temporary, `src/` never imports it): a visitor goes from a PRD (English or Hebrew) to its requirements and to a pull request with one of six breakages, can edit every text, and `demo/live_check.py` sends them through `extract_requirements()` and `check_pr()` to Claude Haiku 5.5 within the limits of `demo/limits.py`; without the key or over a limit the ready breakages show a saved answer; the page also shows the scheme, the technologies, the numbers of the committed eval reports, a folded table of the cases by models, three folded decisions made by measuring, and the section "Code checks the model", which runs the product's `apply_status_gate()` on ready answers (DRIFT-103). 2026-12-28: no result is lost for one odd value: a requirement with a phase below 1 is kept as phase 1 (`ExtractedRequirement`, so in both storages), a changed file whose path `check_repository_path()` refuses (`a:notes.py`) is unread and gives `NOT_VERIFIED` instead of failing a PR over the size cap, and a run whose code search failed and whose head then moved is stored as `skipped` with its cost and no `error_type` (DRIFT-101 Part 1). 2026-12-28: a PR comment never holds a provider's own error text, only our words and the kind of refusal (`CodeSearchError.public_reason`, `EmbeddingServiceError.public_reason`, `describe_llm_failure()`); the full text stays in the log. `/drift approve` and `/drift reject` are answered in the PR also when a push arrives during the check or the run fails (`publish_decision_answer()`); a run that stops before the command says that nothing is decided (`COMMAND_NOT_REACHED_MESSAGE`). `POST /v1/checks` answers 502 in our own words too (DRIFT-101 Part 2). 2026-12-28: release `v0.3.0` (DRIFT-67); Claude Opus 5.6 is the default Anthropic model, and its stop reason `schema_enforcement_failed` refuses the answer. 2026-12-28: an eval run also saves one CSV row per case (`evals/case_rows.py`: settings, counts, tokens, time, and dollars split into answers, search texts and embeddings), and `experiments/eval_summary.py` compares the saved runs with pandas (dev group only) (DRIFT-57). 2026-12-27: the Word reader (`docx_reader.py`) reads text inside content controls, reads moved text and text boxes once, and leaves out the hint of a control nobody filled in and an automatic table of contents. A file stored before this change keeps its old snapshot and approvals until its bytes change, because the snapshot is reused by source hash (DRIFT-100). 2026-12-27: the paid code search has a price (voyage-4 in `domain/cost.py`), a paid embedding model without one is refused before the first call (`check_embedding_price_is_known()`, at server start and in `AccountedEmbedder`), and a failed embedding entry or a connection that fails to close no longer stops the PR comment (DRIFT-99). 2026-12-24: a requirement whose quote is not in the PRD is never checked and cannot be accepted, also one accepted before: `review_requirements()` puts it in `RequirementReview.ungrounded`, file storage and `prdrift check` leave it out with `separate_ungrounded()` (`domain/grounding.py`), and the PR comment and `prdrift approve` list it apart (DRIFT-107). Also on 2026-12-24: a decision comment is read word by word in time proportional to its length, a command line over 4,000 characters is not read, and `webhooks.py` ignores a command from an author without access before any background work (`application/triggers.py`, DRIFT-98). 2026-12-23: the checklist takes only the newest run of each PR and then compares PRs, in `domain/checklist.py` and in `make_latest_statuses_query()` alike, and one sentence with two accepted requirements loses neither: ids follow the text first (`carry_over_requirement_ids()`), and `review_requirements()` matches a decision by id and content, then by id and quote, so one id is never checked twice; a quote of only "..." proves no status (`domain/grounding.py`) (DRIFT-97 Part 2 and its review). Also on 2026-12-23: quotes are compared after typography is folded by Unicode category (`domain/requirements.py`, DRIFT-53). Also on 2026-12-23: the check gate cuts a diff into lines only at `\n`, so the tail of a deleted line with a form feed no longer proves `DONE` (`domain/grounding.py`), and the secret filter masks after a private key header only what looks like a key, so code that mentions the header stays visible (`domain/secret_filter.py`, DRIFT-97 Part 1). Also on 2026-12-23: `evals/report.py` writes the Markdown report of an eval run, printed and saved next to the raw results, and for a full measurement (all cases of `evals/cases/`, none failed, no `--use-cache`) to `evals/reports/` (DRIFT-53 Part 3); `pytest -m eval` does the full run by hand. The scripts it replaces, `experiments/baseline.py` and `experiments/eval_extraction.py`, are deleted. The first full run was made on 2026-12-23 (`evals/reports/`). Also on 2026-12-23: `evals/metrics.py` turns the raw results of an eval run into precision, recall, F1, recall@k and MRR, every share with its count and exact 90% interval, (DRIFT-53 Part 2); the exact interval moved there from `experiments/retrieval_search.py`. Also on 2026-12-23: `evals/run_evals.py` runs the eval cases through the real extraction and check code and saves one raw JSON result per case (DRIFT-53 Part 1, PRD F-16). The case format has optional `ignored_paths`, `head/` files, `code_parts` and `query_rewrite`; no case has labelled code parts yet, so `--retrieval-only` has nothing to run. `cases/case9` is converted too. 2026-12-22: the eval generator reports a mutation the base is not made for as "skipped" and only a broken one as "NOT written" with exit code 1; `lint-imports` forbids `src/` to import `evals/`. Also on 2026-12-22: `cases/case1`–`case8` are also in the eval case format under the same names (DRIFT-52 Part 3, kind `hand_labelled`); a test keeps them equal to `cases/expected.md`. Also on 2026-12-22: eval cases have one format on disk and a generator (DRIFT-52 Part 1, PRD F-16; no model call): `evals/case_format.py` loads and checks `evals/cases/{id}/`, `evals/base_pair.py` reads a correct PRD + PR pair from `evals/bases/{name}/`, `evals/mutations.py` changes it so that the right answer is known, `evals/generator.py` writes the cases. The repository holds 5 base pairs and the first 12 cases (Part 2): 6 drift cases from `shop-discounts` and `library-loans`, 6 extraction cases from three PRDs without code (`discount-prd`, `team-dashboard` with vague text, `clinic-hebrew`). 2026-12-20: the check gate also accepts a multi-line code quote whose lines appear in order inside one file of the diff, with lines in the middle left out or written as "..." (`domain/grounding.py` `is_code_quote_in_diff()`), because models skip a log call or a comment inside real code. 2026-12-19: DRIFT-49 post-commit review fixes: a file the noise filter kept but unreadable at the head commit of a PR over the cap (over 1 MB, not UTF-8, gone) joins the unread files (`domain/diff.py` drop reason `unreadable_at_head`, `domain/unread_files.py` `add_dropped_files()`), so a requirement it may hold is NOT_VERIFIED with the file named, not MISSING; the footer puts the LLM and embedding model names in backticks (`domain/cost.py` `format_embedding_cost()`), so the "@cf" of a Cloudflare model mentions nobody. Earlier on 2026-12-19: the PRD section vectors are removed, because no check read them (`embed_sections.py`, `section_index.py`, both section index adapters, `SnapshotSectionRow` and table `snapshot_sections` via migration `0015`, `SnapshotStore.find_latest_version_number()`, `PRDRIFT_EMBEDDER` with `make_embedder()` and `check_embedder_settings()`, the section step of Flow A and its wiring in the CLI and API); `domain/snapshot.py` `cut_into_sections()` stays for the planned re-extraction of changed sections; the local `SentenceTransformersEmbedder` stays for the experiments. Also on 2026-12-19: a PR whose filtered diff is over 200 000 characters is checked on retrieved code (DRIFT-49 Part 4, ADR-0025 decision 5) instead of a "check not run" comment (`DiffOverLimitError` removed): `application/retrieved_code.py` `RetrievedCodeCheck` reads the kept files at the head commit (`make_head_file_reader()`), chunks and embeds them once per run (`code_selection.py` `PullRequestCodeSearch`, search queries first), and checks each requirement in its own `check_pr` call with the new prompt `prompts/check_pr/v5.md` (v4 + one paragraph; `RETRIEVED_CODE_PROMPT_VERSION`) on its chunks as a diff of new files (`domain/code_chunks.py` `format_chunks_as_diff()`, moved from `experiments/miss_cost.py`, in file order); each answer is cached on its own (`make_check_cache_key(code_search_model=...)`), so a run sent again pays only for failed calls; undocumented behaviour is dropped except reports of text addressed to an AI reviewer; the comment says how it was checked (`RetrievedCodeSummary`, search model in backticks) and the footer names the check calls and cached answers after the cost (out of the fingerprint); `summarize_embedding_costs()` names each embedding model of the run; the run records prompt `v5`, the chunk secret counts and `run_document_checks.code_selection` (migration `0014`, hashes, places, scores, no code); a failed code search publishes one problem line with `/drift check` and the run is `failed` (`PlannedComment.is_failure`, `RunProgress.error_type`); `WebhookStorage.code_search` (`CodeSearchTools`: search query cache, embedder factory called only for such a PR, chunker, k) built in `entrypoints/api/dependencies.py`; the server start checks `PRDRIFT_CHUNKS_PER_REQUIREMENT`. Before that, 2026-12-19: the code of each requirement is selected (DRIFT-49 Part 3): `application/search_queries.py` `SearchQueryMaker` gives each distinct requirement text its search query (English text + code keywords on a second line, `make_search_query()`) from the new `SearchQueryCache` (files `data/search_queries/`, table `search_queries`, migration `0013`; keyed by the hash of text, prompt version, provider and model) or from one `rewrite_query/v1` call through the accounting wrapper; `application/code_selection.py` `select_code_for_requirements()` embeds the PR's chunks with the passage embedder and the distinct queries with the query embedder and returns the `PRDRIFT_CHUNKS_PER_REQUIREMENT` (default 20, `config.read_chunks_per_requirement()`) nearest chunks per requirement; `make_selection_record()` keeps hashes, places and scores for the run history, no code. A failed rewrite call or embedder is one `CodeSearchError`. `embed_pull_request_chunks()` now embeds each chunk as its search text (`path :: symbol` line + code), and `chunk_pull_request()` returns a `ChunkedPullRequest` with `masked_secret_counts`. `experiments/query_rewrite.py` and `code_retrieval.py` reuse `QueryRewrite`, `ask_for_query_rewrite()` and `make_search_query()` from `src/`; `scripts/select_pull_request_code.py` prints the selection of a local branch; its file reader `read_file_at_commit()` moved from the timing experiment to `adapters/vcs/local_git.py`. A query over the query embedder's `max_text_bytes` is cut (`cut_to_utf8_bytes()`), so a long cached LLM answer never fails later runs. Earlier 2026-12-19: the code search embedders exist (DRIFT-49 Part 2): `PRDRIFT_CODE_SEARCH_MODE` (`config.read_code_search_mode()`) picks `free` (default: Qwen3-Embedding-0.6B on Cloudflare) or `paid` (voyage-4, off by default); `adapters/retrieval/factory.py` `make_search_embedders()` returns a `SearchEmbedders` pair (query and passage embedder of one model), and `check_code_search_settings()` runs at server start (an unknown mode, or `paid` without `PRDRIFT_VOYAGE_API_KEY`, stops it). `VoyageEmbedder` and its pacer moved from `experiments/retrieval_models.py` to `adapters/retrieval/voyage_embedder.py` (errors are now one-line `EmbeddingServiceError`s, `truncation` false, unit vectors of 1024 numbers); the experiments import it from there, with the key renamed `VOYAGE_API_KEY` → `PRDRIFT_VOYAGE_API_KEY`. `split_long_chunks()` also cuts by the UTF-8 bytes of the search text (`make_search_text()`: `path :: symbol` line + code) when `chunk_source_file()` gets `max_search_text_bytes` (the embedder's `max_text_bytes`, 8,192 for Qwen3), so no chunk is refused. `PullRequestCodeIndex` keeps the model name of its vectors and refuses a question of another model (Qwen3 and voyage-4 are both 1024 numbers). 2026-12-18: `CloudflareEmbedder` takes a model and a text role (DRIFT-95 Part 2): besides bge-m3 it runs Qwen3-Embedding-0.6B (`QWEN3_ON_CLOUDFLARE`), requirements as `queries` with `QWEN3_QUERY_INSTRUCTION`, code as `documents`, at most 32 texts a request; `TextRole` moved to `application/embedder.py`. No flow uses Qwen3 yet (DRIFT-49 wires it). `code_retrieval.py` measures it as `cloudflare:@cf/qwen/qwen3-embedding-0.6b` and has two keyword filter variants, `keywords-in-codebase` and `keywords-in-files`: `retrieval_search.py` keeps a keyword only when its word parts (`split_into_words()`) that are not generic (`find_generic_words()`: in more than 25% of the codebase's chunks) are all words of the compared code. 2026-12-17: the miss-cost judge can show what a real search returns (DRIFT-95): `experiments/search_ranking.py` ranks the code for every requirement, negatives too (dense search, header format, keyword queries, top 50), and saves chunk names (file, symbol, text hash) to `experiments/results/search_ranking_{model}__{pairs}.json`; `miss_cost.py --ranking {file}` shows the top `--chunks-shown` of them instead of random neighbours and names the search misses in the report without asking the model. Without `--ranking` the inputs are unchanged. Earlier the same day: the retrieval gate is decided (ADR-0025) and the code of its rejected setups is removed from `experiments/`: BM25, hybrid and two-step search, the two local rerankers and the Cloudflare one, the quote query variant, held-out set (a) with `swe_bench_tasks.py`, and the Colab scripts (`colab_vectors.py`, `colab_embed_chunks.py`, `--imported-chunk-vectors`); all of it is at the git tag `retrieval-gate-full`. `codebase_pool.py` reads only a frozen copy: cloning a git repository served set (a) alone. `code_retrieval.py` without `--models` measures the free-mode models, Qwen3 and bge-m3. Nothing in `src/` changed. 2026-12-15: with `PRDRIFT_STORAGE=postgres` every ingest ends with the sections of the new version (PRD F-10): `domain/snapshot.py` `cut_into_sections()` cuts the snapshot by its headings, `application/embed_sections.py` `embed_new_sections()` embeds them once per version, model revision and `SECTION_CUTTER_VERSION`, and `SectionIndex` keeps them (Alembic `0012`: cutter version and part number in the key, vectors of any size). File storage embeds nothing; no check reads the sections yet. An embedder that fails (not installed, Cloudflare down, unknown model revision) costs a warning, not the run (ADR-0023, amendment of 2026-12-15). `domain/snapshot.py` `find_heading_levels()` reads no headings inside a code block, for `build_markdown_anchors()` and `task_text.py` alike. Earlier on 2026-12-15: each webhook run asks GitHub once for the last commit of the PR's base branch (`DiffSource.get_branch_head_sha()`) and reads `.prdrift.yml` and every `prd:` file at that commit; the run history stores it as `base_sha`. The PR's own `base.sha` is not used for this any more: GitHub kept an old commit there after `main` moved, even after a new push to the PR. A failed lookup fails the run; there is no fallback to `base.sha`. Earlier on 2026-12-15: `NOT_VERIFIED` (ADR-0015 decision 4, PRD F-08). `domain/unread_files.py` `find_unread_files()` keeps the dropped files that may hold a feature (`EVIDENCE_DROP_REASONS`: `ignored_path`, `binary_file`, `serialized_asset`, `no_patch`) and the unlisted count; lock files, generated output and `no_changed_lines` do not count, so a PR that updates a lock file still reports `MISSING`. `mark_not_verified(check_result, unread_files, requirements)` turns a `MISSING` into `NOT_VERIFIED` when files that may hold that requirement were left unread, and adds those files to its reason (up to 10 named, the rest counted): `select_unread_files()` asks `domain/file_kinds.py` `find_holdable_categories(path)` which categories a file can hold, whatever its drop reason is: compiled code, lock files, generated output, editor metadata and logs none; archives `data`; tests and project documents `other`; office documents `data` and `other`; images, fonts, sound and 3D models `ui` and `other`; translations `ui`, `data` and `other`; code, configs, scenes and prefabs (numbers and button calls) and unknown types every category. So a PR that adds a logo still reports a forgotten limit as `MISSING`. Unlisted files count for every category, and a requirement the caller does not know counts every unread file; `DONE`, `CONTRADICTED` and `NEEDS_DECISION` stay. The webhook passes `find_unread_files(pull_request_diff.filtered_files)` through `build_checks_comment()` to `check_document()`, which applies it after the check cache (the cache keeps what the model and the gate said). A model answer `NOT_VERIFIED` becomes `MISSING` in the gate (`status_rules.py` `replace_model_not_verified()`). The comment lists them under "Not verified: files PRDrift did not read" (`NOT_VERIFIED_SECTION_NOTE`), after the `MISSING` list: `render_not_verified_items()` splits each reason with `split_not_verified_reason()`, shows the unread files ("Why not verified: ...") once, or under each requirement when their files differ, and each requirement with the model's own reason; naming up to 10 dropped files and counting the rest and the unlisted ones is one helper for this list and the "nothing to check" comment (`domain/diff.py` `name_dropped_files()`, `describe_unlisted_files()`, `MAX_NAMED_DROPPED_FILES`). `experiments/baseline.py` counts a model `NOT_VERIFIED` in its own column "Model NOT_VERIFIED", apart from "Gate changes", and the gate log counts it too; the run history stores them (migration `0011` adds the value to the CHECK of `requirement_statuses.status`); the checklist orders them after `NEEDS_DECISION`. Eval `case9`: the cap is written only in `legacy/checkout.py`, which `ignored_paths` leaves out; `experiments/baseline.py` `CASE_IGNORED_PATHS` filters that case as the webhook does and expects `NOT_VERIFIED`. Earlier the same day: the webhook reads every PR's diff through `application/pull_request_diff.py` `read_pull_request_diff()` (ADR-0015 decision 2). Without `ignored_paths` it asks the whole diff in one request, parses it, runs the noise filter and joins the kept files again; on `406` (`DiffTooLargeError`) and whenever `ignored_paths` is set it reads `get_pull_request_refs()` (new on the `DiffSource` port: the PR JSON only) and the file list, filters and joins the patches. Both ways end in `assemble_unified_diff()` (`domain/diff.py`, with `quote_git_path()`), so a small PR gives the same diff either way (the adapter's `remove_windows_line_ends()` turns `\r\n` in a listed patch into `\n`, as parsing the whole diff does) and a large PR whose code part fits is checked instead of skipped; a single file GitHub lists without a patch is the one exception (dropped as `no_patch`). `CodeChange.changed_files` keeps every listed path for linking. A comment command reads only the refs before the config, so `/drift check` on a `406` PR is checked too. A PR whose every file was dropped gets a problem comment that names up to 10 files with their reasons and no LLM call (`NothingToCheckError`); the size limit now measures the filtered diff. Earlier the same day: the file list and the noise filter of ADR-0015 were added, not wired into a check yet. `GitHubClient.list_pull_request_files()` (also on the `DiffSource` port) reads the PR JSON for its file count and `GET /pulls/{n}/files` (100 per page, at most 3000) into `PullRequestFiles`: each `ChangedFile` now carries its own `patch` (`None` when GitHub left it out of a large text file; a missing patch with zero changed lines is a binary file, or a rename, a mode change or an empty file (git's empty-content id) read in full; a copied file gets no `previous_path`); a list cut at 3000 keeps the PR's count, so the rest is reported, not lost. `filter_changed_files()` in `domain/diff.py` splits files into kept and `DroppedFile` with a reason (`ignored_path` first, then lock, generated, binary and serialized-asset files by name, a binary flag, no patch, and a modified or renamed file with neither hunks nor changed lines) and counts the unlisted files. `matches_any_pattern()` moved from `link_pull_request.py` into `domain/diff.py`, so linking and the filter read `ignored_paths` the same way. `parse_unified_diff()` fills `patch` too. 2026-12-12: `code_retrieval.py --voyage-tier free|tier-1` sets the Voyage account limits (`VoyageLimits` in `retrieval_models.py`: pause between requests, estimated tokens a request); one pacer per tier is shared by both roles, both models and the reranker. Earlier the same day: chunk vectors of local models can be made on a Colab GPU: `experiments/colab_vectors.py export` writes the distinct chunk texts of a pairs file (held-out code only) and the cached model revisions to `data/colab/`, `experiments/colab_embed_chunks.py` embeds them on Colab with the same settings and saves every 100 texts, and `colab_vectors.py import` files the vectors under a cache key of their own (`... imported from {label}`); `code_retrieval.py --imported-chunk-vectors {label}` reads chunks only from that key (a missing chunk is refused, never embedded on this CPU) and embeds queries here. Earlier the same day: the miss-cost judge `experiments/miss_cost.py` runs on held-out pairs files (`--pairs`): `chunk_item_codebases()` cuts each pair's own codebase through `experiments/codebase_pool.py` (the one way to cut code, shared with `code_retrieval.py`), top-up chunks come from other files of that codebase, and the `also_contains` chunks of a part are never shown as neighbours, so a miss stays a miss; the dev-pairs inputs are unchanged. 2026-12-11: two cloud rerankers for the retrieval screen in `experiments/retrieval_models.py`: `VoyageReranker` (`voyage:rerank-3`, the free-tier Voyage model, batches cut so the query counted once per document fits the request budget, the same pacer as the Voyage embedders, waits left out of the saved seconds) and `CloudflareReranker` (`cloudflare:@cf/baai/bge-reranker-base`, all documents of a query in one request, Cloudflare cuts a pair over 512 tokens); a row reranked by either says the code leaves the machine, and `--local-only` refuses them. Earlier the same day, held-out set (b): `experiments/data/heldout_b_slova_pairs.json`, a Hebrew-first human PRD for the slova project; its code is a frozen copy (git-ignored `data/heldout_b/`, SHA-256 per file in the pairs file) that `experiments/codebase_pool.py` cuts as it is (HTML into windows); a single pair may name a window by a line it contains, and a part may list alternative chunks (`also_contains`: a function split between two overlapping windows is found in either). Earlier the same day, held-out set (a) of the retrieval gate: `experiments/swe_bench_tasks.py` picks 25 SWE-bench Verified tasks by a seeded rule and finds the chunks their gold patch changes; `experiments/data/heldout_a_swe_bench_pairs.json` holds the frozen pairs, each naming its repository and commit; `experiments/codebase_pool.py` clones a repository once (git-ignored `data/heldout_repos/`) and cuts its package at a commit; `experiments/code_retrieval.py --pairs` searches each held-out item only in its own codebase (BM25 word weights per codebase). 2026-12-10: retrieval gate experiments (PRD F-10): `experiments/miss_cost.py` measures what a retrieval miss costs in false MISSING statuses and gives the recall threshold r_min; `experiments/code_retrieval.py` scores retrieval setups (model x chunk format x search method) on the same pairs, with vectors cached per model, revision and kind of text; `experiments/retrieval_search.py` holds BM25, Reciprocal Rank Fusion, two-step search and the place scores; query variants come from `experiments/query_rewrite.py` (prompt `rewrite_query/v1`), Voyage models, the Qwen3 query task line and two local rerankers from `experiments/retrieval_models.py`; the saved rewrites, reranker scores and miss-cost answers go through `experiments/json_lines.py`, which skips a line cut by a stopped run (also one cut inside a multi-byte letter) instead of failing. Nothing in `src/` changed. 2026-12-09: the secret filter is wired into both ways out (PRD NFR-6). `filter_diff()` drops the file sections of secret stores (by the new or the previous name, `is_secret_store_change()`) and masks the rest; `check_pr()` filters every diff before the prompt (the CLI and the HTTP check too), and the webhook filters once per run right after linking and the size limit (the raw diff is measured first, so the regular expressions never read more than the limit), so the exact-cache key, the check and the comment use only the filtered diff. The JWT rule starts after a `-` only when that `-` is not inside a word, so a hostile line of `-eyJ` is read once, not once per start. A PR of only secret stores gets a problem comment and no LLM call (`OnlySecretStoresError`). The comment says how many secrets were masked and names the skipped files; `RunProgress.note_secret_filter()` puts the counts per kind into `RunRecord.masked_secret_counts`, stored in `analysis_runs.masked_secret_counts` (migration `0010`). `chunk_pull_request()` never reads a secret-store file and masks each head file before the cut, so no chunk sent to the embedder holds a secret. Earlier the same day: `domain/secret_filter.py` added with `is_secret_store_path()` and `mask_secrets()` (known secret formats → `[REDACTED:{kind}]`, line numbers kept, counts per kind). 2026-12-08: `check_pr` uses prompt `v4` by default: `v3` with examples from other areas than the test cases (the `v3` example repeated `REQ-002` of the baseline, so its numbers were not fair; `tests/unit/test_prompt_loader.py` now fails when the default prompt quotes a baseline requirement) and the rule "a requirement that limits another one does not break it"; comparison in `experiments/results/check_pr_v4_vs_v2_20261208T152859Z.md`. Earlier the same day: `check_pr` used prompt `v3` by default (`PROMPT_VERSION`): the model is offered four statuses only (no `NOT_IN_THIS_PR`, ADR-0024) and the rule "a check never written is `MISSING`, a value written wrong is `CONTRADICTED`"; `v2` stays for comparison (`baseline.py --prompt-version v2`). The baseline has `case7` (assignment in the condition, a `SyntaxError`) and `case8` (off by one), so it checks 8 cases; the v2/v3 comparison is in `experiments/results/check_pr_v2_vs_v3_20261208T134133Z.md`. Earlier the same day: a model answer `NOT_IN_THIS_PR` becomes `MISSING` (ADR-0024): `domain/status_rules.py` `replace_model_not_in_this_pr()` runs at the end of `apply_status_gate()` and on every check-cache hit (a defence: the cache key holds the check prompt version, so entries saved with v2 are no longer found); `case5` is labelled `MISSING`; `experiments/baseline.py --prompt-version` picks the prompt file (path from `prompt_loader.get_prompt_path()`), the report names it, and its new column "Model NOT_IN_THIS_PR" counts these mappings apart from "Gate changes" (statuses the model could not prove); the gate log line counts them too. 2026-12-07: the embedder is chosen by `PRDRIFT_EMBEDDER`, and a run's embeddings have a ledger entry, not wired into a flow yet (ADR-0023, F-10). `config.read_embedder_kind()` reads `local` (default) or `cloudflare`; `adapters/retrieval/factory.py` `make_embedder()` builds `SentenceTransformersEmbedder` or `CloudflareEmbedder` and never falls back to the other one; `check_embedder_settings()` runs at server start (`app.py` lifespan), so an unknown value or `cloudflare` without `PRDRIFT_CLOUDFLARE_API_TOKEN` and `PRDRIFT_CLOUDFLARE_ACCOUNT_ID` stops the server with one line. Every embedder has a `provider` (`local`, `cloudflare`) and `embed_and_count()` → `EmbeddedTexts` (vectors + `EmbeddingUsage`: distinct texts sent, input tokens, a note when the tokens are estimated); `CloudflareEmbedder` reads the tokens from `result.meta` (`cost_metric_value_1`) and, when an answer has none, counts one token per character and says so. `application/accounting.py` `AccountedEmbedder` wraps the embedder of one run, counts every `embed()` (texts, tokens, time, sha256 of the texts, the first error) and `write_ledger_entry()` adds one entry per run: `call_kind` `embedding`, `text_count`, `token_count_note`, cost from `domain/cost.py` `compute_embedding_cost_usd()` (0.0 for `local`, none on Cloudflare's free plan); nothing embedded, no entry. `LedgerEntry` lines from before read as `llm`; the table `llm_calls` gets the three columns (revision `0009`, CHECK `call_kind IN ('llm', 'embedding')`). `sum_by_model()` groups by (call kind, provider, model), so `prdrift ledger` prints embedding lines apart, starting with `embeddings |`, and `prdrift check` prints a run's embeddings on a line of their own (`format_embedding_summary()`, "tokens not counted" for the local model, "(estimated)" for an estimate). The PR comment footer keeps the LLM cost next to the LLM's provider and model (`compute_run_cost()` of the `llm` entries only, so a free provider is never shown as $0.0000) and adds the embeddings after it (`summarize_embedding_cost()` → `domain/cost.py` `EmbeddingCost`, `format_embedding_cost()`); the stored run's cost counts every entry; `RunProgress.llm_entries` is now `ledger_entries`; `made_llm_call` and the API's tokens count LLM entries only. `Embedder.close()` (no-op by default; Cloudflare closes its HTTP client) lets the caller of `make_embedder()` close any embedder through the port. `section_index.py` `search_sections()` embeds a question and searches only the vectors of the embedder's own model and revision; after a switch of the embedder the old vectors are not used, the answer is empty and a WARNING says to embed the sections again. `experiments/embedding_models.py` measures `cloudflare:@cf/baai/bge-m3` too (no download, no PyTorch); a `real_cloud` test sends one real request, only by hand. Earlier on 2026-12-07: the code of a PR as chunks, not wired into a flow yet (F-10, OQ-11). `domain/diff.py` `parse_unified_diff()` reads a git-style diff into `ChangedFile` items (path at the head, `previous_path` of a rename, `added` / `modified` / `deleted` / `renamed`, binary, `changed_line_ranges` of the head version: added lines, and the lines on both sides of a gap where lines were only removed; quoted, octal-escaped paths decoded); `find_changed_line_ranges()` also takes a per-file patch. `application/pull_request_chunks.py` `chunk_pull_request()` reads only the changed files it is given at the head commit through a `HeadFileReader` (a deleted, binary, missing, unusable or NUL-holding file gives no chunks and is logged), cuts them with the `CodeChunker` and marks the chunks that hold a changed line (`mark_changed_chunks()` → `PullRequestChunk`); `embed_pull_request_chunks()` embeds every distinct text once, 32 texts per `embed()` call, each batch through `check_vectors()`, into a `PullRequestCodeIndex` in memory (changed chunks first, so they win ties of `rank_by_similarity()`; `find_nearest()` → `FoundChunk` with its similarity). Nothing of the code is stored. The noise filter is not built yet: the caller passes the files to cut. `experiments/pull_request_chunk_timing.py` times the embedding on commit ranges, local and Cloudflare on the same chunks. 2026-12-06: a second embedder, not wired into any flow yet (ADR-0023, F-10). `adapters/retrieval/cloudflare_embedder.py` `CloudflareEmbedder` sends texts to `@cf/baai/bge-m3` on Cloudflare Workers AI (httpx, `POST .../accounts/{id}/ai/run/@cf/baai/bge-m3`, Bearer token from a `SecretStr`, account id checked as 32 hex characters before it enters the URL): every distinct non-blank text once, lone surrogates sent as `?` (`make_sendable()`), at most 100 texts and 50,000 characters per request (`split_into_batches()`: the 60,000-token window counts the whole request, a real 100-chunk request got 413), `truncate_inputs: false` (a text that is too long is an error, never cut); a blank text gets a zero vector without a request; the answer's `result.data` passes `check_vectors()` and is scaled to length 1. Its vectors are named `cloudflare:@cf/baai/bge-m3`, revision `cloudflare-2026-12`, so they never meet vectors of the local model. A refused token (401/403), the used-up daily free allowance (429, code 3036), another 429 or a 5xx, a timeout, no network, another refusal (with Cloudflare's reason on one line) and an answer without vectors raise `EmbeddingServiceError` (new in `application/embedder.py`), one line without the token. Earlier on 2026-12-06: source files can be cut into code chunks, not wired into any flow yet (F-10, ADR-0008). `adapters/retrieval/tree_sitter_chunker.py` `chunk_source_file(path, text)` picks the language by file suffix (`detect_language_from_path()` of `tree-sitter-language-pack` 2.0), parses the file with the grammar from the local cache only (`load_cached_grammar()`, `Pack.language_cache_only()`; a missing grammar is one WARNING per language and per process), finds the definitions of the `DEFINITION_KINDS` table (Python, C#, Java, JavaScript, TypeScript, TSX, Go; a function inside a class is a method, a function is not searched inside) with an explicit stack, and gives each run of lines to the innermost definition around it (`group_lines_by_owner()`): a method is one chunk, the lines of its class outside the methods are chunks named by the class (`Invoice.Line.price`), code outside every definition is `top_level`; lines of only brackets make no chunk, no line is in two chunks. A chunk starts at its decorators, `export`, `const ... =` or Go `type` when it is the only thing in them (`WRAPPER_TYPES`), and at the comments right above it that start their line. A file in a language without a grammar or a table row, or with a syntax error, is cut into windows of 60 lines with 10 lines of overlap (`domain/code_chunks.py` `split_into_line_windows()`); every chunk is cut at line borders to at most 4000 characters (`split_long_chunks()`, a longer single line inside the line), each piece keeping its name. Windows line ends become plain ones, line numbers count from 1 as in a diff. `application/code_chunker.py` holds the port, `CodeChunker` = a function (path, text) → chunks. The grammars are downloaded once by `scripts/download_grammars.py` (`download_grammars()`; in CI before the tests). 2026-12-04: embedded PRD sections can be stored and searched, not wired into any flow yet (F-10). `application/section_index.py` holds the `SectionIndex` port; `PostgresSectionIndex` keeps the sections in the new table `snapshot_sections` (pgvector, migration `0008`), `InMemorySectionIndex` in memory. A search compares only vectors of one document version, one model and one model revision. Client code has no table: its text and vectors live in memory for one run (OQ-11). The embedder now reports `model_revision` and checks what the model returns. 2026-12-02: `experiments/embedding_models.py` compares three multilingual embedding models through that adapter on `experiments/data/embedding_pairs.json` (32 requirement lines written in Hebrew first, translated into English and Russian, each with a near-miss distractor in all three languages). Earlier the same day: an `Embedder` port and a local embedding adapter exist, not wired into any flow yet (groundwork for retrieval, F-10). `application/embedder.py` holds the port and two pure functions, `cosine_similarity()` and `rank_by_similarity()` (unit rows once, then dot products; a zero vector gives 0.0, never NaN; different sizes raise `VectorSizeError`); `adapters/retrieval/sentence_transformers_embedder.py` runs `PRDRIFT_EMBEDDING_MODEL` on the CPU, loads it on the first text, embeds every distinct text once, gives a blank text a zero vector and adds the E5 `query: ` / `passage: ` prefix itself. sentence-transformers and CPU PyTorch are the optional `embeddings` group; without it the first embed raises `EmbeddingsNotInstalledError` with the install command. 2026-11-30: the PR comment shows the living checklist of every checked document with an approved list (F-45, part 3, ADR-0010 point 4). `build_checks_comment()` calls `build_checklist_sections()` after the checks: with a run history (Postgres) and a document that keeps decisions (`DocumentRequirements.document_key`, set by `choose_requirements_for_check()`, which now takes a `DocumentKey`), `living_checklist.py` `build_run_checklist()` reads `RunHistory.load_latest_statuses()` and adds this run's gated statuses from memory as `JudgedStatus` items (this PR, not merged, finish time now), because the run is stored only after its comment is published; a document named twice gets one section, a document without an approved list none, and file storage none. `domain/checklist_markdown.py` (moved from `adapters/export/`, which is gone, so the domain comment can use it) renders the section with `render_checklist_details()` (a `<details>` with the summary "Requirements checklist ({name} v{N})", counts and table, no `##` heading) and `render_checklist_cut_note()` ("... left out: the comment is too long. Full checklist: `prdrift checklist {name}`"; no command for a `prd:` file, which the CLI cannot open). `render_pull_request_comment()` puts the `ChecklistSection`s after the document sections between `CHECKLIST_START_MARKER` and `CHECKLIST_END_MARKER` (HTML comments); when the comment with them is over the limit (`is_within_comment_limit()`), every section is replaced by its cut note before `cut_to_comment_limit()` cuts anything else, and when even the notes do not fit they are left out, so a cut never splits a marker (half a `<!--` would hide the footer). A checklist read that raises is a WARNING and the comment goes without that section: the check is paid already. `make_result_fingerprint()` drops the text between the markers, so a change made only by another PR updates the comment in place (ADR-0020). Earlier on 2026-11-29: `prdrift checklist {name}` prints the living requirements checklist of a registered document as Markdown (F-45, part 2; Postgres only, like `approve`). `--out {file}` writes it as UTF-8 with `\n` line ends, `--version N` (ASCII digits from 1) builds an older version. `application/living_checklist.py` `load_checklist()` loads the version through `SnapshotStore.load_document_review()` or, for an older one, `load_document_version()` (the last set of that version and the decisions made on sets up to it), takes `RequirementReview.checked` as the approved list (a version is approved when a person decided on at least one of its requirements; all rejected = an empty list), reads `RunHistory.load_latest_statuses(tenant, document, up_to_version)` and calls `build_checklist()`. `PostgresRunHistory.load_latest_statuses()` is one SELECT: `row_number()` over (`req_id`, decisive or not) ordered by finish time and run id, so per requirement id it returns the latest `DONE`/`CONTRADICTED` and the latest other status of the published runs of every PR on versions up to N, open PRs too; a LEFT JOIN of `pull_request_merges` (tenant, repository, PR number) sets `JudgedStatus.is_merged`, and the Source cell says "PR #N (not merged)" for an open or abandoned PR (ADR-0016 counts only merged ones); the query is built by `make_latest_statuses_query()`, every joined table is filtered by `tenant_id`, the document by `make_document_id_query()` as a subquery. An unknown document, a version it does not have, or a version asked for by number that was never approved is one line and exit code 1 (`ChecklistError`); the newest version without decisions prints "No approved requirements for {name}." with exit code 0. Earlier on 2026-11-29: the living requirements checklist exists as code (F-45, ADR-0010). `domain/checklist.py` `build_checklist()` is a pure function: from the approved requirements of one document version and `JudgedStatus` items (a status with its PR number, run id and finish time) it builds a `Checklist` of `ChecklistItem`s sorted by requirement number (REQ-1000 after REQ-999); the status shown follows the feature state (ADR-0016): a `DONE` or `CONTRADICTED` beats any other status, also a newer one, and inside each group the newest finish time wins, the higher run id on a tie; a version without a list or a list without a version is a `ValueError`; a requirement no run judged is `NOT CHECKED`, a status of a requirement outside the approved version is dropped, quotes and evidence are cut to 120 characters with "...". `adapters/export/checklist_markdown.py` `render_checklist_markdown()` writes a header (document, version, counts per status) and one table, escaped with `make_table_cell()`; no approved list gives one line, an empty list a header and a note. 2026-11-28: fixes of the DRIFT-40 review. A live webhook run keeps its delivery fresh: `webhooks.py` `keep_delivery_fresh()` runs a daemon thread that calls `DeliveryLog.refresh_delivery()` every `DELIVERY_HEARTBEAT` (5 minutes, `delivery_status.py`) until the run ends, so a run that waits up to 30 minutes for a lock is not taken for dead after `STALE_DELIVERY_AFTER` (15 minutes); a failed refresh is a WARNING. `refresh_delivery()` touches only a `received` row or line. The Postgres claim checks the tenant too, and `finish_delivery()` logs a WARNING when no row was marked. A file delivery log that cannot be read or written raises `StorageWriteError` on the claim, and the route answers 503 "storage is not available" as for a stopped database; a file line whose time has no zone counts as broken. Inside the document lock an ingest also holds `SourceLockKey` (tenant + sha256 of the source bytes, `make_lock_text()` = `source:...`), in `ingest_document()` and `ingest_snapshot()`, so the same bytes under two documents (a `prd:` file and a registered name, one file in two repositories) are extracted once; the order is PR → document → source. `PostgresSnapshotStore.save_ingest_result()` retries only a conflict on `PARALLEL_SAVE_CONSTRAINTS` (the extraction key and the version number) and raises any other `IntegrityError` at once. Earlier on 2026-11-28: a PR finds its Jira card (F-06, part 2 of the Jira card reading). `.prdrift.yml` may name a project (`jira: {project: DRIFT}`, `config.JiraLink`: capitals, digits and `_`, strict text); only then does `link_pull_request.py` `find_task_key()` read a key from the start of the PR's head branch (`CodeChange.head_ref`): `DRIFT-41` or `DRIFT-41-{slug}` link card DRIFT-41; another project, `DRIFT-41x`, a leading zero, lower case or a key later in the name link nothing (R-17), and without `jira:` Jira is never called. With a key the PR is checked against the card only, the `documents` entries are the fallback for a branch without a key; the entries whose paths the PR touches are named above the sections as not checked (`SKIPPED_DOCUMENTS_NOTE`, R-17). The key is found once per run. `build_checks_comment()` calls `load_linked_task()` (a `LinkedTask`: key + snapshot) before any LLM call (the card through the `TaskReader` the entry point gives: `dependencies.py` `get_tracker_task_reader()` = `jira.py` `read_jira_task()` bound to `config.read_optional_jira_settings()`, `None` when no `PRDRIFT_JIRA_*` is set; a partial login stops the server at start, `app.py` lifespan), then `ingest_task_document()` ingests it with `ingest_snapshot()` as `jira:{KEY}` without a repository, the same document as `prdrift ingest --jira`, and only its accepted requirements are checked. A card not found (`TaskNotFoundError`, 404 only), without "Done when", or a server without a Jira login give a problem comment and no LLM call; any other `TrackerError` (a rejected login, a timeout, Jira down) is an ERROR log and a `failed` run, so the PR keeps its last comment and the delivery can be sent again; only a decision command stored in that run is answered, with our own line (`JIRA_UNAVAILABLE_PROBLEM`) and never Jira's message. Text of the card that starts like a heading or a code fence gets a backslash (`escape_line_starts()`), and a code block gets a fence longer than any backtick run inside it (`choose_code_fence()`), so neither ends the "Done when" section; the key is checked with `fullmatch()`. No other document may be registered under a `jira:` name (`config.check_document_name()`). `/drift approve jira:{KEY}` and `/drift reject jira:{KEY}` work for the card of the PR's own branch only (`requirement_decisions.py` `find_document_to_decide()`); before the first read they say to run `/drift check`. The comment section of a card is headed "Jira card: {KEY}, version N" with the AI-extracted note (`render_section_heading()`). 2026-11-28 (part 1): a Jira card can be registered as a document (F-05, part 1 of the Jira card reading). `prdrift ingest --jira DRIFT-41` (Postgres only, no file and no `--name` with it, the key upper-cased and checked against `JIRA_ISSUE_KEY_PATTERN`) reads `summary` and `description` through `adapters/trackers/jira.py` `JiraClient.read_task()` (httpx, Basic auth from `config.read_jira_settings()`: `PRDRIFT_JIRA_BASE_URL` (https only, no login inside), `PRDRIFT_JIRA_EMAIL`, `PRDRIFT_JIRA_API_TOKEN` as a `SecretStr`; 20 s timeout; 401, 403, 404, 5xx, timeout, network error and a body that is not JSON become one `TrackerError` line without the token). `application/task_documents.py` `build_task_snapshot()` turns the ADF description into Markdown (`domain/task_text.py` `convert_adf_to_markdown()`: headings, paragraphs, nested bullet and numbered lists, bold, italic, strike, inline code, links, code blocks; an unknown or broken node gives its plain text) and keeps only the first "Done when" section (`find_done_when_sections()`: up to the next heading of the same level or higher, `#` lines in code blocks ignored; a second section is a WARNING); no section or an empty one raises `MissingDoneWhenError` before any LLM call. The snapshot has `source_kind` `jira` (revision `0007` adds it to both CHECK lists), `source_name` = the key and a `source_hash` of key + text; `ingest_snapshot()` runs it through the same steps as a file (`build_ingest_result()` now takes the source hash, the name and a function that makes the snapshot) under the name `jira:{KEY}`. `prdrift ingest` and `prdrift approve` say that such requirements are AI-extracted from task text. The Markdown anchors moved to `domain/snapshot.py` `build_markdown_anchors()`, shared by `markdown_reader.py` and the card. 2026-11-26: one ingest per document at a time. `ingest_document()` takes `ingest_lock` (the `PullRequestLock` port with a second key, `DocumentLockKey` = tenant + `DocumentKey`; both keys give `make_lock_text()` and `describe()`, and the adapters only use those) and runs every step from the stored-result lookups to `save_ingest_result()` under it (`build_ingest_result()`); a bad suffix fails before the wait. The webhook passes `WebhookStorage.pull_request_lock` (the PR lock stays held; a run holds one document at a time), `prdrift ingest` and `prdrift check` pass `make_pull_request_lock()`, so with Postgres two CLI commands with one document name wait for each other on one advisory lock; a server run never shares a key with the CLI, because a `prd:` file of a repository and a document registered by name are two documents (ADR-0017). A second ingest of the same version waits, then reuses the snapshot and the requirements (0 LLM calls, the same ids); different documents do not wait; a wait logs "document {name}: waiting for an earlier run to finish", and a wait over the limit raises `TimeoutError` in both lock versions (`PostgresPullRequestLock` turns Postgres's `LockNotAvailable` into it), which the CLI prints as one line with exit code 1. `PostgresSnapshotStore.save_ingest_result()` tries `save_ingest_rows()` once more after an `IntegrityError` (WARNING with the constraint name, `find_constraint_name()`): the second transaction finds the stored rows; a second conflict is raised. 2026-11-25: a webhook delivery is a duplicate only once its run has finished (revision `0006`). `webhook_deliveries` rows and the lines of `data/webhook_deliveries.jsonl` carry a status (`received` → `done` / `failed`, `adapters/storage/delivery_status.py`) and `updated_at`; rows and lines from before count as `done`. `DeliveryLog.remember_delivery()` claims a new id, a `failed` delivery and a `received` one older than `STALE_DELIVERY_AFTER` (15 minutes: its run died with the server); a `done` one and a fresh `received` one are `duplicate`. Postgres claims in one `INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING`, so of two redeliveries at once exactly one runs; files read and rewrite under one `threading.Lock`. `process_pull_request_event()` returns the run's outcome, and `run_check_in_background()` calls `DeliveryLog.finish_delivery()`: `failed` for a `failed` outcome or a client that cannot be built, `done` otherwise; a failed mark is a WARNING and the row becomes claimable once stale. 2026-11-24: the webhook path ran against real GitHub with `PRDRIFT_STORAGE=postgres` (sandbox PR, Cloudflare provider; no code changed): a push, `/drift approve` and `/drift check` each wrote an `analysis_runs` row and updated the one visible comment, the repeated check came from `check_cache` with no LLM call, a resent delivery added no `webhook_deliveries` row and started no run, and a merged PR wrote `pull_request_merges`. A resent delivery of a comment that is not a command (PRDrift's own result comment) is answered `ignored`, not `duplicate`, because such comments are filtered before the delivery is stored. README and this file checked against the code. 2026-11-23: the history of PR checks in the database (draft §2.7–§2.9, §2.16, revision `0005`, ADR-0016). Every webhook run that reaches a check collects what it learns in a `RunProgress` (`application/run_history.py`: commits, diff hash and size, its ledger entries, one `DocumentCheckRecord` per checked document set) and, when it ends, writes one `RunRecord` through `WebhookStorage.run_history` (port `RunHistory`, only `PostgresRunHistory`; `None` with file storage, which keeps no history): one `analysis_runs` row (outcome `published`, `problem_comment`, `failed` with the exception class name, or `skipped` for a stale head; trigger, delivery id, versions, provider, model, `made_llm_call`, cost from the run's entries in memory = the sum of its `llm_calls` rows), and for a published run one `run_document_checks` row per document set (a PRD named in two `.prdrift.yml` entries counts once, `RunProgress.add_document_check()`; cache key, `from_cache`, undocumented behaviour) with a `requirement_statuses` row per requirement and the verbatim diff quote as evidence, all in one transaction; no raw diff anywhere (NFR-7). A status whose requirement is not in the checked set (an accepted requirement the newest extraction lost) is not stored (INFO log). An event that asks for no check writes nothing; a failed write is a WARNING. A `closed` delivery with `merged: true` writes `pull_request_merges` (`record_merge()` in the route, `INSERT ... ON CONFLICT DO NOTHING`, so a resent delivery adds nothing) and starts no check; closed without a merge or with file storage is ignored. 2026-11-22: one visible PR comment, stored by id (ADR-0020, draft §2.14, revision `0004`). Under the PR's lock the run loads the stored comment (`WebhookStorage.pull_request_comments`, port `PullRequestCommentStore`: `data/pull_request_comments/{host}_{id}_{n}.json` or the table `pull_request_comments`) and passes it with `make_result_fingerprint(body)` (sha256 of the body without run id and cost) to `publish_pull_request_comment()`: the same fingerprint is one `PATCH` by id with no comment list read; a changed one minimizes the old comment as outdated (GraphQL `minimizeComment`) and posts a new one at the bottom; a failed minimize falls back to the `PATCH` with a WARNING. The search for the newest own comment with the marker runs only without a stored comment or after a 404, and 3000 comments without the marker publish nothing (ERROR log). The run then stores the comment it published; a failed write is a WARNING. Earlier the same day: one run per PR at a time (ADR-0019, draft §2.13). A new reading that became ambiguous shows its reason ("Why ambiguous") under its line in "Waiting for the PM", as a new requirement does. `process_pull_request_event()` holds `WebhookStorage.pull_request_lock` (port `PullRequestLock` in `application/pull_request_lock.py`, key = tenant, GitHub repository id, PR number) around the whole run and the publishing: `InProcessPullRequestLock` (a `threading.Lock` per PR) for files, `PostgresPullRequestLock` (session-level `pg_advisory_lock` on a connection of its own from `get_lock_engine()`, an engine without a pool, so lock holders never take the stores' connections; released in `finally`, no transaction open while held, a 30-minute wait limit by `SET LOCAL lock_timeout`) for Postgres, both in `adapters/storage/pull_request_locks.py`, built once per process (`get_pull_request_lock()`). Both try the lock without waiting first and log "waiting for an earlier run" when the PR is busy. The PRD copy under `data/sources/` is created once and never replaced (`write_text_once()`: `rename()`, which Windows refuses over an existing file), so two PRs that link one PRD no longer fail on it; a failed `replace()` in `write_text_atomically()` removes its temporary file. A second delivery of the PR waits, then takes the check from the cache or checks the newer head. `build_comment_for_event()` returns a `PlannedComment` with the head it checked; before publishing, `DiffSource.get_pull_request_head_sha()` reads the head again, and a moved head publishes nothing (INFO log). Earlier on 2026-11-22: with `PRDRIFT_STORAGE=postgres` the last state of `data/` moves to tables (Alembic `0003`, draft §2.10–§2.12): the LLM ledger to `llm_calls`, the webhook delivery ids to `webhook_deliveries`, the exact check cache to `check_cache`; files stay the default, and the PRD copies stay files in both (D-10). Two new ports: `Ledger` (`application/accounting.py`: `JsonLinesLedger` and `PostgresLedger`; `ask_with_accounting()`, `check_pr()`, `extract_requirements()` and `ingest_document()` take `ledger=` instead of a path) and `CheckCache` (`application/check_cache.py`, with `make_check_cache_key()`, now a `CheckCacheKey` with the key parts; `FileCheckCache` and `PostgresCheckCache`). `WebhookStorage` holds `check_cache` and `ledger` instead of two cache functions and `data_dir`; `LocalFileStore` lost its two cache methods. A write that a paid run can live without raises `StorageWriteError` (`application/storage_errors.py`) in every adapter, and the run logs it and goes on. The webhook route records a delivery through `DeliveryLog` (`storage/factory.py`: `FileDeliveryLog` or `PostgresDeliveryLog`, one `INSERT ... ON CONFLICT (delivery_id) DO NOTHING RETURNING`, atomic across processes); the server deletes deliveries older than 30 days at start-up. `prdrift ledger` reads the totals through the port (the table adds up in one `GROUP BY`, median by `percentile_cont`); `prdrift import-ledger` copies `data/ledger.jsonl` into the table once, lazily, 500 lines per transaction, skipping lines already there. All Postgres stores share one engine per URL (`get_database_engine()`); each method opens and closes its own Session. A run's cost still comes from its `run_entries` in memory, never from `llm_calls`. 2026-11-21: a person decides on each extracted requirement (F-04, ADR-0018), and PR checks use the requirements in force of the newest version: a decision stays in force while its quote is in the PRD, so a new reading by the model or a dropped requirement stays checked with the accepted content and is only shown; only quotes with no decision wait. A decision (`accepted` or `not_a_requirement`) is stored per document, `quote_key` and content hash in `requirement_decisions` (Alembic `0002`, which drops the set approval columns of `0001`), INSERT only, the latest one counts. `domain/requirement_review.py` `review_requirements()` sorts the newest requirements into accepted, new, new readings and lost (accepted before, dropped by the new extraction while the PRD still has the quote); `checked` is what a check is sent. The comment shows each waiting one with its PRD sentence and flags, and commands with ids that really wait; `/drift reject` takes a reason (`requirement_decisions.reason`). `SnapshotStore.load_document_review()` gives the newest set and every decision; `save_requirement_decisions()` stores decisions. Commands: `prdrift approve {name} [--all]` asks per waiting requirement; `/drift approve {name} [REQ-...]` and `/drift reject {name} REQ-...` in a PR (same people as `/drift check`, a name from `.prdrift.yml`), then the check runs (`application/requirement_decisions.py`); a command that cannot be done is said above the check as "Nothing decided" and never replaces it, and a problem found after a stored decision still names it. Ids are carried over from the accepted requirements first (`choose_previous_requirements()`). File storage keeps no decisions (`keeps_approvals`): the check uses the newest list and says so. Tests pin `PRDRIFT_STORAGE=files` (`tests/conftest.py`). Earlier on 2026-11-20: a linked PRD or `.prdrift.yml` that exists but cannot be used (over 1 MB, not UTF-8, not a file) raises `UnusableFileError`, a `CodeHostError` subclass, and gives a problem comment; a broken GitHub answer and the setup and temporary errors stay log-only. Every `prd:` file is read and stored before any LLM call (`store_linked_documents()`), like the `document:` names, so a bad second file no longer comes after paid work on the first. Earlier on 2026-11-20: source documents are registered by name (F-48, ADR-0017). `prdrift ingest {file} --name {name}` stores the file as the next version of the document with that name in the tenant (Postgres only; without `--name` the name is the file name). A `documents` entry of `.prdrift.yml` has exactly one of `document:` (a registered name) and `prd:` (a repository file). The webhook loads every `document:` entry's last stored set by name before any LLM call (`SnapshotStore.load_registered_document()`, scoped by tenant; an unknown name gives a problem comment and no check) and reads no file for it; a `prd:` file becomes a document of its repository under its path (`DocumentKey` with a `RepositoryKey`, a `repositories` row by GitHub `repository.id`, the second partial unique index). `save_ingest_result()` takes the document and runs on every ingest, also when the snapshot and the requirements were reused from another document: a copy under a new name gets its own snapshot row and requirement set without an LLM call, so its next version carries the ids over. Only the document's latest version is reused: the bytes of an older version again (a reverted PRD) are a new version (`find_latest_snapshot_row()`). Later on 2026-11-20: Groq sends a smaller answer limit (6,000 tokens): its free tier counts the reserved answer against 8,000 tokens a minute and refused the 16,000 with 413; Groq's error body is shortened to one line; the cost baseline records a 413 for its case and goes on. Earlier on 2026-11-20: a fifth LLM provider, `cloudflare` (Cloudflare Workers AI through the
-OpenAI-compatible adapter; token and account id from PRDrift's own `PRDRIFT_CLOUDFLARE_*`
-variables in `.env`, the account id only in the URL, never in a message; free on the Workers Free
-plan), now the default provider instead of `ollama` (Ollama Cloud is paid per token: its cloud models now have prices in `domain/cost.py`, only local Ollama models count as free), and server errors shortened to the
-server's own text (`read_error_message()`). Tests hide the developer's provider keys and pin the
-default provider (`tests/conftest.py`). 2026-11-19: the OpenAI-compatible adapter sends an explicit answer limit (16,000 tokens): Groq's default of 2048 cut the answers of the reasoning model gpt-oss-20b. 2026-11-19 (later): on Postgres a new version of a document keeps the requirement
-ids of its previous version by `quote_key` and gives new requirements the next free number,
-never a used one (`carry_over_requirement_ids()`, ADR-0014 point 4); `save_ingest_result()`
-returns the stored requirements, and `ingest_document()` uses them, so the PR comment shows the
-stored ids. The check cache key contains the requirement list. Files still number every
-extraction from `REQ-001`. Earlier on 2026-11-19: snapshots and requirement sets go through the `SnapshotStore` port
-(`application/snapshot_store.py`): `PRDRIFT_STORAGE=files` (default) keeps them in `data/` through
-`LocalFileStore`, `PRDRIFT_STORAGE=postgres` in the six tables through `PostgresSnapshotStore`
-(snapshot, set and requirements in one transaction; the document was named after the file, see
-the latest entry). The entry points build the store and pass the snapshot
-readers in, so `application/` imports nothing from `adapters/` (`test_architecture_rules.py`).
-The API builds the store at startup (`lifespan`), so `postgres` without a database URL stops the
-server; the CLI turns a database that is down or has no tables into one line and exit code 1.
-`ingest_document()` stores the snapshot after the extraction, together with the new set. Webhook
-deliveries, the exact cache, the PRD copies and the ledger stay in `data/`. 2026-11-15: the first
-database tables exist as code: `adapters/storage/postgres.py` holds
-the SQLAlchemy classes of `tenants`, `repositories`, `source_documents`, `snapshots`,
-`requirement_sets` and `requirements` (draft §2.1–§2.6), and Alembic revision `0001` creates them
-with the tenant `local` (`uv run --env-file .env alembic upgrade head`). `config.read_database_url()`
-reads `PRDRIFT_DATABASE_URL` for Alembic only; no flow reads or writes the database yet, all state
-is still in `data/`. CI runs the migration and every key and check of these tables on a PostgreSQL
-service container (`tests/integration/`). 2026-11-14: a run's cost (PR comment footer, `prdrift check`, `POST /v1/checks`) is summed
-from its ledger entries in memory: `ask_with_accounting()` adds every entry, failed calls included,
-to the run's `run_entries` list before it writes the ledger file, so a lost ledger line no longer
-lowers the cost or makes it unknown; `sum_run_entries()` is gone. The footer says
-"cost n/a (free provider)" for a free provider, as the CLI does. 2026-11-13: README and this file checked against the code; no code changed. 2026-11-11: the webhook path ran against real GitHub (sandbox PR through smee.io): one
-comment, updated in place by the next push; a redelivered event gave `duplicate`; `/drift check` on a
-checked commit came from the exact cache with 0 LLM calls. The M2 database tables are drafted
-in [`db_schema_draft.md`](db_schema_draft.md); nothing reads or writes a database yet, all state
-is still in `data/`. 2026-11-09: a signed GitHub delivery now runs the whole check in the background and
-publishes one PR comment (see "Flow D — webhook"); repeated deliveries are dropped, an identical
-check comes from the exact cache, `MISSING` items sit in their own open section of the comment, and
-the payload models moved to `application/webhook_events.py`. Tested with fakes only on that day.
-2026-11-08: `application/link_pull_request.py` finds the PRDs a PR belongs to,
-`application/triggers.py` decides whether an event starts a check, `config.parse_repository_config()`
-checks config text from any source and `GitHubClient.get_file_text()` reads a file at a commit (see
-"Linking and triggers"). 2026-11-07: the HTTP API is split into `entrypoints/api/app.py` (app, lifespan,
-routers) and one router per topic (`health.py`, `checks.py`, `webhooks.py`); endpoints get settings,
-the data folder and the LLM client factory from `dependencies.py` through `Depends`, so tests replace
-them with `app.dependency_overrides` (see "Entry point — HTTP API"); responses did not change.
-2026-11-06: the GitHub adapter `adapters/vcs/github.py` (`GitHubClient`, ports
-`DiffSource` and `Publisher`) reads a PR's diff and files and keeps one PR comment rendered by
-`domain/pull_request_comment.py` (see "GitHub adapter").
-2026-11-02: `POST /v1/webhooks/github` in the HTTP API checks the GitHub
-signature (HMAC-SHA256 with `PRDRIFT_GITHUB_WEBHOOK_SECRET`, `application/ingest_webhook.py`),
-parses `pull_request` and `issue_comment` payloads and answers accepted / ignored / pong. 2026-10-31: `prdrift config` reads `.prdrift.yml` (PRD F-13) into
-`config.RepositoryConfig` with `load_repository_config()` and prints the effective settings; nothing
-uses them yet. 2026-10-28: second entry point, the HTTP API `entrypoints/api/app.py`
-(`GET /health`, `POST /v1/checks`; see "Entry point — HTTP API"; the server computes `quote_key`
-and limits the request size, because all of it goes into a paid prompt; a bad provider or timeout in
-`.env` stops the server at startup, a provider without its key gives 503); it and the CLI sum a run's
-cost with `accounting.sum_run_entries()`; `read_ledger()` skips a broken ledger line with a warning.
-2026-10-27: `experiments/github_api_probe.py` reads a public PR
-and its files through the GitHub REST API (a probe written before the GitHub adapter).
-Prompts are filled in one pass with neutralised closing tags, `check_pr` prompt v2
-reports text addressed to an AI reviewer, and the eval cases have the injection case 6 (PRD F-17; "Prompt assembly").
-Our code assigns requirement IDs and every requirement has a `quote_key` (ADR-0014; Flow A). `entrypoints/cli.py` (`prdrift ingest | approve | reject | check |
-ledger | import-ledger | config`) is the command-line entry point; `check` reads stored requirements (Flow A) and a diff from a file
-or from git (Flow C), and the deterministic gate turns every unchecked status into `NEEDS_DECISION`
-(Flow B). Every LLM call goes through the accounting wrapper, which writes one entry to the
-ledger, `data/ledger.jsonl` or the table `llm_calls` (see "Accounting"); five providers (`ollama`, `ollama-openai`, `groq`,
-`cloudflare`, `anthropic`), chosen by `--provider` or `PRDRIFT_LLM_PROVIDER` (see "LLM clients"); every request
-waits at most `PRDRIFT_LLM_TIMEOUT_SECONDS` (default 300 s; opening the connection at most 10 s), then fails with `LLMTimeoutError`
-(exit 1 with a "try again later" hint; an eval run records it and goes on). Debug mains left:
-`docx_reader.py` and `local_git.py`.
+**Rule for changes.** A file in `src/`, `prompts/`, `evals/`, `experiments/` or `scripts/` added, removed,
+renamed or rewired → update the tables here in the same change, and the diagram only when the main path
+changes. A diagram has at most 12 boxes, one action in each, no function names and no errors. It uses only
+plain boxes `[...]` and rounded boxes `([...])` for a start or an end, no diamonds, subgraphs or cylinders,
+and its node ids carry a prefix of their own (some Markdown viewers draw all diagrams of a file on one page
+and silently drop one when they clash).
+
+**State:** 2026-12-31. Everything below is built. What is planned: `ARCHITECTURE.md` §4 and §10. What
+changed and when: the git history and [`releases/`](releases/).
+
+## The whole picture
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    o_doc(["PRD in Word or Markdown,<br/>or a Jira card"]) --> o_extract["A model extracts<br/>the requirements"]
+    o_extract --> o_approve["A person accepts<br/>or rejects each one"]
+    o_approve --> o_check["A model checks<br/>each requirement"]
+    o_pr(["Pull request<br/>on GitHub"]) --> o_diff["Get the changes,<br/>drop noise"]
+    o_diff --> o_secrets["Mask secrets"]
+    o_secrets --> o_check
+    o_secrets -->|"very large PR"| o_search["Find the code of<br/>each requirement"]
+    o_search --> o_check
+    o_check --> o_gate["Code verifies<br/>every quote"]
+    o_gate --> o_comment(["One comment<br/>in the pull request"])
+```
+
+| Part | Where to read more |
+|---|---|
+| The document and its requirements | [Flow A](#flow-a--ingest-a-document-ingest_documentpy) |
+| The check of one change | [Flow B](#flow-b--check-a-pr-diff-check_prpy) |
+| A change from a local repository | [Flow C](#flow-c--read-a-pr-diff-from-git-local_gitpy) |
+| The whole way of a pull request | [Flow D](#flow-d--webhook) |
+| The search in a very large pull request | [Code search](#code-search-in-a-large-pull-request) |
+| Every call of a model, and its price | [Accounting](#accounting-every-llm-call) |
 
 ## Entry point — `prdrift` (`entrypoints/cli.py`)
+
+`main()` checks the arguments, runs one command and turns an expected error into one line.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart LR
+    e_user(["prdrift {command}"]) --> e_parse["Check the<br/>arguments"]
+    e_parse -->|"ingest"| e_ingest["Store a document<br/>and its requirements"]
+    e_parse -->|"approve, reject"| e_decide["Decide on<br/>requirements"]
+    e_parse -->|"check"| e_check["Check a change<br/>against a PRD"]
+    e_parse -->|"checklist"| e_list["Print the<br/>living checklist"]
+    e_parse -->|"ledger, import-ledger"| e_ledger["Sum or move<br/>the ledger"]
+    e_parse -->|"config"| e_config["Show the<br/>repository settings"]
+```
+
+<details>
+<summary>When it goes another way (15 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Check the arguments | wrong command line, missing file, `--repo` without `--base` / `--head` | exit 2, usage on stderr |
+| Check the arguments | `--name` blank, padded or over 200 characters, or `--name` with `PRDRIFT_STORAGE`=files | exit 2, usage on stderr |
+| Check the arguments | ingest `--jira` with a file or `--name`, a bad key, or `PRDRIFT_STORAGE`=files; ingest with neither | exit 2, usage on stderr |
+| ingest --jira | `TrackerError` (401, 404, timeout), `MissingDoneWhenError`, Jira not set up: no LLM call | exit 1, one line on stderr; traceback only with `PRDRIFT_SHOW_TRACEBACK`=1 |
+| Check the arguments | approve or reject with `PRDRIFT_STORAGE`=files, reject without ids | exit 2, usage on stderr |
+| approve or reject by id | unknown id (`DecisionError`), unknown name | exit 1, one line on stderr; traceback only with `PRDRIFT_SHOW_TRACEBACK`=1 |
+| approve, one question each | unknown name (`ValueError`), database down | exit 1, one line on stderr; traceback only with `PRDRIFT_SHOW_TRACEBACK`=1 |
+| Check the arguments | checklist with `PRDRIFT_STORAGE`=files, `--version` not a number from 1 | exit 2, usage on stderr |
+| checklist | unknown name or version, version never approved, `--out` not writable (`ChecklistError`), database down | exit 1, one line on stderr; traceback only with `PRDRIFT_SHOW_TRACEBACK`=1 |
+| Check the arguments | import-ledger with `PRDRIFT_STORAGE`=files | exit 2, usage on stderr |
+| config | `RepositoryConfigError` | exit 1, stderr: file + line, or one line per broken field |
+| check | `GitCommandError`, LLMResponseError, LLMProviderError, `ValidationError`, `ValueError` | exit 1, one line on stderr; traceback only with `PRDRIFT_SHOW_TRACEBACK`=1 |
+| ingest | same errors | exit 1, one line on stderr; traceback only with `PRDRIFT_SHOW_TRACEBACK`=1 |
+| check | LLMTimeoutError | exit 1: `provider/model` did not answer in N s; try again later or use `--provider`: ready providers (key set) with another model, `factory.list_ready_providers()` |
+| ingest | LLMTimeoutError | exit 1: `provider/model` did not answer in N s; try again later or use `--provider`: ready providers (key set) with another model, `factory.list_ready_providers()` |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Check the arguments** | uv run prdrift ingest, approve, checklist, check, ledger, import-ledger or config · `entrypoints/cli.py` `main()` argparse + `check_arguments()` | ingest {prd} [`--name` {name}] → ingest<br>ingest `--jira` {KEY} → ingest --jira<br>approve {name} [`--all`] → approve, one question each<br>approve {name} REQ-..., reject {name} REQ-... [`--reason`] → approve or reject by id<br>checklist {name} [`--version` N] [`--out` FILE] → checklist<br>check {prd} `--diff` FILE, or `--repo` `--base` `--head` → check<br>ledger → ledger<br>import-ledger → import-ledger<br>config `--file` PATH (default `.prdrift.yml`) → config |
+| **ingest** | `run_ingest()`: `choose_document_name()`: `--name`, or else the file name; Flow A; `UNGROUNDED_NOTE` when a quote is not in the document | — |
+| **ingest --jira** | `run_ingest()` → `ingest_jira_card()`: `config.read_jira_settings()`, `adapters/trackers/jira.py` `JiraClient.read_task()`, `task_documents.py` `build_task_snapshot()`, `ingest_snapshot()` as 'jira:{KEY}': Flow A; stdout ends with the 'AI-extracted from task text' line | — |
+| **approve, one question each** | `run_approve()`: `SnapshotStore.load_document_review`(`DocumentKey(name)`), `review_requirements()`: counts, accepted with `--all`, lost, without a quote in the PRD; one question per waiting requirement: accept, not a requirement, skip, accept all, quit; `save_requirement_decisions`(newest set, user, 'cli'); no console: nothing decided | — |
+| **approve or reject by id** | `decide_by_ids()`: `DecisionCommand`, `requirement_decisions.py` `choose_decided_requirements()` and `describe_decision()`, the same rules as the PR commands (accepting one without a quote in the PRD: refused); `save_requirement_decisions`(user, 'cli') | — |
+| **check** | `run_check()`: diff first (Flow C or file), then Flow A (cached), `separate_ungrounded()`: those without a quote in the PRD are printed as not checked (none left: exit 1), then Flow B with a new `run_id` · `accounting.py` `sum_ledger_entries(run_entries)` the check's entries in memory, also when the ledger write failed; first line says requirements new or reused | — |
+| **checklist** | `run_checklist()`: `living_checklist.py` `load_checklist()`: `SnapshotStore.load_document_review()` or `load_document_version(N)`, `review_requirements()`.checked = approved list, `PostgresRunHistory.load_latest_statuses()` (one SELECT), `build_checklist()`; `checklist_markdown.py` `render_checklist_markdown()` | stdout, or `--out` written as UTF-8 → Success |
+| **ledger** | `run_ledger()`: `make_ledger(PRDRIFT_STORAGE)` `.sum_by_model`(tenant); empty ledger: 'ledger is empty' · file: `sum_entries_by_model()` → `sum_ledger_entries()`; table: one GROUP BY, median by `percentile_cont`; per provider + model: calls, failed, tokens, $, median s | — |
+| **import-ledger** | `run_import_ledger()`: `iterate_ledger_entries(data/ledger.jsonl)`, a generator; `PostgresLedger.import_entries()`: 500 lines per transaction, lines already in `llm_calls` skipped, run id not a UUID or input hash not a sha256 refused; no file: 'nothing to import' | — |
+| **config** | `run_config()`: `config.load_repository_config()` no file or empty file → defaults; max 64 KB; events: no aliases, at most 10 levels; compose: no duplicate keys; then `safe_load`, unknown fields fail · stdout: settings as YAML, defaults filled in; exit 0 | valid |
+| **Success** | stdout: results; exit 0 | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 `pyproject.toml` `[project.scripts]` maps `prdrift` to `cli.main()`. It configures logging once,
 parses the command line and turns expected errors into one stderr line (a broken `.prdrift.yml`
 gives one line per problem).
 
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    e_user(["uv run prdrift ingest, approve, checklist, check, ledger, import-ledger or config"])
-    e_user --> e_parse["entrypoints/cli.py main()<br/>argparse + check_arguments()"]
-    e_parse -->|"wrong command line, missing file,<br/>--repo without --base / --head"| e_usage(["exit 2, usage on stderr"])
-    e_parse -->|"--name blank, padded or over 200 characters,<br/>or --name with PRDRIFT_STORAGE=files"| e_usage
-    e_parse -->|"ingest {prd} [--name {name}]"| e_ingest["run_ingest(): choose_document_name():<br/>--name, or else the file name; Flow A;<br/>UNGROUNDED_NOTE when a quote is not in the document"]
-    e_parse -->|"ingest --jira with a file or --name, a bad key,<br/>or PRDRIFT_STORAGE=files; ingest with neither"| e_usage
-    e_parse -->|"ingest --jira {KEY}"| e_jira["run_ingest() → ingest_jira_card(): config.read_jira_settings(),<br/>adapters/trackers/jira.py JiraClient.read_task(),<br/>task_documents.py build_task_snapshot(), ingest_snapshot() as 'jira:{KEY}': Flow A;<br/>stdout ends with the 'AI-extracted from task text' line"]
-    e_jira --> e_ok
-    e_jira -->|"TrackerError (401, 404, timeout), MissingDoneWhenError,<br/>Jira not set up: no LLM call"| e_fail
-    e_parse -->|"approve or reject with PRDRIFT_STORAGE=files, reject without ids"| e_usage
-    e_parse -->|"approve {name} [--all]"| e_approve["run_approve(): SnapshotStore.load_document_review(DocumentKey(name)),<br/>review_requirements(): counts, accepted with --all, lost, without a quote in the PRD;<br/>one question per waiting requirement: accept, not a requirement, skip, accept all, quit;<br/>save_requirement_decisions(newest set, user, 'cli'); no console: nothing decided"]
-    e_parse -->|"approve {name} REQ-..., reject {name} REQ-... [--reason]"| e_decide["decide_by_ids(): DecisionCommand,<br/>requirement_decisions.py choose_decided_requirements() and describe_decision(),<br/>the same rules as the PR commands (accepting one without a quote in the PRD: refused);<br/>save_requirement_decisions(user, 'cli')"]
-    e_decide --> e_ok
-    e_decide -->|"unknown id (DecisionError), unknown name"| e_fail
-    e_approve --> e_ok
-    e_approve -->|"unknown name (ValueError), database down"| e_fail
-    e_parse -->|"checklist with PRDRIFT_STORAGE=files,<br/>--version not a number from 1"| e_usage
-    e_parse -->|"checklist {name} [--version N] [--out FILE]"| e_checklist["run_checklist(): living_checklist.py load_checklist():<br/>SnapshotStore.load_document_review() or load_document_version(N),<br/>review_requirements().checked = approved list,<br/>PostgresRunHistory.load_latest_statuses() (one SELECT),<br/>build_checklist(); checklist_markdown.py render_checklist_markdown()"]
-    e_checklist -->|"stdout, or --out written as UTF-8"| e_ok
-    e_checklist -->|"unknown name or version, version never approved,<br/>--out not writable (ChecklistError), database down"| e_fail
-    e_parse -->|"check {prd} --diff FILE, or --repo --base --head"| e_check["run_check(): diff first (Flow C or file),<br/>then Flow A (cached), separate_ungrounded(): those without a quote in the PRD<br/>are printed as not checked (none left: exit 1), then Flow B with a new run_id"]
-    e_parse -->|"ledger"| e_ledger["run_ledger(): make_ledger(PRDRIFT_STORAGE)<br/>.sum_by_model(tenant);<br/>empty ledger: 'ledger is empty'"]
-    e_parse -->|"import-ledger with PRDRIFT_STORAGE=files"| e_usage
-    e_parse -->|"import-ledger"| e_import["run_import_ledger(): iterate_ledger_entries(data/ledger.jsonl),<br/>a generator; PostgresLedger.import_entries(): 500 lines per transaction,<br/>lines already in llm_calls skipped, run id not a UUID or input hash not a sha256 refused;<br/>no file: 'nothing to import'"]
-    e_import --> e_ok
-    e_check --> e_sum["accounting.py sum_ledger_entries(run_entries)<br/>the check's entries in memory, also when the<br/>ledger write failed; first line says requirements new or reused"]
-    e_ledger --> e_ledger_sum["file: sum_entries_by_model() → sum_ledger_entries();<br/>table: one GROUP BY, median by percentile_cont;<br/>per provider + model: calls, failed, tokens, $, median s"]
-    e_ledger_sum --> e_ok
-    e_parse -->|"config --file PATH<br/>(default .prdrift.yml)"| e_config["run_config(): config.load_repository_config()<br/>no file or empty file → defaults; max 64 KB;<br/>events: no aliases, at most 10 levels;<br/>compose: no duplicate keys; then safe_load,<br/>unknown fields fail"]
-    e_config -->|"valid"| e_config_ok(["stdout: settings as YAML, defaults filled in; exit 0"])
-    e_config -->|"RepositoryConfigError"| e_config_fail(["exit 1, stderr: file + line,<br/>or one line per broken field"])
-    e_ingest --> e_ok(["stdout: results; exit 0"])
-    e_sum --> e_ok
-    e_check -->|"GitCommandError, LLMResponseError, LLMProviderError,<br/>ValidationError, ValueError"| e_fail(["exit 1, one line on stderr;<br/>traceback only with PRDRIFT_SHOW_TRACEBACK=1"])
-    e_ingest -->|"same errors"| e_fail
-    e_check -->|"LLMTimeoutError"| e_timeout(["exit 1: provider/model did not answer in N s;<br/>try again later or use --provider: ready providers<br/>(key set) with another model, factory.list_ready_providers()"])
-    e_ingest -->|"LLMTimeoutError"| e_timeout
-```
+</details>
 
 ## Entry point — HTTP API (`entrypoints/api/`)
+
+A FastAPI app with three routes. It has no login yet, so it runs on 127.0.0.1 only; the webhook route is signed.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart LR
+    h_client(["HTTP request"]) -->|"GET /health"| h_health(["Status and version"])
+    h_client -->|"POST /v1/checks"| h_valid["Check the body<br/>and its size"]
+    h_valid --> h_run["Check the diff<br/>(Flow B)"]
+    h_run --> h_ok(["Statuses, tokens<br/>and cost"])
+    h_client -->|"POST /v1/webhooks/github"| h_sign["Check the size<br/>and the signature"]
+    h_sign --> h_event["Is it an event<br/>PRDrift reacts to?"]
+    h_event -->|"yes"| h_flow(["Flow D"])
+    h_event -->|"no"| h_ignored(["202 ignored"])
+```
+
+<details>
+<summary>When it goes another way (13 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Webhook: size and signature | no secret | 503 'webhook is not configured' |
+| Webhook: size and signature | over 2 MB | 413, warning in the log with the delivery id |
+| Webhook: size and signature | missing or wrong | 401 'invalid signature' |
+| Webhook: read the event | no | 400 |
+| Webhook: read the event | X-GitHub-Event: ping | 202 pong |
+| Webhook: read the event | fields we use are missing | 400 |
+| Webhook: read the event | other event | 202 ignored + reason |
+| Webhook: read the event | PR action not opened, synchronize, reopened, `ready_for_review`; comment action not created; comment not on a PR or not a PRDrift command | 202 ignored + reason |
+| Check the body | bad body, too large, duplicate `req_id` or unknown provider | 422 with the field errors (allowed provider names) |
+| Check the body | provider not in `list_ready_providers()`: no API key on this server | 503 'provider X is not configured on this server' + `run_id` |
+| Check the diff | LLMTimeoutError | 504 + `run_id` |
+| Check the diff | LLMResponseError, LLMProviderError, answer breaks `CheckResult` | 502 with our own reason (`describe_llm_failure()`) + `run_id`; the provider's text only in the log |
+| Check the diff | anything else | 500 'internal error, see the server log' + `run_id`; full error only in the log |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Request** | HTTP client | GET /health → GET /health<br>POST `/v1/webhooks/github` → Webhook: size and signature<br>POST `/v1/checks` → Check the body |
+| **GET /health** | 200: status ok + package version | — |
+| **Webhook: size and signature** | `webhooks.py` `receive_github_webhook()`: `settings.github_webhook_secret` set? (`PRDRIFT_GITHUB_WEBHOOK_SECRET`, via Depends) · `read_body_within_limit()`: in chunks, max 2 MB · `ingest_webhook.py` `verify_github_signature()`: X-Hub-Signature-256 = sha256 HMAC of the raw body, `hmac.compare_digest`, never raises | — |
+| **Webhook: read the event** | `json.loads()`: a JSON object? · `PullRequestEvent` / `IssueCommentEvent` (pydantic, extra fields ignored) | `pull_request` or `issue_comment` |
+| **Webhook: go on** | checked event: see Flow D | — |
+| **Check the body** | `CheckRequest` (pydantic): 1-300 `RequirementInput` (no `quote_key`; text, quote, reason length limits; 100 000 chars in all), diff 1-200 000 chars, provider in `DEFAULT_MODELS` or null, `req_id` unique | — |
+| **Check the diff** | `checks.py` `create_check()`: new `run_id`, `to_requirement()`: `quote_key` computed on the server (a sent one is ignored), factory from `Depends(get_llm_client_factory)` (provider or `settings.llm_provider`), ledger from `Depends(get_ledger)`, `check_pr()`: Flow B · `accounting.py` `sum_ledger_entries(run_entries)` the check's entries in memory | — |
+| **Answer** | 200 `CheckResponse`: `run_id`, statuses, undocumented behaviour, tokens, `cost_usd` (null cost: free provider or no token counts) | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 `uv run uvicorn prdrift.entrypoints.api.app:app` serves a FastAPI app (`/docs` for the OpenAPI
 page, endpoints grouped by router tag). `app.py` only creates the app, runs `lifespan()` and
@@ -150,220 +186,287 @@ itself, and `application/webhook_events.py` the payload models, because the plan
 will reuse them. It answers 202 to every delivery it does not act on, because GitHub counts any
 other code as a failed delivery.
 
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    h_user(["HTTP client"])
-    h_user -->|"GET /health"| h_health(["200: status ok + package version"])
-    h_user -->|"POST /v1/webhooks/github"| h_hook["webhooks.py receive_github_webhook():<br/>settings.github_webhook_secret set?<br/>(PRDRIFT_GITHUB_WEBHOOK_SECRET, via Depends)"]
-    h_hook -->|"no secret"| h_hook_503(["503 'webhook is not configured'"])
-    h_hook --> h_hook_body["read_body_within_limit(): in chunks, max 2 MB"]
-    h_hook_body -->|"over 2 MB"| h_hook_413(["413, warning in the log<br/>with the delivery id"])
-    h_hook_body --> h_hook_sign["ingest_webhook.py verify_github_signature():<br/>X-Hub-Signature-256 = sha256 HMAC of the raw body,<br/>hmac.compare_digest, never raises"]
-    h_hook_sign -->|"missing or wrong"| h_hook_401(["401 'invalid signature'"])
-    h_hook_sign --> h_hook_json["json.loads(): a JSON object?"]
-    h_hook_json -->|"no"| h_hook_400(["400"])
-    h_hook_json -->|"X-GitHub-Event: ping"| h_hook_pong(["202 pong"])
-    h_hook_json -->|"pull_request or issue_comment"| h_hook_parse["PullRequestEvent / IssueCommentEvent<br/>(pydantic, extra fields ignored)"]
-    h_hook_parse -->|"fields we use are missing"| h_hook_400
-    h_hook_json -->|"other event"| h_hook_ignored(["202 ignored + reason"])
-    h_hook_parse -->|"PR action not opened, synchronize, reopened,<br/>ready_for_review; comment action not created;<br/>comment not on a PR or not a PRDrift command"| h_hook_ignored
-    h_hook_parse --> h_hook_flow(["checked event: see Flow D"])
-    h_user -->|"POST /v1/checks"| h_body["CheckRequest (pydantic):<br/>1-300 RequirementInput (no quote_key; text, quote,<br/>reason length limits; 100 000 chars in all),<br/>diff 1-200 000 chars, provider in DEFAULT_MODELS or null,<br/>req_id unique"]
-    h_body -->|"bad body, too large, duplicate req_id<br/>or unknown provider"| h_422(["422 with the field errors<br/>(allowed provider names)"])
-    h_body -->|"provider not in list_ready_providers():<br/>no API key on this server"| h_503(["503 'provider X is not configured<br/>on this server' + run_id"])
-    h_body --> h_route["checks.py create_check(): new run_id,<br/>to_requirement(): quote_key computed on the server<br/>(a sent one is ignored),<br/>factory from Depends(get_llm_client_factory)<br/>(provider or settings.llm_provider),<br/>ledger from Depends(get_ledger),<br/>check_pr(): Flow B"]
-    h_route --> h_sum["accounting.py sum_ledger_entries(run_entries)<br/>the check's entries in memory"]
-    h_sum --> h_ok(["200 CheckResponse: run_id, statuses,<br/>undocumented behaviour, tokens, cost_usd<br/>(null cost: free provider or no token counts)"])
-    h_route -->|"LLMTimeoutError"| h_504(["504 + run_id"])
-    h_route -->|"LLMResponseError, LLMProviderError,<br/>answer breaks CheckResult"| h_502(["502 with our own reason (describe_llm_failure())<br/>+ run_id; the provider's text only in the log"])
-    h_route -->|"anything else"| h_500(["500 'internal error, see the server log' + run_id;<br/>full error only in the log"])
-```
+</details>
 
 ## Flow A — ingest a document (`ingest_document.py`)
 
-Document → snapshot → requirements, each step done once per version (0 LLM calls on a repeat).
+Document → snapshot → requirements. Each step is done once per version: a repeat makes no model call.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    a_user(["prdrift ingest {file} [--name], run_check() before every check,<br/>or a prd: entry of the webhook"])
-    a_card(["prdrift ingest --jira {KEY}"]) --> a_task["adapters/trackers/jira.py JiraClient.read_task():<br/>GET /rest/api/3/issue/{KEY}?fields=summary,description"]
-    a_task --> a_cut["application/task_documents.py build_task_snapshot():<br/>domain/task_text.py convert_adf_to_markdown(), find_done_when_sections();<br/>first section only, source_kind jira"]
-    a_cut -->|"no or empty 'Done when'"| a_nodone(["MissingDoneWhenError: no LLM call"])
-    a_cut --> a_snapingest["ingest_document.py ingest_snapshot(document 'jira:{KEY}')"]
-    a_snapingest --> a_lock
-    a_user --> a_store["entrypoints: adapters/storage/factory.py make_snapshot_store(), make_ledger()<br/>PRDRIFT_STORAGE=files: LocalFileStore + JsonLinesLedger,<br/>postgres: PostgresSnapshotStore + PostgresLedger;<br/>adapters/documents/snapshot_readers.py SNAPSHOT_READERS"]
-    a_store --> a_ingest["application/ingest_document.py<br/>ingest_document(document, snapshot_store, snapshot_readers, tenant_id, ingest_lock)<br/>DocumentKey: a name, or a repository path with its RepositoryKey"]
-
-    a_ingest -->|"bad suffix"| a_err(["ValueError: allowed .docx, .md"])
-    a_ingest --> a_lock["ingest_lock.hold(DocumentLockKey(tenant, document)), then inside it<br/>ingest_lock.hold(SourceLockKey(tenant, source hash)): a second ingest of the document<br/>or of the same bytes waits here, then finds the stored rows<br/>(webhook: WebhookStorage.pull_request_lock; CLI: make_pull_request_lock())"]
-    a_lock -->|"file: sha256 of file bytes; card: snapshot.source_hash;<br/>then build_ingest_result()"| a_hash["domain/snapshot.py<br/>compute_sha256()"]
-    a_hash --> a_findsnap["Stored snapshot?<br/>SnapshotStore<br/>find_snapshot_by_source_hash()"]
-
-    a_findsnap -->|"yes, from any document of the tenant:<br/>reuse, with this file's name"| a_req
-    a_findsnap -->|"no: .docx"| a_docx["adapters/documents/docx_reader.py<br/>read_docx_snapshot()"]
-    a_findsnap -->|"no: .md"| a_md["adapters/documents/markdown_reader.py<br/>read_markdown_snapshot(): anchors from<br/>domain/snapshot.py build_markdown_anchors()"]
-    a_findsnap -->|"no, a card: the snapshot built above"| a_req
-    a_docx --> a_req
-    a_md --> a_req
-
-    a_req["Stored requirements?<br/>SnapshotStore load_requirements()<br/>ExtractionKey: content_hash + prompt + provider + model"]
-    a_req -->|"yes: 0 LLM calls"| a_post
-    a_req -->|"each item"| a_stored["domain/requirements.py<br/>validate_stored_requirement()<br/>quote_key computed again from the quote"]
-    a_req -->|"no"| a_extract["application/extract_requirements.py<br/>extract_requirements()"]
-    a_extract --> a_prompt1["application/prompt_loader.py<br/>prompts/extract_requirements/v5.md"]
-    a_extract --> a_acc(["application/accounting.py ask_with_accounting()<br/>ExtractionResult of ExtractedRequirement, no IDs, a phase below 1 becomes 1; see Accounting"])
-    a_extract --> a_ids["domain/requirements.py assign_requirement_ids()<br/>REQ-001… in answer order + quote_key = sha256(normalise_quote(quote));<br/>same quote twice: both kept, WARNING"]
-    a_ids --> a_post
-
-    a_post["Anchors and grounding, every run"]
-    a_post --> a_anchor["domain/snapshot.py<br/>find_anchor_for_quote()"]
-    a_post --> a_ground["domain/grounding.py<br/>find_ungrounded_ids()<br/>same normalise_quote() as the key"]
-    a_post -->|"every run"| a_save["SnapshotStore save_ingest_result(document):<br/>the snapshot and the RequirementSet (run id only for a new extraction),<br/>each unless the document has it; returns the stored requirements,<br/>then find_ungrounded_ids() on them"]
-    a_save -->|"files: no documents, the name is not stored"| a_data(["data/snapshots/{content_hash}/snapshot.json, snapshot.md,<br/>requirements/{prompt}__{provider}__{model}.json"])
-    a_save -->|"postgres, one transaction"| a_tables(["repositories (by host + external_id, own tenant only),<br/>source_documents (name, or repository + path; FOR UPDATE), snapshots (next version),<br/>requirement_sets, requirements: ids carried over by carry_over_requirement_ids() from the accepted requirements first,<br/>then the rejected ones, then the last stored set,<br/>counter raised"])
-    a_post --> a_out(["IngestResult: one line per requirement + reuse summary"])
+    a_file(["Word or Markdown file"]) --> a_wait["Wait: one ingest of a<br/>document at a time"]
+    a_card(["Jira card"]) --> a_cut["Take only its<br/>'Done when' section"]
+    a_cut --> a_wait
+    a_wait --> a_known["Snapshot of the same<br/>bytes stored?"]
+    a_known -->|"no"| a_convert["Convert to a snapshot:<br/>Markdown with anchors"]
+    a_known -->|"yes"| a_stored["Requirements for this snapshot,<br/>prompt and model stored?"]
+    a_convert --> a_stored
+    a_stored -->|"no"| a_ask["A model extracts them,<br/>code gives the IDs"]
+    a_stored -->|"yes, no model call"| a_quotes["Check that every quote<br/>is in the document"]
+    a_ask --> a_quotes
+    a_quotes --> a_saved(["Save; known requirements<br/>keep their IDs"])
 ```
 
+<details>
+<summary>When it goes another way (2 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Start with a Jira card | no or empty 'Done when' | `MissingDoneWhenError`: no LLM call |
+| Start with a file | bad suffix | `ValueError`: allowed .docx, `.md` |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Start with a file** | prdrift ingest {file} [`--name`], `run_check()` before every check, or a prd: entry of the webhook · entrypoints: `adapters/storage/factory.py` `make_snapshot_store()`, `make_ledger()` `PRDRIFT_STORAGE`=files: `LocalFileStore` + `JsonLinesLedger`, postgres: `PostgresSnapshotStore` + `PostgresLedger`; `adapters/documents/snapshot_readers.py` `SNAPSHOT_READERS` · `application/ingest_document.py` `ingest_document`(document, `snapshot_store`, `snapshot_readers`, `tenant_id`, `ingest_lock`) `DocumentKey`: a name, or a repository path with its `RepositoryKey` | — |
+| **Start with a Jira card** | prdrift ingest `--jira` {KEY} · `adapters/trackers/jira.py` `JiraClient.read_task()`: GET `/rest/api/3/issue/{KEY}`?fields=summary,description · `application/task_documents.py` `build_task_snapshot()`: `domain/task_text.py` `convert_adf_to_markdown()`, `find_done_when_sections()`; first section only, `source_kind` jira · `ingest_document.py` `ingest_snapshot`(document 'jira:{KEY}') | — |
+| **One ingest at a time** | `ingest_lock.hold`(`DocumentLockKey`(tenant, document)), then inside it `ingest_lock.hold`(`SourceLockKey`(tenant, source hash)): a second ingest of the document or of the same bytes waits here, then finds the stored rows (webhook: `WebhookStorage.pull_request_lock`; CLI: `make_pull_request_lock()`) | file: sha256 of file bytes; card: `snapshot.source_hash`; then `build_ingest_result()` → Known snapshot? |
+| **Known snapshot?** | `domain/snapshot.py` `compute_sha256()` · Stored snapshot? `SnapshotStore` `find_snapshot_by_source_hash()` | yes, from any document of the tenant: reuse, with this file's name → Known requirements?<br>no: .docx → Convert to a snapshot<br>no: `.md` → Convert to a snapshot<br>no, a card: the snapshot built above → Known requirements? |
+| **Convert to a snapshot** | `adapters/documents/docx_reader.py` `read_docx_snapshot()` · `adapters/documents/markdown_reader.py` `read_markdown_snapshot()`: anchors from `domain/snapshot.py` `build_markdown_anchors()` | — |
+| **Known requirements?** | Stored requirements? `SnapshotStore` `load_requirements()` `ExtractionKey`: `content_hash` + prompt + provider + model · `domain/requirements.py` `validate_stored_requirement()` `quote_key` computed again from the quote | yes: 0 LLM calls → Check the quotes<br>each item<br>no → Extract and give IDs |
+| **Extract and give IDs** | `application/extract_requirements.py` `extract_requirements()` · `application/prompt_loader.py` `prompts/extract_requirements/v5.md` · `application/accounting.py` `ask_with_accounting()` `ExtractionResult` of `ExtractedRequirement`, no IDs, a phase below 1 becomes 1; see Accounting · `domain/requirements.py` `assign_requirement_ids()` REQ-001… in answer order + `quote_key` = sha256(`normalise_quote(quote)`); same quote twice: both kept, WARNING | — |
+| **Check the quotes** | Anchors and grounding, every run · `domain/snapshot.py` `find_anchor_for_quote()` · `domain/grounding.py` `find_ungrounded_ids()` same `normalise_quote()` as the key | every run → Save |
+| **Save** | `SnapshotStore` `save_ingest_result(document)`: the snapshot and the `RequirementSet` (run id only for a new extraction), each unless the document has it; returns the stored requirements, then `find_ungrounded_ids()` on them · `data/snapshots/{content_hash}/snapshot.json`, `snapshot.md`, `requirements/{prompt}__{provider}__{model}.json` · repositories (by host + `external_id`, own tenant only), `source_documents` (name, or repository + path; FOR UPDATE), snapshots (next version), `requirement_sets`, requirements: ids carried over by `carry_over_requirement_ids()` from the accepted requirements first, then the rejected ones, then the last stored set, counter raised | files: no documents, the name is not stored<br>postgres, one transaction |
+| **Result** | `IngestResult`: one line per requirement + reuse summary | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
+
+Document → snapshot → requirements, each step done once per version (0 LLM calls on a repeat).
+
+</details>
+
 ## Flow B — check a PR diff (`check_pr.py`)
+
+The model's answer is never shown as it is: code checks it first (PRD F-09).
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    b_in(["Accepted requirements<br/>and the diff"]) --> b_mask["Mask secrets"]
+    b_mask --> b_fill["Fill the<br/>prompt"]
+    b_fill --> b_ask["Ask the model"]
+    b_ask --> b_quote["Is every quote<br/>really there?"]
+    b_quote -->|"no"| b_decide(["NEEDS_DECISION"])
+    b_quote -->|"yes"| b_rules["Take back the statuses<br/>a model may not set"]
+    b_rules --> b_out(["One status per requirement,<br/>and extra behaviour"])
+```
+
+<details>
+<summary>When it goes another way (1 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Check the quotes | problem | `NEEDS_DECISION`, reason 'gate: ...', `diff_quote` dropped; unknown ids dropped |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Input** | `run_check()`: requirements from Flow A with their quote in the PRD, diff, `run_id` · `application/check_pr.py` `check_pr()` | — |
+| **Mask secrets** | `domain/secret_filter.py` `filter_diff()` secret-store file sections dropped, secret values → [REDACTED:{kind}]; counts logged | — |
+| **Fill the prompt** | `format_requirements_for_prompt()` text + verbatim PRD quote per requirement · `application/prompt_loader.py` `fill_prompt()` `prompts/check_pr/v4.md` (v5 for one requirement on retrieved code, Flow D); requirements and diff through `neutralise_closing_tag()` | — |
+| **Ask the model** | `application/accounting.py` `ask_with_accounting()` `CheckResult`; see Accounting | — |
+| **Check the quotes** | `check_pr.py` `apply_status_gate()` · `domain/grounding.py` `find_status_problems()` no status, duplicate, unknown id, DONE quote not in the code after the change, CONTRADICTED quote not in the diff; compared with the filtered diff via `normalise_quote()`; a multi-line quote may skip lines or use ...: its lines in order inside one file | — |
+| **Statuses a model may not set** | `domain/status_rules.py` `replace_model_not_in_this_pr()`, `replace_model_not_verified()` model `NOT_VERIFIED` → MISSING too (only the code sets it); model `NOT_IN_THIS_PR` → MISSING, reason 'gate: the model answered `NOT_IN_THIS_PR`, which only a person (PM or lead) sets: ...', `diff_quote` dropped; also run on a cache hit | — |
+| **Result** | one status per requirement, in PRD order, + undocumented behaviour | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 `prdrift check` passes the requirements from Flow A (stored, never re-extracted per PR) and the
 diff. The model's answer is never shown as is: the gate checks it first (PRD F-09).
 
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    b_user(["run_check(): requirements from Flow A with their quote in the PRD, diff, run_id"])
-    b_user --> b_check["application/check_pr.py<br/>check_pr()"]
-    b_check --> b_secret["domain/secret_filter.py filter_diff()<br/>secret-store file sections dropped,<br/>secret values → [REDACTED:{kind}]; counts logged"]
-    b_check --> b_format["format_requirements_for_prompt()<br/>text + verbatim PRD quote per requirement"]
-    b_check --> b_prompt2["application/prompt_loader.py fill_prompt()<br/>prompts/check_pr/v4.md (v5 for one requirement on retrieved code, Flow D);<br/>requirements and diff through neutralise_closing_tag()"]
-    b_check --> b_acc2(["application/accounting.py ask_with_accounting()<br/>CheckResult; see Accounting"])
-    b_acc2 --> b_gate["check_pr.py apply_status_gate()"]
-    b_gate --> b_problems["domain/grounding.py find_status_problems()<br/>no status, duplicate, unknown id,<br/>DONE quote not in the code after the change,<br/>CONTRADICTED quote not in the diff;<br/>compared with the filtered diff via normalise_quote();<br/>a multi-line quote may skip lines or use ...:<br/>its lines in order inside one file"]
-    b_problems -->|"problem"| b_needs(["NEEDS_DECISION, reason 'gate: ...',<br/>diff_quote dropped; unknown ids dropped"])
-    b_gate --> b_person["domain/status_rules.py replace_model_not_in_this_pr(), replace_model_not_verified()<br/>model NOT_VERIFIED → MISSING too (only the code sets it);<br/>model NOT_IN_THIS_PR → MISSING, reason 'gate: the model answered<br/>NOT_IN_THIS_PR, which only a person (PM or lead) sets: ...',<br/>diff_quote dropped; also run on a cache hit"]
-    b_person --> b_out(["one status per requirement, in PRD order,<br/>+ undocumented behaviour"])
-```
+</details>
 
 ## Flow C — read a PR diff from git (`local_git.py`)
+
+For `prdrift check --repo`: git gives the same changes that GitHub would show for the branch.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart LR
+    c_refs(["Base and head<br/>branch"]) --> c_base["Find the commit where<br/>the branch started"]
+    c_base --> c_diff["Compare it with the<br/>head of the branch"]
+    c_diff --> c_change(["Changed files<br/>and the diff"])
+```
+
+<details>
+<summary>When it goes another way (2 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Input | empty or starts with '-' | `InvalidRefError`, no git command runs |
+| Find the start of the branch | git fails or is missing | `GitCommandError` with git's message |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Input** | prdrift check `--repo`, or debug: python -m `prdrift.adapters.vcs.local_git` · `adapters/vcs/local_git.py` `get_code_change()` | no `GIT_*` env, fixed -c settings → Find the start of the branch |
+| **Find the start of the branch** | `run_git`: merge-base {base} {head} | — |
+| **Compare** | `run_git`: rev-parse {head} · `run_git`: diff `--no-color` `--no-ext-diff` `--no-textconv` `{merge_base}` {head} · `run_git`: diff `--name-only` `{merge_base}` {head} | — |
+| **Result** | `domain/models.py` `CodeChange`: both refs, `head_sha`, `changed_files`, diff · head sha, changed files, then the diff | — |
+| **Read one file at a commit** | `read_file_at_commit`(repo, sha, path) `HeadFileReader` of a local branch: `scripts/select_pull_request_code.py`, `experiments/pull_request_chunk_timing.py` · file text or None | `run_git`: show {sha}:{path}; `GitCommandError`: None |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 `prdrift check --repo PATH --base REF --head REF` calls `get_code_change()` and passes its `diff` to
 `check_pr()`. The module's own `main()` stays as a debug tool that prints the raw diff.
 
+</details>
+
+## Flow D — webhook
+
+Files: `entrypoints/api/webhooks.py`, `application/ingest_webhook.py` (PRD F-06, F-12, F-14). The way of a
+pull request, in three parts. The route answers GitHub at once; the check runs after the answer.
+
+### D1. Take the event
+
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    c_user(["prdrift check --repo, or debug: python -m prdrift.adapters.vcs.local_git"])
-    c_user --> c_get["adapters/vcs/local_git.py<br/>get_code_change()"]
-    c_get -->|"empty or starts with '-'"| c_err1(["InvalidRefError, no git command runs"])
-    c_get -->|"no GIT_* env, fixed -c settings"| c_mb["run_git: merge-base {base} {head}"]
-    c_mb --> c_head["run_git: rev-parse {head}"]
-    c_head --> c_diff["run_git: diff --no-color --no-ext-diff --no-textconv<br/>{merge_base} {head}"]
-    c_diff --> c_names["run_git: diff --name-only {merge_base} {head}"]
-    c_mb -->|"git fails or is missing"| c_err2(["GitCommandError with git's message"])
-    c_names --> c_model["domain/models.py<br/>CodeChange: both refs, head_sha, changed_files, diff"]
-    c_model --> c_out(["head sha, changed files, then the diff"])
-    c_read["read_file_at_commit(repo, sha, path)<br/>HeadFileReader of a local branch:<br/>scripts/select_pull_request_code.py,<br/>experiments/pull_request_chunk_timing.py"] -->|"run_git: show {sha}:{path};<br/>GitCommandError: None"| c_text(["file text or None"])
+    da_event(["Signed event<br/>from GitHub"]) -->|"pull request merged"| da_merge(["Record the merge,<br/>no check"])
+    da_event -->|"new code or<br/>a command"| da_claim["Seen this<br/>delivery before?"]
+    da_claim -->|"yes"| da_dup(["202 duplicate"])
+    da_claim -->|"no"| da_accept(["202 accepted"])
+    da_accept --> da_run["Run D2 and D3 in the background,<br/>one run per pull request at a time"]
+    da_run --> da_done(["Delivery marked<br/>done or failed"])
 ```
 
-## Flow D — webhook (`entrypoints/api/webhooks.py`, `application/ingest_webhook.py`, PRD F-06, F-12, F-14)
+### D2. Prepare the check
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    db_start(["Background run"]) --> db_config["Read .prdrift.yml<br/>from the base branch"]
+    db_config --> db_trigger["Should this event<br/>start a check?"]
+    db_trigger -->|"no"| db_stop(["Nothing is published"])
+    db_trigger -->|"approve or reject"| db_decide["Store the decision"]
+    db_trigger -->|"check"| db_diff["Get the changes, drop noise<br/>and ignored paths"]
+    db_decide --> db_diff
+    db_diff --> db_card["Does the branch name<br/>a Jira card?"]
+    db_card -->|"yes: the card only"| db_secret["Mask secrets"]
+    db_card -->|"no: documents linked<br/>by the changed files"| db_secret
+    db_secret --> db_load["Load the documents; read the card<br/>or a new PRD version (Flow A)"]
+    db_load --> db_force(["Requirements in force:<br/>accepted ones"])
+```
+
+### D3. Check and publish
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    dc_in(["Requirements in force<br/>and the changes"]) --> dc_cache["Was the same check<br/>made before?"]
+    dc_cache -->|"yes, no model call"| dc_unread["MISSING becomes NOT_VERIFIED when<br/>an unread file may hold the code"]
+    dc_cache -->|"no"| dc_check["Check (Flow B); in a very large PR<br/>each requirement on the code found for it"]
+    dc_check --> dc_unread
+    dc_unread --> dc_write["Write the comment"]
+    dc_write --> dc_head["Is the checked commit<br/>still the newest?"]
+    dc_head -->|"no"| dc_stale(["Publish nothing: the run<br/>of the new commit will"])
+    dc_head -->|"yes"| dc_publish["Update our comment, or fold it<br/>and add a new one"]
+    dc_publish --> dc_save(["Save the run<br/>to the history"])
+```
+
+<details>
+<summary>When it goes another way (36 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| D1. Record a merge | closed without a merge, or file storage | 202 ignored with the reason |
+| D1. Record a merge | merged without `merged_at` or `merge_commit_sha` | 400 |
+| D1. Record a merge | `StorageWriteError` | 503 'storage is not available', delivery not recorded |
+| D1. Event | no `PRDRIFT_GITHUB_TOKEN` | 503, delivery not recorded |
+| D1. Event | X-GitHub-Delivery missing or over 100 characters | 400 |
+| D1. Claim the delivery | 'done', or 'received' less than 15 minutes ago | 202 duplicate, nothing runs |
+| D1. Claim the delivery | database not available (SQLAlchemyError), delivery file unusable (`StorageWriteError`) | 503 'storage is not available', delivery not recorded |
+| D1. Background run | a client cannot be built | ERROR log with delivery id and run id |
+| D1. One run per PR | waited over 30 minutes | ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) |
+| D2. Start a check? | draft, comment that is not the command, author without access | INFO log, nothing published |
+| D2. Read the settings | any `CodeHostError`: no file read, the last comment stays | ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) |
+| D2. Read the settings | `RepositoryConfigError`, or `UnusableFileError` for the file itself | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Start a check? | trigger switched off, or neither documents nor jira: in the config | INFO log, nothing published |
+| D2. Jira card or documents | no Jira login on the server (`LinkedDocumentError`), `TaskNotFoundError` (404), `MissingDoneWhenError` | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Jira card or documents | other `TrackerError` (401, 403, 429, 5xx, timeout, network): the last comment stays, run failed, delivery can be resent | ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) |
+| D2. Jira card or documents | other `TrackerError` after a decision stored in this run: `JIRA_UNAVAILABLE_PROBLEM` with the decision, no Jira text | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Jira card or documents | none | INFO log, nothing published |
+| D2. Jira card or documents | none, after a decision command | `render_decision_comment()`: the answer only |
+| D2. Jira card or documents | every file dropped by `ignored_paths` or the noise filter (`NothingToCheckError`): no LLM call | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Very large PR | only secret-store files (`OnlySecretStoresError`): no LLM call | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Mask secrets | only secret-store files (`OnlySecretStoresError`): no LLM call | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Load the documents | unknown name (`LinkedDocumentError`) | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Load the documents | not `.md`, not in the base branch at the base sha, or empty | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Load the documents | over 1 MB, not UTF-8 or not a file (`UnusableFileError`) | `render_problem_comment()`: one safe list line per problem, no LLM call |
+| D2. Load the documents | setup, temporary or broken answer (other `CodeHostError`) | ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) |
+| D3. Check a very large PR | `CodeSearchError` (Cloudflare down or allowance used up, Voyage, rewrite call) | `render_problem_comment()`: our own reason (`CodeSearchError.public_reason`) + '`/drift check`', the provider's text only in the log; `PlannedComment.is_failure`: outcome failed, `RunProgress.error_type` |
+| D3. Still the newest commit? | head moved during the check | INFO log, no result published: the waiting run of the new head publishes; after a decision command: `publish_decision_answer()` |
+| D2. Read the settings | any other error | ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) |
+| D3. Check | any other error | ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) |
+| D3. Publish | any other error | ERROR log, nothing published, no second try: after a decision command its author gets no answer; a stored decision still counts |
+| ERROR log with run id, repository and PR number; no result published; after a decision command: `publish_decision_answer()`, still under the lock (not when the wait for the lock runs out) | afterwards | D3. Save the run |
+| `render_problem_comment()`: one safe list line per problem, no LLM call | afterwards | D3. Still the newest commit? |
+| `render_decision_comment()`: the answer only | afterwards | D3. Still the newest commit? |
+| `render_problem_comment()`: our own reason (`CodeSearchError.public_reason`) + '`/drift check`', the provider's text only in the log; `PlannedComment.is_failure`: outcome failed, `RunProgress.error_type` | afterwards | D3. Still the newest commit? |
+| INFO log, no result published: the waiting run of the new head publishes; after a decision command: `publish_decision_answer()` | afterwards | D3. Save the run |
+| ERROR log, nothing published, no second try: after a decision command its author gets no answer; a stored decision still counts | afterwards | D3. Save the run |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **D1. Event** | signed `pull_request` or `issue_comment` delivery that passed the action filters; a comment must also be a PRDrift command from an OWNER, MEMBER or COLLABORATOR, otherwise 202 ignored, not recorded | — |
+| **D1. Record a merge** | signed `pull_request` delivery, action closed · `webhooks.py` `record_merge()`: `read_pull_request_merge()`; `RunHistory.save_merge()`: `pull_request_merges`, INSERT ... ON CONFLICT DO NOTHING; no delivery record, no check (ADR-0016) · 202 merge recorded, or duplicate | — |
+| **D1. Claim the delivery** | `DeliveryLog.remember_delivery`(tenant, id, event, action): claim as 'received' a new id, a 'failed' one, or a 'received' one not refreshed for 15 minutes (its run died); files: `data/webhook_deliveries.jsonl`, last 10 000, one threading.Lock, atomic rewrite, no await; postgres: INSERT ... ON CONFLICT DO UPDATE ... WHERE claimable RETURNING, no row back = duplicate, also after a restart or in a second process · 202 accepted | — |
+| **D1. Background run** | `BackgroundTasks`: `webhooks.py` `run_check_in_background()` builds the LLM and GitHub clients, closes GitHub after the run · during the run: `keep_delivery_fresh()`: `DeliveryLog.refresh_delivery()` every 5 minutes on a daemon thread; `StorageWriteError` = WARNING · after the run: `DeliveryLog.finish_delivery()`: 'failed' for outcome failed or a client error, 'done' otherwise; `StorageWriteError` = WARNING, the row stays 'received' until stale | — |
+| **D1. One run per PR** | `ingest_webhook.py` `process_pull_request_event()`: `WebhookStorage.pull_request_lock.hold`(tenant, repository id, PR number) around the whole run (ADR-0019); a second run of the PR waits here | — |
+| **D2. Read the settings** | `DiffSource.get_pull_request_refs()`: PR JSON only, never too large · `DiffSource.get_branch_head_sha()`, once per run: base sha = the base branch's last commit now, not the PR's base.sha · `read_repository_config()`: `.prdrift.yml` at the base sha; missing file gives defaults; `parse_repository_config()` | — |
+| **D2. Start a check?** | `decide_trigger()` with default settings: no GitHub call · `decide_trigger()` with the real settings | `pull_request`: base branch name from the payload → D2. Read the settings<br>`issue_comment`: payload has no commits → D2. Read the settings<br>`/drift approve` or `/drift reject` → D2. Store a decision |
+| **D2. Store a decision** | `requirement_decisions.py` `decide_from_comment()`: the name must be in `.prdrift.yml`, or be jira:{KEY} of the branch's card (`find_document_to_decide()`); `load_document_review()`, `review_requirements()`; no ids: every waiting one, ids: those of the newest version, but accepting one without a quote in the PRD is refused; `save_requirement_decisions`(comment author, '`pr_command`') | not in the config, unknown id, reject without ids, file storage, no stored list (`DecisionError`): Nothing decided: {reason}, the check still runs → D2. Get the changes<br>decision message on top of the comment, also of a later problem comment; an id with this decision already is not stored again → D2. Get the changes |
+| **D2. Get the changes** | `pull_request_diff.py` `read_pull_request_diff()`, once per run (ADR-0015): no `ignored_paths`: `get_pull_request_change()`, `parse_unified_diff()`, `filter_changed_files()`; 406 or `ignored_paths`: `get_pull_request_refs()` + `list_pull_request_files()`, filter; both: `assemble_unified_diff()` of the kept files | — |
+| **D2. Jira card or documents** | `find_task_key()`: a key of the jira: project at the start of `CodeChange.head_ref` · `load_task_snapshot()`: `TaskReader` (`jira.py` `read_jira_task()`), `build_task_snapshot()`; before any LLM call · `find_linked_documents()`: changed files against `.prdrift.yml` | key found: the card only, no documents entry<br>no key, or no jira: in the config: Jira never called<br>filtered diff over 200 000 characters (`check_pr.py` `MAX_DIFF_CHARACTERS`): no `filter_diff()` on it → D2. Very large PR |
+| **D2. Mask secrets** | `filter_diff()` once per run, after the size limit (PRD NFR-6); `RunProgress.note_secret_filter()`: counts per kind | — |
+| **D2. Very large PR** | `retrieved_code.py` `RetrievedCodeCheck`(`WebhookStorage.code_search`, kept files, `make_head_file_reader()`: files at the head commit); nothing read or embedded yet; `RunProgress.check_prompt_version` = v5 | — |
+| **D2. Load the documents** | `load_registered_documents()`: every document: entry, `SnapshotStore.load_document_review`(tenant, `DocumentKey(name)`), before any LLM call; no file read · `store_linked_documents()`: `store_linked_document()` for each, reads it at the base sha, `WebhookStorage.save_source_document`: `data/sources/{sha256}/{file` name}; all before any LLM call · `ingest_document()` with this `run_id`, `DocumentKey`(path, `RepositoryKey` from the payload's repository.id) and the `WebhookStorage` snapshot store (`entrypoints/api/dependencies.py` `get_webhook_storage()`): Flow A · `ingest_task_document()`: `ingest_snapshot()` as `DocumentKey('jira:{KEY}')`, no repository: the same document as prdrift ingest `--jira` | all prd: entries<br>each prd: entry: `ingest_repository_document()`<br>each document: entry → D2. Requirements in force<br>postgres: `load_document_review`(path + repository) → D2. Requirements in force<br>files: keeps no decisions: `choose_unapproved_requirements()`, every one with its quote in the PRD → D2. Requirements in force |
+| **D2. Requirements in force** | `choose_requirements_for_check()`: `review_requirements()` on the newest set; every requirement in force is checked (`RequirementReview`.checked); new ones wait, new readings and lost ones are told, ungrounded ones (quote not in the PRD) are never checked · `DocumentRequirements`: name, content hash, accepted requirements, version, `RequirementReview`, `is_approval_kept`, ungrounded | nothing accepted, or no quote in the PRD: not checked, both kinds shown → D3. Write the comment<br>no requirements: no `check_pr` call → D3. Write the comment<br>over the cap → D3. Check a very large PR |
+| **D3. Same check before?** | `make_check_cache_key()`: sha256 of tenant, snapshot content hash, requirement list (ids, texts, quotes), sha256 of the filtered diff, extraction and `check_pr` prompt versions, provider, model · `WebhookStorage.check_cache.load_check_result`(tenant, key) files: `data/check_cache/{key}.json`; postgres: UPDATE `check_cache` SET `last_used_at` ... RETURNING `check_result`; a damaged entry is logged and ignored · `replace_model_not_in_this_pr()` (entries saved before ADR-0024) | hit: 0 LLM calls<br>miss → D3. Check |
+| **D3. Check** | `check_pr()` with this `run_id`: Flow B, then save to the cache (postgres: INSERT ... ON CONFLICT DO UPDATE); `StorageWriteError` is logged, the paid result is still published | — |
+| **D3. Check a very large PR** | `RetrievedCodeCheck.check_requirements()`: first use makes the embedders (`ValueError`: 'not set up', no setting named), `chunk_pull_request()` of the kept files; `select_code()` (Code chunking section); per requirement: `format_chunks_as_diff()` in file order, `make_check_cache_key`(one requirement, `code_search_model`), cache or one `check_pr()` v5 call, saved; no chunks: MISSING, no call; only 'Text addressed to an AI reviewer' reports kept | — |
+| **D3. Unread files** | `unread_files.py` `mark_not_verified()` after the cache (ADR-0015): with dropped files that may hold the requirement (`file_kinds.py`: file type against category) or unlisted ones, MISSING → `NOT_VERIFIED`, the files named in the reason; over the cap also the kept files unreadable at the head (`add_dropped_files()`, reason `unreadable_at_head`) | — |
+| **D3. Write the comment** | `render_pull_request_comment()`: decision message, one section per PRD (how many accepted requirements were checked, statuses, folded 'Waiting for the PM': new with PRD sentence and flags, new readings, lost; 'Quote not in the PRD': the ungrounded ones), 'N secrets were masked' and the skipped secret stores (no values, no places), footer with the run's cost; over the cap: `RetrievedCodeCheck.close()` first (embedding ledger entries), the retrieved-code note, 'Not judged' under undocumented behaviour, check calls and cached answers after the cost | — |
+| **D3. Still the newest commit?** | `PlannedComment`(body, checked head); `DiffSource.get_pull_request_head_sha()`: the head now | — |
+| **D3. Publish** | `publish_planned_comment()`: load the stored comment of the PR (a failed read is a WARNING: the publisher searches for ours), `Publisher.publish_pull_request_comment`(body, result fingerprint, stored comment): same result → PATCH in place; changed → minimize the old one + POST a new one (ADR-0020); save the comment it is in now (a failed save is a WARNING); then the lock is released · INFO log with run id | — |
+| **D3. Save the run** | `save_run_record()`: `make_run_record()` from `RunProgress`; `RunHistory.save_run()`: `analysis_runs`, and for a published run `run_document_checks` + `requirement_statuses` (verbatim diff quote, no diff; `code_selection` over the cap), one transaction; file storage: nothing; `StorageWriteError`: WARNING | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 The route only verifies, drops repeats and answers 202 (NFR-1). The work runs after the answer in a
 worker thread of `BackgroundTasks`. `process_pull_request_event()` gets every dependency as a
 parameter, so a queue worker can call it later unchanged. It builds the whole comment first and
 publishes it in one step, so a failed run leaves the old comment as it was (ARCHITECTURE §8).
-
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    d_event(["signed pull_request or issue_comment delivery that passed the action filters;<br/>a comment must also be a PRDrift command from an OWNER, MEMBER or COLLABORATOR,<br/>otherwise 202 ignored, not recorded"])
-    d_closed(["signed pull_request delivery, action closed"]) --> d_merge["webhooks.py record_merge(): read_pull_request_merge();<br/>RunHistory.save_merge(): pull_request_merges, INSERT ... ON CONFLICT DO NOTHING;<br/>no delivery record, no check (ADR-0016)"]
-    d_merge -->|"closed without a merge, or file storage"| d_merge_ignored(["202 ignored with the reason"])
-    d_merge -->|"merged without merged_at or merge_commit_sha"| d_400
-    d_merge -->|"StorageWriteError"| d_storage_503
-    d_merge --> d_merge_done(["202 merge recorded, or duplicate"])
-    d_event -->|"no PRDRIFT_GITHUB_TOKEN"| d_503(["503, delivery not recorded"])
-    d_event -->|"X-GitHub-Delivery missing or over 100 characters"| d_400(["400"])
-    d_event --> d_dedupe["DeliveryLog.remember_delivery(tenant, id, event, action): claim as 'received'<br/>a new id, a 'failed' one, or a 'received' one not refreshed for 15 minutes (its run died);<br/>files: data/webhook_deliveries.jsonl, last 10 000, one threading.Lock, atomic rewrite, no await;<br/>postgres: INSERT ... ON CONFLICT DO UPDATE ... WHERE claimable RETURNING,<br/>no row back = duplicate, also after a restart or in a second process"]
-    d_dedupe -->|"'done', or 'received' less than 15 minutes ago"| d_dup(["202 duplicate, nothing runs"])
-    d_dedupe -->|"database not available (SQLAlchemyError),<br/>delivery file unusable (StorageWriteError)"| d_storage_503(["503 'storage is not available',<br/>delivery not recorded"])
-    d_dedupe --> d_accept(["202 accepted"])
-    d_dedupe --> d_task["BackgroundTasks: webhooks.py run_check_in_background()<br/>builds the LLM and GitHub clients, closes GitHub after the run"]
-    d_task -->|"a client cannot be built"| d_nostart(["ERROR log with delivery id and run id"])
-    d_task --> d_heartbeat["during the run: keep_delivery_fresh(): DeliveryLog.refresh_delivery()<br/>every 5 minutes on a daemon thread; StorageWriteError = WARNING"]
-    d_task --> d_finish["after the run: DeliveryLog.finish_delivery():<br/>'failed' for outcome failed or a client error, 'done' otherwise;<br/>StorageWriteError = WARNING, the row stays 'received' until stale"]
-    d_task --> d_lock["ingest_webhook.py process_pull_request_event():<br/>WebhookStorage.pull_request_lock.hold(tenant, repository id, PR number)<br/>around the whole run (ADR-0019); a second run of the PR waits here"]
-    d_lock -->|"waited over 30 minutes"| d_error
-    d_lock --> d_gate["decide_trigger() with default settings: no GitHub call"]
-    d_gate -->|"draft, comment that is not the command,<br/>author without access"| d_stop(["INFO log, nothing published"])
-    d_gate -->|"pull_request: base branch name from the payload"| d_base
-    d_gate -->|"issue_comment: payload has no commits"| d_change_first["DiffSource.get_pull_request_refs():<br/>PR JSON only, never too large"]
-    d_change_first --> d_base["DiffSource.get_branch_head_sha(), once per run:<br/>base sha = the base branch's last commit now, not the PR's base.sha"]
-    d_base -->|"any CodeHostError: no file read, the last comment stays"| d_error
-    d_base --> d_config["read_repository_config(): .prdrift.yml at the base sha;<br/>missing file gives defaults; parse_repository_config()"]
-    d_config -->|"RepositoryConfigError, or UnusableFileError for the file itself"| d_problem["render_problem_comment():<br/>one safe list line per problem, no LLM call"]
-    d_config --> d_gate2["decide_trigger() with the real settings"]
-    d_gate2 -->|"trigger switched off, or neither documents nor jira: in the config"| d_stop
-    d_gate2 -->|"/drift approve or /drift reject"| d_approve["requirement_decisions.py decide_from_comment(): the name must be in .prdrift.yml,<br/>or be jira:{KEY} of the branch's card (find_document_to_decide());<br/>load_document_review(), review_requirements(); no ids: every waiting one,<br/>ids: those of the newest version, but accepting one without a quote in the PRD is refused;<br/>save_requirement_decisions(comment author, 'pr_command')"]
-    d_approve -->|"not in the config, unknown id, reject without ids, file storage, no stored list<br/>(DecisionError): Nothing decided: {reason}, the check still runs"| d_change
-    d_approve -->|"decision message on top of the comment, also of a later problem comment;<br/>an id with this decision already is not stored again"| d_change
-    d_gate2 --> d_change["pull_request_diff.py read_pull_request_diff(), once per run (ADR-0015):<br/>no ignored_paths: get_pull_request_change(), parse_unified_diff(), filter_changed_files();<br/>406 or ignored_paths: get_pull_request_refs() + list_pull_request_files(), filter;<br/>both: assemble_unified_diff() of the kept files"]
-    d_change --> d_task_key["find_task_key(): a key of the jira: project<br/>at the start of CodeChange.head_ref"]
-    d_task_key -->|"key found: the card only, no documents entry"| d_card["load_task_snapshot(): TaskReader (jira.py read_jira_task()),<br/>build_task_snapshot(); before any LLM call"]
-    d_card -->|"no Jira login on the server (LinkedDocumentError), TaskNotFoundError (404),<br/>MissingDoneWhenError"| d_problem
-    d_card -->|"other TrackerError (401, 403, 429, 5xx, timeout, network):<br/>the last comment stays, run failed, delivery can be resent"| d_error
-    d_card -->|"other TrackerError after a decision stored in this run:<br/>JIRA_UNAVAILABLE_PROBLEM with the decision, no Jira text"| d_problem
-    d_card --> d_task_ingest["ingest_task_document(): ingest_snapshot() as DocumentKey('jira:{KEY}'),<br/>no repository: the same document as prdrift ingest --jira"]
-    d_task_ingest --> d_choose
-    d_task_key -->|"no key, or no jira: in the config: Jira never called"| d_link["find_linked_documents(): changed files against .prdrift.yml"]
-    d_link -->|"none"| d_stop
-    d_link -->|"none, after a decision command"| d_approval_only(["render_decision_comment(): the answer only"])
-    d_approval_only --> d_head
-    d_link -->|"every file dropped by ignored_paths or the noise filter<br/>(NothingToCheckError): no LLM call"| d_problem
-    d_link -->|"filtered diff over 200 000 characters (check_pr.py MAX_DIFF_CHARACTERS):<br/>no filter_diff() on it"| d_retrieved["retrieved_code.py RetrievedCodeCheck(WebhookStorage.code_search, kept files,<br/>make_head_file_reader(): files at the head commit); nothing read or embedded yet;<br/>RunProgress.check_prompt_version = v5"]
-    d_retrieved -->|"only secret-store files (OnlySecretStoresError): no LLM call"| d_problem
-    d_retrieved --> d_registered
-    d_link --> d_secret["filter_diff() once per run, after the size limit (PRD NFR-6);<br/>RunProgress.note_secret_filter(): counts per kind"]
-    d_secret -->|"only secret-store files (OnlySecretStoresError): no LLM call"| d_problem
-    d_secret --> d_registered["load_registered_documents(): every document: entry,<br/>SnapshotStore.load_document_review(tenant, DocumentKey(name)),<br/>before any LLM call; no file read"]
-    d_registered -->|"unknown name (LinkedDocumentError)"| d_problem
-    d_registered -->|"all prd: entries"| d_source["store_linked_documents(): store_linked_document() for each,<br/>reads it at the base sha, WebhookStorage.save_source_document:<br/>data/sources/{sha256}/{file name}; all before any LLM call"]
-    d_source -->|"not .md, not in the base branch at the base sha, or empty"| d_problem
-    d_source -->|"over 1 MB, not UTF-8 or not a file (UnusableFileError)"| d_problem
-    d_source -->|"setup, temporary or broken answer (other CodeHostError)"| d_error
-    d_source -->|"each prd: entry: ingest_repository_document()"| d_ingest["ingest_document() with this run_id, DocumentKey(path, RepositoryKey from<br/>the payload's repository.id) and the WebhookStorage snapshot store<br/>(entrypoints/api/dependencies.py get_webhook_storage()): Flow A"]
-    d_registered -->|"each document: entry"| d_choose
-    d_ingest -->|"postgres: load_document_review(path + repository)"| d_choose["choose_requirements_for_check():<br/>review_requirements() on the newest set; every requirement in force is checked<br/>(RequirementReview.checked); new ones wait, new readings and lost ones are told,<br/>ungrounded ones (quote not in the PRD) are never checked"]
-    d_ingest -->|"files: keeps no decisions: choose_unapproved_requirements(),<br/>every one with its quote in the PRD"| d_requirements
-    d_choose --> d_requirements["DocumentRequirements: name, content hash, accepted requirements,<br/>version, RequirementReview, is_approval_kept, ungrounded"]
-    d_requirements -->|"nothing accepted, or no quote in the PRD: not checked, both kinds shown"| d_render
-    d_requirements -->|"no requirements: no check_pr call"| d_render
-    d_requirements -->|"over the cap"| d_retrieved_check["RetrievedCodeCheck.check_requirements(): first use makes the embedders<br/>(ValueError: 'not set up', no setting named), chunk_pull_request() of the kept files;<br/>select_code() (Code chunking section); per requirement: format_chunks_as_diff() in file order,<br/>make_check_cache_key(one requirement, code_search_model), cache or one check_pr() v5 call, saved;<br/>no chunks: MISSING, no call; only 'Text addressed to an AI reviewer' reports kept"]
-    d_retrieved_check --> d_unread
-    d_retrieved_check -->|"CodeSearchError (Cloudflare down or allowance used up, Voyage, rewrite call)"| d_search_failed["render_problem_comment(): our own reason (CodeSearchError.public_reason) + '/drift check',<br/>the provider's text only in the log;<br/>PlannedComment.is_failure: outcome failed, RunProgress.error_type"]
-    d_search_failed --> d_head
-    d_requirements --> d_key["make_check_cache_key(): sha256 of tenant, snapshot content hash,<br/>requirement list (ids, texts, quotes), sha256 of the filtered diff,<br/>extraction and check_pr prompt versions, provider, model"]
-    d_key --> d_cache["WebhookStorage.check_cache.load_check_result(tenant, key)<br/>files: data/check_cache/{key}.json; postgres: UPDATE check_cache<br/>SET last_used_at ... RETURNING check_result;<br/>a damaged entry is logged and ignored"]
-    d_cache -->|"hit: 0 LLM calls"| d_hit["replace_model_not_in_this_pr()<br/>(entries saved before ADR-0024)"]
-    d_hit --> d_unread
-    d_cache -->|"miss"| d_check["check_pr() with this run_id: Flow B, then save to the cache<br/>(postgres: INSERT ... ON CONFLICT DO UPDATE);<br/>StorageWriteError is logged, the paid result is still published"]
-    d_check --> d_unread["unread_files.py mark_not_verified() after the cache (ADR-0015):<br/>with dropped files that may hold the requirement (file_kinds.py: file type against category)<br/>or unlisted ones, MISSING → NOT_VERIFIED, the files named in the reason;<br/>over the cap also the kept files unreadable at the head (add_dropped_files(), reason unreadable_at_head)"]
-    d_unread --> d_render["render_pull_request_comment():<br/>decision message, one section per PRD (how many accepted requirements were checked,<br/>statuses, folded 'Waiting for the PM': new with PRD sentence and flags, new readings, lost;<br/>'Quote not in the PRD': the ungrounded ones),<br/>'N secrets were masked' and the skipped secret stores (no values, no places), footer with the run's cost;<br/>over the cap: RetrievedCodeCheck.close() first (embedding ledger entries), the retrieved-code note,<br/>'Not judged' under undocumented behaviour, check calls and cached answers after the cost"]
-    d_render --> d_head["PlannedComment(body, checked head);<br/>DiffSource.get_pull_request_head_sha(): the head now"]
-    d_problem --> d_head
-    d_head -->|"head moved during the check"| d_stale(["INFO log, no result published:<br/>the waiting run of the new head publishes;<br/>after a decision command: publish_decision_answer()"])
-    d_head --> d_publish["publish_planned_comment(): load the stored comment of the PR<br/>(a failed read is a WARNING: the publisher searches for ours),<br/>Publisher.publish_pull_request_comment(body, result fingerprint, stored comment):<br/>same result → PATCH in place; changed → minimize the old one + POST a new one (ADR-0020);<br/>save the comment it is in now (a failed save is a WARNING); then the lock is released"]
-    d_publish --> d_done(["INFO log with run id"])
-    d_done --> d_record["save_run_record(): make_run_record() from RunProgress;<br/>RunHistory.save_run(): analysis_runs, and for a published run run_document_checks<br/>+ requirement_statuses (verbatim diff quote, no diff; code_selection over the cap), one transaction;<br/>file storage: nothing; StorageWriteError: WARNING"]
-    d_stale --> d_record
-    d_error --> d_record
-    d_config -->|"any other error"| d_error(["ERROR log with run id, repository and PR number;<br/>no result published; after a decision command: publish_decision_answer(),<br/>still under the lock (not when the wait for the lock runs out)"])
-    d_check -->|"any other error"| d_error
-    d_publish -->|"any other error"| d_publish_error(["ERROR log, nothing published, no second try:<br/>after a decision command its author gets no answer;<br/>a stored decision still counts"])
-    d_publish_error --> d_record
-```
 
 Only a run that reaches a comment, a stale head or an error writes a record: the outcome is
 `published` (also the answer to a decision command on a PR that no PRD covers), `problem_comment`, `skipped` or `failed` with
@@ -382,7 +485,63 @@ The per-PR lock is the third protection: two different deliveries of one PR (a p
 comment, or an older head would overwrite a newer one. Under the lock the second run finds the
 first run's cache entry and comment; the head read just before publishing stops a stale result.
 
+</details>
+
 ## GitHub adapter (`adapters/vcs/github.py`, PRD F-14)
+
+`GitHubClient` reads a pull request and keeps one visible PRDrift comment in it. The diagram shows the comment.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart TD
+    v_body(["The new comment text"]) --> v_known["Do we know our<br/>earlier comment?"]
+    v_known -->|"no"| v_search["Search the conversation<br/>for it"]
+    v_known -->|"yes"| v_same["Same result<br/>as before?"]
+    v_search -->|"found"| v_same
+    v_search -->|"not found"| v_new["Add a new comment"]
+    v_same -->|"yes"| v_edit["Edit it in place:<br/>nobody is notified"]
+    v_same -->|"no"| v_fold["Fold it as outdated"]
+    v_fold --> v_new
+    v_edit --> v_result(["Remember the comment"])
+    v_new --> v_result
+```
+
+<details>
+<summary>When it goes another way (8 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Read a PR with its diff | bad name or number | `ValueError`, no request sent |
+| Read a PR with its diff | 406 | `DiffTooLargeError`: the caller assembles the diff from the file list (ADR-0015) |
+| Publish: search for it | 3000 read, no marker | `CodeHostError`: nothing published, ERROR log |
+| Read a PR with its diff | 401 or 404 | `CodeHostSetupError`: names the repository, not the token |
+| Read a PR with its diff | any 429; 403 with x-ratelimit-remaining 0, retry-after or 'rate limit' in the message | `CodeHostTemporaryError` with `retry_at` (UTC): retry-after first, then the hourly reset; None when GitHub gives no time |
+| Read a PR with its diff | 5xx, timeout, network error | `CodeHostTemporaryError`, `retry_at` None |
+| Read a PR with its diff | 403 otherwise | `CodeHostSetupError`: check the token's permissions |
+| Read a PR with its diff | any other 4xx | `CodeHostError` with GitHub's message |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Caller** | caller: Flow D | `get_pull_request_change`(repository, number) → Read a PR with its diff<br>`get_pull_request_refs`(repository, number) → Read only the branches<br>`list_pull_request_files`(repository, number) → List the changed files<br>`publish_pull_request_comment`(repository, number, body, `result_fingerprint`, `stored_comment`) → Publish: known comment? |
+| **Read a PR with its diff** | `check_repository()`: `owner/repo` only; `check_pull_request_number()`: 1 or more · GET `/repos/{r}/pulls/{n}` (JSON): base ref + sha, head ref + sha · same path, Accept: `application/vnd.github.diff` · GET `/pulls/{n}/files`, 100 per page, until a short page or 3000 files · `CodeChange`: base and head ref, `head_sha`, `changed_files`, diff | — |
+| **Read only the branches** | same checks; GET `/repos/{r}/pulls/{n}` (JSON) only: `PullRequestRefs`: base and head ref, `head_sha` | — |
+| **List the changed files** | same checks; GET `/repos/{r}/pulls/{n}` (JSON): `changed_files` = the PR's file count · GET `/pulls/{n}/files`, 100 per page, until a short page or 3000 files · `convert_listed_file()`: status → `change_kind`, patch: `remove_windows_line_ends()`, → `changed_line_ranges`; no patch + 0 changes: binary, or read in full for renamed / copied / changed and an empty file (sha = `EMPTY_FILE_SHA`); copied: no `previous_path`; no patch + changes: patch None (not read) · `PullRequestFiles`: `changed_files`, `total_file_count` (WARNING when above the listed files) | — |
+| **Publish: known comment?** | body must hold the marker &lt;!-- prdrift --&gt;, else `ValueError` · `publish_on_comment`(stored comment) | stored comment<br>none stored → Publish: search for it<br>same fingerprint → Publish: edit in place<br>changed fingerprint → Publish: fold as outdated |
+| **Publish: search for it** | GET /user once: the token's own login · GET `/issues/{n}/comments`, 100 per page: newest comment by our login with the marker, its fingerprint from its body · `publish_on_comment`(found comment): the same three ways | found<br>none, or the marker only in other users' comments → Publish: new comment |
+| **Publish: edit in place** | PATCH `/issues/comments/{id}` (no comment list read) | 404: the comment was deleted → Publish: search for it |
+| **Publish: fold as outdated** | POST /graphql minimizeComment(`node_id`, OUTDATED); an errors list with HTTP 200 is a failure | ok → Publish: new comment<br>failed: WARNING → Publish: edit in place |
+| **Publish: new comment** | POST `/issues/{n}/comments` | — |
+| **Publish: result** | `PullRequestComment`: id, `node_id`, fingerprint; Flow D stores it | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 `GitHubClient(token)` implements two ports: `DiffSource` (`application/diff_source.py`) and
 `Publisher` (`application/publisher.py`); Flow D calls it.
@@ -396,44 +555,6 @@ same JSON for both branch names and the head commit. `get_branch_head_sha()` rea
 `GET /repos/{r}/git/ref/heads/{branch}`: Flow D reads the config and the PRDs at that commit, because
 the PR's `base.sha` can be older than the base branch. `list_pull_request_files()` asks no diff, so a `406` cannot
 stop it; `read_pull_request_diff()` calls both when it assembles the diff (ADR-0015).
-
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    v_caller(["caller: Flow D"])
-    v_caller -->|"get_pull_request_change(repository, number)"| v_check["check_repository(): owner/repo only;<br/>check_pull_request_number(): 1 or more"]
-    v_check -->|"bad name or number"| v_value(["ValueError, no request sent"])
-    v_check --> v_pr["GET /repos/{r}/pulls/{n} (JSON):<br/>base ref + sha, head ref + sha"]
-    v_pr --> v_diff["same path, Accept: application/vnd.github.diff"]
-    v_diff -->|"406"| v_large(["DiffTooLargeError: the caller assembles the diff<br/>from the file list (ADR-0015)"])
-    v_diff --> v_files["GET /pulls/{n}/files, 100 per page,<br/>until a short page or 3000 files"]
-    v_files --> v_change(["CodeChange: base and head ref, head_sha, changed_files, diff"])
-    v_caller -->|"get_pull_request_refs(repository, number)"| v_refs(["same checks; GET /repos/{r}/pulls/{n} (JSON) only:<br/>PullRequestRefs: base and head ref, head_sha"])
-    v_caller -->|"list_pull_request_files(repository, number)"| v_list_pr["same checks; GET /repos/{r}/pulls/{n} (JSON):<br/>changed_files = the PR's file count"]
-    v_list_pr --> v_list_files["GET /pulls/{n}/files, 100 per page,<br/>until a short page or 3000 files"]
-    v_list_files --> v_convert["convert_listed_file(): status → change_kind,<br/>patch: remove_windows_line_ends(), → changed_line_ranges;<br/>no patch + 0 changes: binary, or read in full<br/>for renamed / copied / changed and an empty file<br/>(sha = EMPTY_FILE_SHA); copied: no previous_path;<br/>no patch + changes: patch None (not read)"]
-    v_convert --> v_listed(["PullRequestFiles: changed_files,<br/>total_file_count (WARNING when above the listed files)"])
-    v_caller -->|"publish_pull_request_comment(repository, number, body,<br/>result_fingerprint, stored_comment)"| v_marker["body must hold the marker<br/>&lt;!-- prdrift --&gt;, else ValueError"]
-    v_marker -->|"stored comment"| v_on["publish_on_comment(stored comment)"]
-    v_marker -->|"none stored"| v_user["GET /user once: the token's own login"]
-    v_on -->|"same fingerprint"| v_patch["PATCH /issues/comments/{id}<br/>(no comment list read)"]
-    v_on -->|"changed fingerprint"| v_minimize["POST /graphql minimizeComment(node_id, OUTDATED);<br/>an errors list with HTTP 200 is a failure"]
-    v_minimize -->|"ok"| v_post["POST /issues/{n}/comments"]
-    v_minimize -->|"failed: WARNING"| v_patch
-    v_patch -->|"404: the comment was deleted"| v_user
-    v_user --> v_comments["GET /issues/{n}/comments, 100 per page:<br/>newest comment by our login with the marker,<br/>its fingerprint from its body"]
-    v_comments -->|"found"| v_on2["publish_on_comment(found comment):<br/>the same three ways"]
-    v_comments -->|"none, or the marker only in other users' comments"| v_post
-    v_comments -->|"3000 read, no marker"| v_limit(["CodeHostError: nothing published, ERROR log"])
-    v_patch --> v_result(["PullRequestComment: id, node_id, fingerprint;<br/>Flow D stores it"])
-    v_post --> v_result
-    v_on2 --> v_result
-    v_pr -->|"401 or 404"| v_setup(["CodeHostSetupError: names the repository, not the token"])
-    v_pr -->|"any 429; 403 with x-ratelimit-remaining 0, retry-after<br/>or 'rate limit' in the message"| v_temp(["CodeHostTemporaryError with retry_at (UTC):<br/>retry-after first, then the hourly reset;<br/>None when GitHub gives no time"])
-    v_pr -->|"5xx, timeout, network error"| v_temp2(["CodeHostTemporaryError, retry_at None"])
-    v_pr -->|"403 otherwise"| v_perm(["CodeHostSetupError: check the token's permissions"])
-    v_pr -->|"any other 4xx"| v_other(["CodeHostError with GitHub's message"])
-```
 
 The same error mapping (`raise_for_error_status()`) covers every request in the diagram, not only
 the first one. The comment body comes from `render_pull_request_comment(document_checks, head_sha,
@@ -452,35 +573,55 @@ run_id, provider, model, cost_usd)` in `domain/pull_request_comment.py`, or from
 | Model text (reason, evidence, behaviour), PRD path, problem text | marker removed (repeated until none is left), `\` doubled, `<` `>` as `&lt;` `&gt;`, Markdown marks (square brackets, `!`, the backtick, `*`, `_`, `~`) with a backslash (no links, images or bold; a bare URL is still linked by GitHub), `@` + zero-width space; in a cell `\|` escaped and new lines as `<br>`; a list item is one line, and a leading `#`, `+`, `-` or `1.` is escaped |
 | Size | the part above the footer is cut so the whole comment fits 60 000 characters, with a note naming the run (GitHub's limit is 65 536) |
 
+</details>
+
 ## Linking and triggers (`application/triggers.py`, `application/link_pull_request.py`, PRD F-06, F-12)
 
-Flow D calls them. The config and
-the PRD are read from the base branch's last commit, because the PR branch is written by the PR author.
+Which events start a check, and which documents a pull request is checked against. The settings come from the base branch, because the author of a pull request writes its own branch.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
-flowchart TD
-    t_event(["PullRequestEvent or IssueCommentEvent"])
-    t_event -->|"decide_trigger(event, repository_config)"| t_kind["event type"]
-    t_kind -->|"pull_request"| t_pr["action is opened, synchronize, reopened<br/>or ready_for_review; on_pull_request is on; not a draft"]
-    t_kind -->|"issue_comment"| t_comment["action is created; the issue is a PR; first line is /drift check<br/>(case and outer spaces ignored);<br/>or /drift approve or /drift reject with a document name, at most 4,000 characters;<br/>comment_command is on; author is OWNER, MEMBER or COLLABORATOR"]
-    t_pr -->|"all true"| t_start_pr(["Trigger.PULL_REQUEST"])
-    t_comment -->|"all true"| t_start_comment(["Trigger.COMMENT_COMMAND"])
-    t_pr -->|"first failed condition"| t_skip(["None + INFO log with the reason;<br/>the comment text is never logged"])
-    t_comment -->|"first failed condition"| t_skip
-    t_file["GitHubClient.get_file_text(repository, path, base sha):<br/>GET /repos/{r}/contents/{path}?ref=sha, base64 to text"]
-    t_file -->|"404"| t_none(["None: the file is not in that commit"])
-    t_file -->|"not a file, over 1 MB, not UTF-8,<br/>or a path check_repository_path() refuses (no request)"| t_unusable(["UnusableFileError with a clear message:<br/>a problem comment"])
-    t_file -->|"no or broken base64 from GitHub"| t_error(["CodeHostError with a clear message:<br/>log only"])
-    t_file -->|".prdrift.yml text"| t_parse["config.parse_repository_config(text, file_name):<br/>size, aliases, nesting, duplicate keys, field checks"]
-    t_parse --> t_config(["RepositoryConfig"])
-    t_config -->|"find_task_key(repository_config, head branch)"| t_key["jira: project set, and the branch is {project}-{n}<br/>or starts with {project}-{n}-; n has no leading zero"]
-    t_key -->|"yes"| t_task(["'DRIFT-41': the PR is checked against that card only"])
-    t_key -->|"no"| t_no_task(["None: the documents below"])
-    t_config -->|"find_linked_documents(repository_config, changed_files)"| t_drop["drop files matching ignored_paths"]
-    t_drop --> t_match["keep documents whose paths match a remaining file<br/>(matches_any_pattern(): PurePosixPath.full_match)"]
-    t_match --> t_documents(["list of DocumentMapping, in config order; empty when none"])
+flowchart LR
+    t_event(["Event"]) --> t_rules["Right action, switched on,<br/>author has access?"]
+    t_rules -->|"no"| t_skip(["No check"])
+    t_rules -->|"yes"| t_key["Does the branch start with a card key<br/>of the configured Jira project?"]
+    t_key -->|"yes"| t_card(["That card only"])
+    t_key -->|"no"| t_docs(["Documents whose paths<br/>match the changed files"])
 ```
+
+<details>
+<summary>When it goes another way (5 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Conditions for a pull request | first failed condition | None + INFO log with the reason; the comment text is never logged |
+| Conditions for a comment | first failed condition | None + INFO log with the reason; the comment text is never logged |
+| Read a file of the base branch | 404 | None: the file is not in that commit |
+| Read a file of the base branch | not a file, over 1 MB, not UTF-8, or a path `check_repository_path()` refuses (no request) | `UnusableFileError` with a clear message: a problem comment |
+| Read a file of the base branch | no or broken base64 from GitHub | `CodeHostError` with a clear message: log only |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Event** | `PullRequestEvent` or `IssueCommentEvent` · event type | `decide_trigger`(event, `repository_config`)<br>`pull_request` → Conditions for a pull request<br>`issue_comment` → Conditions for a comment |
+| **Conditions for a pull request** | action is opened, synchronize, reopened or `ready_for_review`; `on_pull_request` is on; not a draft · `Trigger.PULL_REQUEST` | all true |
+| **Conditions for a comment** | action is created; the issue is a PR; first line is `/drift check` (case and outer spaces ignored); or `/drift approve` or `/drift reject` with a document name, at most 4,000 characters; `comment_command` is on; author is OWNER, MEMBER or COLLABORATOR · `Trigger.COMMENT_COMMAND` | all true |
+| **Read a file of the base branch** | `GitHubClient.get_file_text`(repository, path, base sha): GET `/repos/{r}/contents/{path}`?ref=sha, base64 to text | `.prdrift.yml` text → Read the settings |
+| **Read the settings** | `config.parse_repository_config`(text, `file_name`): size, aliases, nesting, duplicate keys, field checks · `RepositoryConfig` | `find_task_key`(`repository_config`, head branch) → Card key in the branch name<br>`find_linked_documents`(`repository_config`, `changed_files`) → Documents by paths |
+| **Card key in the branch name** | jira: project set, and the branch is {project}-{n} or starts with {project}-{n}-; n has no leading zero · 'DRIFT-41': the PR is checked against that card only · None: the documents below | yes<br>no |
+| **Documents by paths** | drop files matching `ignored_paths` · keep documents whose paths match a remaining file (`matches_any_pattern()`: `PurePosixPath.full_match`) · list of `DocumentMapping`, in config order; empty when none | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
+
+Flow D calls them. The config and
+the PRD are read from the base branch's last commit, because the PR branch is written by the PR author.
 
 Patterns are limited when the config is checked, because a glob becomes a regular expression that
 cannot be stopped: at most 3 wildcards and 2 `**` per pattern, 100 patterns per config; `\` and a
@@ -488,6 +629,8 @@ trailing `/` are refused, because such a pattern would silently match nothing.
 
 `config.load_repository_config(path)` is now a thin wrapper for the CLI: it handles a missing file, a
 folder, the size on disk and the text encoding, then calls `parse_repository_config()`.
+
+</details>
 
 ## Prompt assembly (`prompt_loader.py`, PRD F-17)
 
@@ -504,30 +647,102 @@ Callers: `extract_requirements()` (`document`) and `check_pr()` (`requirements`,
 
 ## Accounting (every LLM call)
 
-`extract_requirements()` and `check_pr()` never call a client directly: they pass the prompt and
-their Pydantic model to `ask_with_accounting()`. The ledger keeps facts only, never prompt or answer
-text (ADR-0003 §1, §7).
+No model is called without a line in the ledger: tokens, price and time, never the text of a prompt or an answer.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart TD
-    g_caller(["extract_requirements() or check_pr()<br/>prompt, response model, prompt name and version, run_id,<br/>run_entries (required: the run's list in memory)"])
-    g_caller --> g_price["domain/cost.py<br/>check_price_is_known()"]
-    g_price -->|"paid model without a price"| g_noprice(["ValueError before any call"])
-    g_price --> g_call["LLMClient.ask_for_json()<br/>see LLM clients"]
-    g_call --> g_validate["response_model.model_validate_json()<br/>domain/models.py"]
-    g_call -->|"LLMProviderError (incl. LLMTimeoutError), LLMResponseError"| g_line
-    g_validate -->|"ValidationError"| g_line
-    g_validate -->|"valid"| g_line["application/accounting.py LedgerEntry<br/>tokens, cache tokens, ms, cost_usd, ok, error_type,<br/>model_version, input_hash, tenant_id, stop_reason"]
-    g_line --> g_cost["domain/cost.py<br/>compute_cost_usd(): None for free providers"]
-    g_line --> g_memory(["run_entries.append(), before the ledger write and<br/>for failed calls too; the caller sums the list<br/>for the run's cost (footer, CLI, API)"])
-    g_line --> g_file(["Ledger.append_entry(): JsonLinesLedger: data/ledger.jsonl, one JSON line per call<br/>(a required argument: no ledger = TypeError); read_ledger() reads it back,<br/>skips a broken line with a WARNING;<br/>PostgresLedger: one INSERT into llm_calls"])
-    g_line -->|"write fails: StorageWriteError<br/>(OSError, SQLAlchemyError, run id not a UUID,<br/>input hash not a sha256)"| g_lost(["ERROR log with the whole entry;<br/>the answer or the original error still goes on"])
-    g_file -->|"failed call"| g_raise(["the same exception reaches the caller"])
-    g_file -->|"ok"| g_result(["validated ExtractionResult or CheckResult"])
+    g_call(["Prompt and the<br/>expected answer form"]) --> g_price["Is the price<br/>known?"]
+    g_price --> g_ask["Ask the model"]
+    g_ask --> g_valid["Does the answer<br/>fit the form?"]
+    g_valid --> g_line["Write a ledger line,<br/>also for a failed call"]
+    g_line --> g_result(["The answer<br/>or the error"])
 ```
 
+<details>
+<summary>When it goes another way (3 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Known price? | paid model without a price | `ValueError` before any call |
+| Ledger line | write fails: `StorageWriteError` (OSError, SQLAlchemyError, run id not a UUID, input hash not a sha256) | ERROR log with the whole entry; the answer or the original error still goes on |
+| Ledger line | failed call | the same exception reaches the caller |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Input** | `extract_requirements()` or `check_pr()` prompt, response model, prompt name and version, `run_id`, `run_entries` (required: the run's list in memory) | — |
+| **Known price?** | `domain/cost.py` `check_price_is_known()` | — |
+| **Ask the model** | `LLMClient.ask_for_json()` see LLM clients | LLMProviderError (incl. LLMTimeoutError), LLMResponseError → Ledger line |
+| **Check the answer** | `response_model.model_validate_json()` `domain/models.py` | `ValidationError` → Ledger line<br>valid → Ledger line |
+| **Ledger line** | `application/accounting.py` `LedgerEntry` tokens, cache tokens, ms, `cost_usd`, ok, `error_type`, `model_version`, `input_hash`, `tenant_id`, `stop_reason` · `domain/cost.py` `compute_cost_usd()`: None for free providers · `run_entries.append()`, before the ledger write and for failed calls too; the caller sums the list for the run's cost (footer, CLI, API) · `Ledger.append_entry()`: `JsonLinesLedger`: `data/ledger.jsonl`, one JSON line per call (a required argument: no ledger = `TypeError`); `read_ledger()` reads it back, skips a broken line with a WARNING; `PostgresLedger`: one INSERT into `llm_calls` | ok → Result |
+| **Result** | validated `ExtractionResult` or `CheckResult` | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
+
+`extract_requirements()` and `check_pr()` never call a client directly: they pass the prompt and
+their Pydantic model to `ask_with_accounting()`. The ledger keeps facts only, never prompt or answer
+text (ADR-0003 §1, §7).
+
+</details>
+
 ## LLM clients (used by the accounting wrapper)
+
+One interface, three clients, five provider names.
+
+```mermaid
+%%{init: {'theme': 'dark'}}%%
+flowchart LR
+    l_name(["Provider name"]) --> l_factory["Build the client"]
+    l_factory --> l_ollama["Ollama client"]
+    l_factory --> l_compat["OpenAI-compatible client:<br/>Cloudflare, Groq, Ollama"]
+    l_factory --> l_claude["Anthropic client"]
+    l_ollama --> l_answer(["Text, tokens, time<br/>and stop reason"])
+    l_compat --> l_answer
+    l_claude --> l_answer
+```
+
+<details>
+<summary>When it goes another way (10 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Build the client | unknown provider, no API key, bad timeout | `ValueError` before any call |
+| Ollama client | stop reason length or window 95% full | LLMResponseError with the answer: cut off, trimmed prompt, refusal or broken schema |
+| OpenAI-compatible client | finish reason length; Groq 400 `json_validate_failed`; Cloudflare JSON Mode couldn't be met | LLMResponseError with the answer: cut off, trimmed prompt, refusal or broken schema |
+| Anthropic client | `max_tokens`, context window, refusal, `schema_enforcement_failed` | LLMResponseError with the answer: cut off, trimmed prompt, refusal or broken schema |
+| Ollama client | SDK error, server down | LLMProviderError: `status_code`, `is_temporary` for 429 and 5xx, `retry_after_seconds` from the header |
+| OpenAI-compatible client | SDK error after its 1 retry | LLMProviderError: `status_code`, `is_temporary` for 429 and 5xx, `retry_after_seconds` from the header |
+| Anthropic client | SDK error after its 1 retry | LLMProviderError: `status_code`, `is_temporary` for 429 and 5xx, `retry_after_seconds` from the header |
+| Ollama client | httpx connect or read timeout, no retry | LLMTimeoutError (an LLMProviderError): always temporary, `waited_seconds`, 'try again later or pick another provider' |
+| OpenAI-compatible client | APITimeoutError: at most about 2 x timeout | LLMTimeoutError (an LLMProviderError): always temporary, `waited_seconds`, 'try again later or pick another provider' |
+| Anthropic client | APITimeoutError: at most about 2 x timeout | LLMTimeoutError (an LLMProviderError): always temporary, `waited_seconds`, 'try again later or pick another provider' |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Settings** | `PRDRIFT_LLM_PROVIDER`, default cloudflare `config.py` reads it, the factory checks it · `PRDRIFT_LLM_TIMEOUT_SECONDS`, default 300 `config.read_llm_timeout_seconds()` checks it; connect limit `LLM_CONNECT_TIMEOUT_SECONDS` = 10 | one timeout for every client → Build the client |
+| **Build the client** | `adapters/llm/factory.py` `make_llm_client`(provider, model) `DEFAULT_MODELS` = the provider list · `cli.py` timeout hint | `list_ready_providers()`: every variable in `API_KEY_VARIABLES` set<br>ollama → Ollama client<br>ollama-openai, groq, cloudflare → OpenAI-compatible client<br>anthropic, `ANTHROPIC_API_KEY` → Anthropic client |
+| **Ollama client** | `adapters/llm/ollama_client.py` `OllamaClient`: format=schema, `num_ctx` · Ollama: localhost:11434 | — |
+| **OpenAI-compatible client** | `adapters/llm/openai_compat.py` `OpenAICompatibleClient`: `response_format`, answer limit `MAX_ANSWER_TOKENS` = 16000, groq 6000 (free tier 8000 tokens a minute) (`max_completion_tokens`; `max_tokens` for ollama-openai) · Ollama /v1, api.groq.com or `api.cloudflare.com/.../accounts/{account_id}/ai/v1` | — |
+| **Anthropic client** | `adapters/llm/anthropic_client.py` `AnthropicClient`: `output_config` `json_schema`, schema via `anthropic.transform_schema()` · api.anthropic.com | text block, not the thinking block → Answer |
+| **Answer** | `adapters/llm/json_text.py` `strip_code_fence()` · `application/llm_client.py` LLMAnswer: text, tokens, `duration_ms`, `stop_reason` · `adapters/llm/call_log.py` `log_llm_call()`: one DEBUG line per call, before the stop checks | — |
+
+</details>
+
+<details>
+<summary>Notes</summary>
 
 Every entry point builds one client with `make_llm_client(provider, model)` and passes it down: `cli.py`
 from `--provider` / `--model`, `checks.py` per request, the webhook per background run, and
@@ -536,197 +751,229 @@ from `--provider` / `--model`, `checks.py` per request, the webhook per backgrou
 client classes name the port explicitly (`class AnthropicClient(LLMClient)`); test fakes match it by
 shape only (`typing.Protocol`).
 
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart TD
-    l_env(["PRDRIFT_LLM_PROVIDER, default cloudflare<br/>config.py reads it, the factory checks it"])
-    l_env --> l_factory["adapters/llm/factory.py<br/>make_llm_client(provider, model)<br/>DEFAULT_MODELS = the provider list"]
-    l_timeout_env(["PRDRIFT_LLM_TIMEOUT_SECONDS, default 300<br/>config.read_llm_timeout_seconds() checks it;<br/>connect limit LLM_CONNECT_TIMEOUT_SECONDS = 10"])
-    l_timeout_env -->|"one timeout for every client"| l_factory
-    l_factory -.->|"list_ready_providers(): every variable in API_KEY_VARIABLES set"| l_ready(["cli.py timeout hint"])
-    l_factory -->|"unknown provider, no API key, bad timeout"| l_err(["ValueError before any call"])
-    l_factory -->|"ollama"| l_native["adapters/llm/ollama_client.py<br/>OllamaClient: format=schema, num_ctx"]
-    l_factory -->|"ollama-openai, groq, cloudflare"| l_compat["adapters/llm/openai_compat.py<br/>OpenAICompatibleClient: response_format,<br/>answer limit MAX_ANSWER_TOKENS = 16000, groq 6000 (free tier 8000 tokens a minute)<br/>(max_completion_tokens; max_tokens for ollama-openai)"]
-    l_factory -->|"anthropic, ANTHROPIC_API_KEY"| l_claude["adapters/llm/anthropic_client.py<br/>AnthropicClient: output_config json_schema,<br/>schema via anthropic.transform_schema()"]
-    l_native --> l_ollama(["Ollama: localhost:11434"])
-    l_compat --> l_ollama2(["Ollama /v1, api.groq.com or<br/>api.cloudflare.com/.../accounts/{account_id}/ai/v1"])
-    l_claude --> l_anthropic(["api.anthropic.com"])
-    l_native --> l_fence["adapters/llm/json_text.py<br/>strip_code_fence()"]
-    l_compat --> l_fence
-    l_native -->|"stop reason length or window 95% full"| l_cut(["LLMResponseError with the answer:<br/>cut off, trimmed prompt, refusal or broken schema"])
-    l_compat -->|"finish reason length;<br/>Groq 400 json_validate_failed;<br/>Cloudflare JSON Mode couldn't be met"| l_cut
-    l_claude -->|"max_tokens, context window, refusal,<br/>schema_enforcement_failed"| l_cut
-    l_native -->|"SDK error, server down"| l_provider(["LLMProviderError: status_code,<br/>is_temporary for 429 and 5xx,<br/>retry_after_seconds from the header"])
-    l_compat -->|"SDK error after its 1 retry"| l_provider
-    l_claude -->|"SDK error after its 1 retry"| l_provider
-    l_native -->|"httpx connect or read timeout, no retry"| l_slow(["LLMTimeoutError (an LLMProviderError):<br/>always temporary, waited_seconds,<br/>'try again later or pick another provider'"])
-    l_compat -->|"APITimeoutError: at most about 2 x timeout"| l_slow
-    l_claude -->|"APITimeoutError: at most about 2 x timeout"| l_slow
-    l_fence --> l_answer(["application/llm_client.py LLMAnswer:<br/>text, tokens, duration_ms, stop_reason"])
-    l_claude -->|"text block, not the thinking block"| l_answer
-    l_answer --> l_log(["adapters/llm/call_log.py log_llm_call():<br/>one DEBUG line per call, before the stop checks"])
-```
+</details>
 
 ## Eval cases (`evals/`, PRD F-16, outside `src/`, nothing in `src/` imports them)
 
+A case is a PRD, sometimes with a pull request, and the right answer. Most cases are made by code from a correct pair.
+
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
 flowchart LR
-    n_base["evals/bases/{name}/<br/>prd.md, base.yaml, before/, after/<br/>(no code: extraction mutations only)"] --> n_load["base_pair.py load_base_pair()<br/>every requirement has its code,<br/>no deleted files, all code parses"]
-    n_generator["python -m evals.generator<br/>--bases --base --mutation --seed --out"] --> n_load
-    n_load --> n_mutation["mutations.py MUTATIONS[kind](pair, Random(case id))<br/>drift: negative_control, drop_function, flip_rule,<br/>add_unrequested_behaviour, touch_unrelated_file, drop_some_parts<br/>extraction: plant_requirement, add_non_requirement"]
-    n_mutation -->|"changed PRD or code<br/>+ ExpectedAnswer"| n_diff["base_pair.py make_diff()<br/>before → changed after"]
-    n_mutation -->|"MutationNotOffered"| n_skipped(["skipped: {case id}: {reason}<br/>exit code 1 only when nothing was written"])
-    n_mutation -->|"MutationNotApplicable"| n_problem(["NOT written: {case id}: {reason}<br/>exit code 1"])
-    n_diff --> n_check["case_format.py EvalCase<br/>quotes are in the PRD and differ, no NOT_IN_THIS_PR,<br/>statuses and diff only in a drift case"]
-    n_check --> n_write["write_case()<br/>never overwrites a case"]
-    n_write --> n_cases(["evals/cases/{base}-{kind}-{seed}/<br/>prd.md, change.diff, expected.yaml,<br/>head/ when the code is searched"])
-    n_cases --> n_read["load_case(), load_cases()"] --> n_check
-    n_hand(["cases/case1–9.diff, criteria.md, expected.md"]) -.->|"converted by hand to kind hand_labelled;<br/>kept equal by test_eval_case_files.py"| n_cases
+    n_pair(["A correct PRD<br/>and its code"]) --> n_mutate["Change one thing<br/>on purpose"]
+    n_mutate --> n_check["Check the case:<br/>quotes, statuses"]
+    n_check --> n_case(["Case with the<br/>right answer"])
+    n_hand(["Cases labelled<br/>by hand"]) --> n_case
 ```
+
+<details>
+<summary>When it goes another way (2 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Change one thing | `MutationNotOffered` | skipped: {case id}: {reason} exit code 1 only when nothing was written |
+| Change one thing | `MutationNotApplicable` | NOT written: {case id}: {reason} exit code 1 |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **A correct pair** | `evals/bases/{name}/` `prd.md`, `base.yaml`, before/, after/ (no code: extraction mutations only) · python -m evals.generator `--bases` `--base` `--mutation` `--seed` `--out` · `base_pair.py` `load_base_pair()` every requirement has its code, no deleted files, all code parses | — |
+| **Change one thing** | `mutations.py` MUTATIONS[kind](pair, Random(case id)) drift: `negative_control`, `drop_function`, `flip_rule`, `add_unrequested_behaviour`, `touch_unrelated_file`, `drop_some_parts` extraction: `plant_requirement`, `add_non_requirement` · `base_pair.py` `make_diff()` before → changed after | changed PRD or code + `ExpectedAnswer` |
+| **Check and write** | `case_format.py` `EvalCase` quotes are in the PRD and differ, no `NOT_IN_THIS_PR`, statuses and diff only in a drift case · `write_case()` never overwrites a case | — |
+| **Case** | `evals/cases/{base}-{kind}-{seed}/` `prd.md`, `change.diff`, `expected.yaml`, head/ when the code is searched · `load_case()`, `load_cases()` | — |
+| **Cases by hand** | `cases/case1`–`9.diff`, `criteria.md`, `expected.md` | converted by hand to kind `hand_labelled`; kept equal by `test_eval_case_files.py` → Case |
+
+</details>
 
 ### Eval run (`evals/run_evals.py`)
 
+The cases go through the same code as a real pull request; the answers are compared by code, not by a model.
+
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
-flowchart LR
-    r_start["python -m evals.run_evals<br/>--cases --case --provider --model<br/>--retrieval-only --use-cache --out<br/>--extraction-prompt-version --check-prompt-version"] --> r_load["case_format.py load_cases()<br/>no case to run: exit code 1"]
-    r_load --> r_case["run_case(), one by one<br/>one run_id per case"]
-    r_case -->|"extraction"| r_extract["extract_requirements()"]
-    r_case -->|"drift"| r_filter["filter_case_files()<br/>noise filter + the case's ignored_paths"]
-    r_filter -->|"up to 200 000 characters"| r_check["check_pr()<br/>exact cache only with --use-cache"]
-    r_filter -->|"over the cap"| r_retrieved["RetrievedCodeCheck<br/>over the case's head/ files"]
-    r_check --> r_unread["mark_not_verified()"]
-    r_retrieved --> r_unread
-    r_case -->|"--retrieval-only:<br/>cases with code_parts, no LLM"| r_search["RetrievedCodeCheck.get_code_search()<br/>query from the case's query_rewrite,<br/>at least 20 chunks for recall@20"]
-    r_extract --> r_match["matching.py<br/>match_quotes(), is_undocumented_behaviour_right(),<br/>find_place()"]
-    r_unread --> r_match
-    r_search --> r_match
-    r_match --> r_result(["case_result.py CaseResult<br/>evals/results/{UTC time}_{provider}_{model}/{case_id}.json,<br/>git-ignored; with its ledger entries"])
-    r_case -->|"broken or cut answer,<br/>also of a query rewrite"| r_invalid["outcome invalid_answer:<br/>everything counts as wrong"] --> r_result
-    r_case -->|"any other failure"| r_error["outcome error: the run goes on,<br/>exit code 1 at the end"] --> r_result
-    r_result --> r_metrics["metrics.py compute_metrics()<br/>extraction, drift, retrieval; exact 90% intervals;<br/>undefined = n/a; failed cases named and left out,<br/>except the tokens and dollars they cost"]
-    r_metrics --> r_report["report.py build_report()<br/>totals, levels, groups, cost, what went wrong per case;<br/>a failed call by its error type only"]
-    r_git["local_git.py run_git()<br/>git describe: commit, -dirty"] --> r_report
-    r_report --> r_print(["printed; report.md next to the raw results"])
-    r_report -->|"full measurement: all cases of evals/cases,<br/>none failed, no --use-cache"| r_committed(["evals/reports/{UTC time}_{provider}_{model}.md and .csv,<br/>committed"])
-    r_result --> r_rows["case_rows.py make_case_row(), write_case_rows()<br/>settings, counts, tokens, seconds;<br/>$ of answers, search texts and embeddings"]
-    r_rows --> r_csv(["cases.csv next to report.md"])
-    r_rows -->|"full measurement"| r_committed
-    r_csv --> r_summary["experiments/eval_summary.py<br/>--results --reports; pandas, no model call"]
-    r_committed -->|".csv"| r_summary
-    r_summary --> r_table(["printed: a line per provider, model, prompt, k and code version;<br/>a warning when the runs are not comparable"])
-    r_test["tests/unit/test_run_evals_real_call.py<br/>pytest -m eval, by hand"] --> r_start
+flowchart TD
+    r_cases(["Cases"]) --> r_run["Run the product's extraction<br/>or check on each case"]
+    r_run --> r_match["Compare with the<br/>right answer"]
+    r_match --> r_metrics["Precision, recall,<br/>price, time"]
+    r_metrics --> r_report(["Report; a full run<br/>is committed"])
+    r_report --> r_summary(["Summary that<br/>compares runs"])
 ```
+
+<details>
+<summary>When it goes another way (4 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Run a case | broken or cut answer, also of a query rewrite | outcome `invalid_answer`: everything counts as wrong |
+| Run a case | any other failure | outcome error: the run goes on, exit code 1 at the end |
+| outcome `invalid_answer`: everything counts as wrong | afterwards | Compare |
+| outcome error: the run goes on, exit code 1 at the end | afterwards | Compare |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Start** | python -m `evals.run_evals` `--cases` `--case` `--provider` `--model` `--retrieval-only` `--use-cache` `--out` `--extraction-prompt-version` `--check-prompt-version` · `tests/unit/test_run_evals_real_call.py` pytest -m eval, by hand | — |
+| **Load the cases** | `case_format.py` `load_cases()` no case to run: exit code 1 | — |
+| **Run a case** | `run_case()`, one by one one `run_id` per case · `extract_requirements()` · `filter_case_files()` noise filter + the case's `ignored_paths` · `check_pr()` exact cache only with `--use-cache` · `RetrievedCodeCheck` over the case's head/ files · `mark_not_verified()` · `RetrievedCodeCheck.get_code_search()` query from the case's `query_rewrite`, at least 20 chunks for recall@20 | extraction<br>drift<br>up to 200 000 characters<br>over the cap<br>`--retrieval-only`: cases with `code_parts`, no LLM |
+| **Compare** | `matching.py` `match_quotes()`, `is_undocumented_behaviour_right()`, `find_place()` · `case_result.py` `CaseResult` `evals/results/{UTC` `time}_{provider}_{model}/{case_id}.json`, git-ignored; with its ledger entries | — |
+| **Metrics** | `metrics.py` `compute_metrics()` extraction, drift, retrieval; exact 90% intervals; undefined = `n/a`; failed cases named and left out, except the tokens and dollars they cost | — |
+| **Report** | `report.py` `build_report()` totals, levels, groups, cost, what went wrong per case; a failed call by its error type only · `local_git.py` `run_git()` git describe: commit, -dirty · printed; `report.md` next to the raw results · `evals/reports/{UTC` `time}_{provider}_{model}.md` and `.csv`, committed | full measurement: all cases of `evals/cases`, none failed, no `--use-cache`<br>`.csv` → Summary of runs |
+| **Rows for tables** | `case_rows.py` `make_case_row()`, `write_case_rows()` settings, counts, tokens, seconds; $ of answers, search texts and embeddings · `cases.csv` next to `report.md` | full measurement → Report |
+| **Summary of runs** | `experiments/eval_summary.py` `--results` `--reports`; pandas, no model call · printed: a line per provider, model, prompt, k and code version; a warning when the runs are not comparable | — |
+
+</details>
 
 ## Demo page (`demo/`, PRD F-18, outside `src/`, nothing in `src/` imports it)
 
+A temporary page. The answers are made in advance and committed; a visitor can also ask a model live, within limits.
+
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
-flowchart LR
-    p_shop["evals/bases/shop-discounts/<br/>the correct pull request"] --> p_break["demo/breakages.py<br/>BREAKAGES, make_breakage_diff()"]
-    p_break --> p_build["python -m demo.build_examples<br/>--provider --model --breakage<br/>by hand, a paid model costs money"]
-    p_build --> p_check["check_pr()<br/>one accounted call per breakage"] --> p_files(["demo/examples/{name}.json<br/>diff, right answer, one real answer<br/>with the prompt hash, committed"])
-    p_files --> p_read["demo/saved_examples.py load_example()"] --> p_page["demo/streamlit_app.py → page.py show_page()<br/>model and visitor text only as<br/>st.text(), st.code() and text fields"]
-    p_reports["evals/reports/*.md"] --> p_numbers["demo/eval_numbers.py, prices.py<br/>newest report of each model, list price"] --> p_page
-    p_numbers -->|"the same runs"| p_cases["demo/eval_cases.py, case_table.py<br/>evals/reports/*.csv + *.md, notes of evals/cases/<br/>mistakes in our words, no model text"] --> p_page
-    p_decisions["demo/measured_decisions.py<br/>numbers of ADR-0025, the search method<br/>and docs/USAGE.md, compared by a test"] --> p_page
-    p_proofs["demo/quote_check.py<br/>ready answers DONE, each with another proof"] --> p_gate["apply_status_gate()<br/>the product's check, no model"] --> p_page
-    p_draw["python -m demo.draw_scheme"] --> p_scheme(["demo/how_it_works_wide.svg, _phone.svg;<br/>_readme.svg for README.md"]) --> p_page
-    p_inside["demo/inside.html, style.css"] --> p_page
-    p_prd["demo/prds/{name}.md<br/>English and Hebrew"] --> p_build_prds["python -m demo.build_prds<br/>by hand"] --> p_prds(["demo/prds/{name}.json<br/>requirements with quotes"]) --> p_read_prds["demo/saved_prds.py<br/>read_prd(), load_extraction()"] --> p_page
-    p_prd --> p_read_prds
-    p_visitor(["browser: a PRD, a ready breakage<br/>or the visitor's own text"]) --> p_page
-    p_page -->|"button, at most 10 per visit"| p_live["demo/live_check.py<br/>run_live_extraction(), run_live_check()<br/>one accounted call each"]
-    p_live --> p_limits["demo/limits.py DailyLimits<br/>60 calls, $0.10 in 24 hours, in memory"]
-    p_live --> p_product["extract_requirements(), check_pr()"] --> p_anthropic(["Claude Haiku 5.5"])
+flowchart TD
+    p_ready["Ready PRDs and<br/>planted bugs"] --> p_build["Ask a model once,<br/>by hand"]
+    p_build --> p_saved["Saved answers"]
+    p_saved --> p_page(["The page"])
+    p_reports["Eval reports"] --> p_page
+    p_visitor(["Visitor"]) --> p_page
+    p_page -->|"button"| p_limits["Daily limits"]
+    p_limits --> p_live["The product's extraction<br/>and check, live"]
+    p_live --> p_page
 ```
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Planted bugs** | `evals/bases/shop-discounts/` the correct pull request · `demo/breakages.py` BREAKAGES, `make_breakage_diff()` · python -m `demo.build_examples` `--provider` `--model` `--breakage` by hand, a paid model costs money · `check_pr()` one accounted call per breakage · `demo/examples/{name}.json` diff, right answer, one real answer with the prompt hash, committed · `demo/saved_examples.py` `load_example()` | — |
+| **Ready PRDs** | `demo/prds/{name}.md` English and Hebrew · python -m `demo.build_prds` by hand · `demo/prds/{name}.json` requirements with quotes · `demo/saved_prds.py` `read_prd()`, `load_extraction()` | — |
+| **Numbers and cases of the evals** | `evals/reports/*.md` · `demo/eval_numbers.py`, `prices.py` newest report of each model, list price · `demo/eval_cases.py`, `case_table.py` `evals/reports/*.csv` + `*.md`, notes of `evals/cases/` mistakes in our words, no model text | the same runs |
+| **Decisions made by measuring** | `demo/measured_decisions.py` numbers of ADR-0025, the search method and `docs/USAGE.md`, compared by a test | — |
+| **Code checks the model** | `demo/quote_check.py` ready answers DONE, each with another proof · `apply_status_gate()` the product's check, no model | — |
+| **Pictures and cards** | python -m `demo.draw_scheme` · `demo/how_it_works_wide.svg`, `_phone.svg`; `_readme.svg` for `README.md` · `demo/inside.html`, `style.css` | — |
+| **The page** | `demo/streamlit_app.py` → `page.py` `show_page()` model and visitor text only as `st.text()`, `st.code()` and text fields · browser: a PRD, a ready breakage or the visitor's own text | button, at most 10 per visit → Live answers |
+| **Live answers** | `demo/live_check.py` `run_live_extraction()`, `run_live_check()` one accounted call each · `demo/limits.py` `DailyLimits` 60 calls, $0.10 in 24 hours, in memory · `extract_requirements()`, `check_pr()` · Claude Haiku 5.5 | — |
+
+</details>
 
 ## Experiments and tools (outside `src/`, nothing in `src/` imports them)
 
-```mermaid
-%%{init: {'theme': 'dark'}}%%
-flowchart LR
-    x_v0["experiments/drift_v0.py<br/>early spike, text parsing"] --> x_ollama(["Ollama"])
-    x_v1["experiments/drift_v1.py<br/>12 checks on case1–3, --provider --model"] --> x_extract["extract_requirements()"]
-    x_v1 --> x_check["check_pr()"]
-    x_v1 -.->|"truth copied from"| x_cases1["cases/criteria.md, case1–3.diff,<br/>expected.md"]
-    x_emb["experiments/embedding_models.py<br/>--models --pairs; 3 multilingual models on CPU,<br/>cloudflare:@cf/baai/bge-m3 through CloudflareEmbedder;<br/>top-1 and MRR en→he, en→ru, he→en, he→ru;<br/>distractor gap per language;<br/>size, load time, texts/s; a failed model is a 'not measured' row"] --> x_embedder["SentenceTransformersEmbedder or CloudflareEmbedder<br/>+ rank_by_similarity()"]
-    x_emb -.->|"pairs read from"| x_pairs["experiments/data/embedding_pairs.json"]
-    x_emb --> x_emb_report(["experiments/results/embedding_models_{UTC time}.md, git-ignored"])
-    x_timing["experiments/pull_request_chunk_timing.py<br/>--pull-request label=base..head --embedders --skip;<br/>files, chunks, tokens, seconds per embedder;<br/>same chunks: cosine local vs Cloudflare, top-5 overlap"] --> x_chunks["chunk_pull_request()<br/>+ embed_pull_request_chunks()"]
-    x_timing --> x_timing_report(["experiments/results/pull_request_chunk_timing_{UTC time}.md, git-ignored"])
-    x_miss["experiments/miss_cost.py<br/>--allowed-false-alarms --required-gap-share --source-commit --pairs --chunks-shown --ranking --dry-run;<br/>retrieval gate step 0: hit, miss, negative, multi-chunk and partial runs;<br/>chunk_item_codebases(): each pair shown code of its own codebase;<br/>also_contains chunks never shown as neighbours;<br/>a_hit, a_miss, d_neg, r_min per language"] --> x_check
-    x_miss -.->|"pairs read from"| x_code_pairs["experiments/data/code_retrieval_pairs.json"]
-    x_miss -.->|"chunks of src/prdrift at SOURCE_COMMIT<br/>(git ls-tree + git show)"| x_chunker["chunk_source_file()"]
-    x_miss -->|"one saved answer per call, keyed by what the call showed;<br/>stops at the free daily quota and goes on later"| x_answers(["experiments/results/miss_cost_answers.jsonl, git-ignored"])
-    x_miss --> x_miss_report(["experiments/results/miss_cost_{UTC time}.md, git-ignored"])
-    x_ranking["experiments/search_ranking.py<br/>--model --pairs; dense search, header format, keyword queries;<br/>rank_items(): top 50 chunks per requirement and language, negatives too"] --> x_recall
-    x_ranking --> x_ranking_file(["experiments/results/search_ranking_{model}__{pairs}.json, git-ignored"])
-    x_miss -.->|"--ranking: shows the top chunks of a real search;<br/>refuses a file made for other pairs"| x_ranking_file
-    x_recall["experiments/code_retrieval.py<br/>--models --formats raw/header --variants original/english/keywords/<br/>keywords-in-codebase/keywords-in-files<br/>--rerankers --rerank-setups --local-only --cache-dir --pairs --voyage-tier;<br/>retrieval gate recall run over every chunk of the pool;<br/>recall@5/10/20, exact 90% interval of recall@5, MRR, median and worst place, multi-chunk shares;<br/>seconds per PR, $ per 1,000 PRs, code leaves machine"] --> x_embedder
-    x_recall -.->|"same pairs and chunks as (chunk_item_codebases)"| x_miss
-    x_miss -->|"held-out pairs (--pairs)"| x_codebase
-    x_recall -->|"compute_exact_interval()"| x_metrics["evals/metrics.py"]
-    x_recall --> x_search["experiments/retrieval_search.py<br/>summarize_places();<br/>keyword filter: split_into_words(), find_generic_words(),<br/>collect_words(), keep_code_keywords()"]
-    x_recall -->|"vectors keyed by model, revision, kind, run settings and text SHA-256;<br/>saved every 100 texts, replaced in one step; a rerun embeds only new texts"| x_vector_cache(["experiments/results/vector_cache/*.npz, git-ignored"])
-    x_recall --> x_recall_report(["experiments/results/code_retrieval_{UTC time}.md, git-ignored"])
-    x_recall --> x_rewrite["experiments/query_rewrite.py<br/>rewrite_queries(): English text + code keywords,<br/>one call per requirement text;<br/>QueryRewrite, ask_for_query_rewrite() and<br/>make_search_query() from src/"]
-    x_rewrite --> x_rewrite_prompt["prompts/rewrite_query/v1.md<br/>+ ask_with_accounting()"]
-    x_rewrite -->|"keyed by model, prompt version and text;<br/>a local-only run reads only these"| x_rewrites(["experiments/results/query_rewrites.jsonl, git-ignored"])
-    x_recall --> x_models["experiments/retrieval_models.py<br/>VoyageEmbedder from src (voyage:voyage-code-4, voyage:voyage-4),<br/>InstructedQueryEmbedder (Qwen3-Embedding task line),<br/>VoyageReranker (voyage:rerank-3), rerank_top()"]
-    x_models -->|"httpx POST, PRDRIFT_VOYAGE_API_KEY, one shared pacer per account tier (free or tier-1)"| x_voyage(["Voyage AI embeddings and rerank API"])
-    x_models -->|"scores keyed by reranker, its settings, query and chunk;<br/>each with its seconds, for the reranker time in the report"| x_rerank_scores(["experiments/results/rerank_scores/*.jsonl, git-ignored"])
-    x_rewrite --> x_json_lines["experiments/json_lines.py<br/>read_json_lines(): a cut line is skipped with a warning,<br/>also one cut inside a multi-byte letter (errors=replace);<br/>append_json_line(): a cut line is ended first"]
-    x_models --> x_json_lines
-    x_miss --> x_json_lines
-    x_recall --> x_codebase["experiments/codebase_pool.py<br/>chunk_frozen_copy(): every listed file, SHA-256 checked"]
-    x_recall -.->|"held-out pairs (--pairs): items of the frozen copy local/slova"| x_heldout_b_pairs["experiments/data/heldout_b_slova_pairs.json"]
-    x_codebase -.->|"reads, stops on a changed SHA-256"| x_heldout_b_copy(["data/heldout_b/slova/, git-ignored"])
-    x_gh["experiments/github_api_probe.py<br/>owner/repo pr_number --max-files; no token;<br/>PR + files (100 per page), rate limit, CodeChange from patch fields"] -->|"httpx GET"| x_github(["GitHub REST API"])
-    x_sync["scripts/check_docs_sync.py"] -.->|"compares"| x_docs["docs/PRD.md ↔ docs/PRD.ru.md"]
-    x_grammars["scripts/download_grammars.py<br/>after uv sync and in CI"] --> x_download["download_grammars()<br/>GRAMMAR_LANGUAGES"]
-    x_download -->|"sha256 against a broken download;<br/>version pinned in uv.lock"| x_grammar_cache(["user cache of tree-sitter-language-pack"])
-    x_select["scripts/select_pull_request_code.py<br/>--repo --base --head --requirements (one a line, utf-8-sig);<br/>manual check, prints places and scores, no code;<br/>bad input: one line, exit code 1"] --> x_select_code["get_code_change() + read_file_at_commit()<br/>+ chunk_pull_request() + select_code_for_requirements()"]
-```
+Separate scripts, started by hand. They do not form one flow, so there is no diagram.
 
-## Code chunking, embedding and selection (`adapters/retrieval/tree_sitter_chunker.py`, `application/pull_request_chunks.py`, `application/search_queries.py`, `application/code_selection.py`, `adapters/retrieval/factory.py`, PRD F-10, ADR-0025; Flow D uses the PR code for a PR over the size cap)
+| Script | What it is for |
+|---|---|
+| `experiments/embedding_models.py` | which embedding model understands Hebrew requirements |
+| `experiments/code_retrieval.py`, `search_ranking.py`, `miss_cost.py` | which code search is good enough for the check (ADR-0025) |
+| `experiments/pull_request_chunk_timing.py` | how long the code search takes for a real PR |
+| `experiments/eval_summary.py` | compares eval runs (see [Eval run](#eval-run-evalsrun_evalspy)) |
+| `experiments/github_api_probe.py`, `drift_v0.py`, `drift_v1.py` | first spikes |
+| `scripts/download_grammars.py` | tree-sitter grammars, after `uv sync` and in CI |
+| `scripts/check_docs_sync.py` | compares the two PRD files |
+| `scripts/select_pull_request_code.py` | shows by hand which code the search finds |
+
+<details>
+<summary>Options, inputs and outputs</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **First spikes** | `experiments/drift_v0.py` early spike, text parsing · Ollama · `experiments/drift_v1.py` 12 checks on case1–3, `--provider` `--model` · `extract_requirements()` · `check_pr()` · `cases/criteria.md`, case1–`3.diff`, `expected.md` | truth copied from |
+| **Which embedding model** | `experiments/embedding_models.py` `--models` `--pairs`; 3 multilingual models on CPU, cloudflare:@`cf/baai/bge-m3` through `CloudflareEmbedder`; top-1 and MRR en→he, en→ru, he→en, he→ru; distractor gap per language; size, load time, `texts/s`; a failed model is a 'not measured' row · `SentenceTransformersEmbedder` or `CloudflareEmbedder` + `rank_by_similarity()` · `experiments/data/embedding_pairs.json` · `experiments/results/embedding_models_{UTC` `time}.md`, git-ignored | pairs read from |
+| **How long the code search takes** | `experiments/pull_request_chunk_timing.py` `--pull-request` label=base..head `--embedders` `--skip`; files, chunks, tokens, seconds per embedder; same chunks: cosine local vs Cloudflare, top-5 overlap · `chunk_pull_request()` + `embed_pull_request_chunks()` · `experiments/results/pull_request_chunk_timing_{UTC` `time}.md`, git-ignored | — |
+| **What a missed piece of code costs** | `experiments/miss_cost.py` `--allowed-false-alarms` `--required-gap-share` `--source-commit` `--pairs` `--chunks-shown` `--ranking` `--dry-run`; retrieval gate step 0: hit, miss, negative, multi-chunk and partial runs; `chunk_item_codebases()`: each pair shown code of its own codebase; `also_contains` chunks never shown as neighbours; `a_hit`, `a_miss`, `d_neg`, `r_min` per language · `experiments/data/code_retrieval_pairs.json` · `chunk_source_file()` · `experiments/results/miss_cost_answers.jsonl`, git-ignored · `experiments/results/miss_cost_{UTC` `time}.md`, git-ignored | pairs read from<br>chunks of `src/prdrift` at `SOURCE_COMMIT` (git ls-tree + git show)<br>one saved answer per call, keyed by what the call showed; stops at the free daily quota and goes on later<br>`--ranking`: shows the top chunks of a real search; refuses a file made for other pairs → Save the ranking of a real search<br>held-out pairs (`--pairs`) → Code of another project |
+| **Save the ranking of a real search** | `experiments/search_ranking.py` `--model` `--pairs`; dense search, header format, keyword queries; `rank_items()`: top 50 chunks per requirement and language, negatives too · `experiments/results/search_ranking_{model}__{pairs}.json`, git-ignored | — |
+| **Which search finds the code** | `experiments/code_retrieval.py` `--models` `--formats` `raw/header` `--variants` `original/english/keywords/` `keywords-in-codebase/keywords-in-files` `--rerankers` `--rerank-setups` `--local-only` `--cache-dir` `--pairs` `--voyage-tier`; retrieval gate recall run over every chunk of the pool; recall@`5/10/20`, exact 90% interval of recall@5, MRR, median and worst place, multi-chunk shares; seconds per PR, $ per 1,000 PRs, code leaves machine · `evals/metrics.py` · `experiments/retrieval_search.py` `summarize_places()`; keyword filter: `split_into_words()`, `find_generic_words()`, `collect_words()`, `keep_code_keywords()` · `experiments/results/vector_cache/*.npz`, git-ignored · `experiments/results/code_retrieval_{UTC` `time}.md`, git-ignored · `experiments/query_rewrite.py` `rewrite_queries()`: English text + code keywords, one call per requirement text; `QueryRewrite`, `ask_for_query_rewrite()` and `make_search_query()` from src/ · `prompts/rewrite_query/v1.md` + `ask_with_accounting()` · `experiments/results/query_rewrites.jsonl`, git-ignored · `experiments/retrieval_models.py` `VoyageEmbedder` from src (voyage:voyage-code-4, voyage:voyage-4), `InstructedQueryEmbedder` (Qwen3-Embedding task line), `VoyageReranker` (voyage:rerank-3), `rerank_top()` · Voyage AI embeddings and rerank API · `experiments/results/rerank_scores/*.jsonl`, git-ignored · `experiments/json_lines.py` `read_json_lines()`: a cut line is skipped with a warning, also one cut inside a multi-byte letter (errors=replace); `append_json_line()`: a cut line is ended first | same pairs and chunks as (`chunk_item_codebases`) → What a missed piece of code costs<br>`compute_exact_interval()`<br>vectors keyed by model, revision, kind, run settings and text SHA-256; saved every 100 texts, replaced in one step; a rerun embeds only new texts<br>keyed by model, prompt version and text; a local-only run reads only these<br>httpx POST, `PRDRIFT_VOYAGE_API_KEY`, one shared pacer per account tier (free or tier-1)<br>scores keyed by reranker, its settings, query and chunk; each with its seconds, for the reranker time in the report<br>held-out pairs (`--pairs`): items of the frozen copy `local/slova` → Code of another project |
+| **Code of another project** | `experiments/codebase_pool.py` `chunk_frozen_copy()`: every listed file, SHA-256 checked · `experiments/data/heldout_b_slova_pairs.json` · `data/heldout_b/slova/`, git-ignored | reads, stops on a changed SHA-256 |
+| **Look at the GitHub API** | `experiments/github_api_probe.py` `owner/repo` `pr_number` `--max-files`; no token; PR + files (100 per page), rate limit, `CodeChange` from patch fields · GitHub REST API | httpx GET |
+| **Compare the two PRD files** | `scripts/check_docs_sync.py` · `docs/PRD.md` ↔ `docs/PRD.ru.md` | compares |
+| **Download the grammars** | `scripts/download_grammars.py` after uv sync and in CI · `download_grammars()` `GRAMMAR_LANGUAGES` · user cache of tree-sitter-language-pack | sha256 against a broken download; version pinned in uv.lock |
+| **Look at the search of one PR** | `scripts/select_pull_request_code.py` `--repo` `--base` `--head` `--requirements` (one a line, utf-8-sig); manual check, prints places and scores, no code; bad input: one line, exit code 1 · `get_code_change()` + `read_file_at_commit()` + `chunk_pull_request()` + `select_code_for_requirements()` | — |
+
+</details>
+
+## Code search in a large pull request
+
+Files: `adapters/retrieval/tree_sitter_chunker.py` and `factory.py`, `application/pull_request_chunks.py`,
+`search_queries.py` and `code_selection.py` (PRD F-10, ADR-0025). Used only when the diff of a pull request is over 200 000 characters. The code and its vectors live in memory for one run.
 
 ```mermaid
 %%{init: {'theme': 'dark'}}%%
-flowchart LR
-    c_in["chunk_source_file(path, text)<br/>CodeChunker port"] --> c_lang{"detect_language_from_path()<br/>in DEFINITION_KINDS?"}
-    c_lang -->|"yes"| c_grammar{"load_cached_grammar()<br/>cache only, no network"}
-    c_grammar -->|"found"| c_parse{"Parser.parse()<br/>syntax error?"}
-    c_parse -->|"no"| c_defs["find_definitions()<br/>classes searched, functions not"]
-    c_defs --> c_owner["group_lines_by_owner()<br/>innermost definition per line"]
-    c_lang -->|"no"| c_windows["split_into_line_windows()<br/>60 lines, 10 overlap"]
-    c_grammar -->|"missing: WARNING once"| c_windows
-    c_parse -->|"yes"| c_windows
-    c_owner --> c_split["split_long_chunks()<br/>at most 4000 characters, name kept;<br/>with max_search_text_bytes: search text<br/>(path :: symbol line + code) within the bytes"]
-    c_windows --> c_split
-    c_split --> c_out["list of CodeChunk"]
-    c_diff["parse_unified_diff(diff)<br/>domain/diff.py: ChangedFile,<br/>changed_line_ranges of the head version"] --> c_pr["chunk_pull_request() → ChunkedPullRequest<br/>only the files given (the caller has applied the noise filter);<br/>secret store (is_secret_store_change()): never read;<br/>deleted, binary, missing, unusable, NUL: skipped;<br/>mask_secrets() on the text before the cut,<br/>masked_secret_counts per kind (whole file)"]
-    c_pr -->|"HeadFileReader: text at the head commit"| c_in
-    c_out --> c_mark["mark_changed_chunks()<br/>PullRequestChunk.has_changed_lines"]
-    c_mark --> c_embed["embed_pull_request_chunks()<br/>search text: path :: symbol line + code;<br/>each distinct text once, 32 per embed() call,<br/>check_vectors() per batch"]
-    c_pair -->|"each role wrapped"| c_accounted
-    c_accounted -->|"the passage embedder"| c_embed
-    c_accounted -->|"write_ledger_entry(): one entry per run,<br/>call_kind embedding"| c_ledger(["ledger: data/ledger.jsonl or llm_calls"])
-    c_embed --> c_index(["PullRequestCodeIndex in memory, never stored (OQ-11)<br/>keeps its model_name; find_nearest(): a question of another model refused,<br/>rank_by_similarity(), changed chunks win ties"])
-    c_mode["PRDRIFT_CODE_SEARCH_MODE: free or paid<br/>make_search_embedders(), no fallback;<br/>check_code_search_settings() at server start"] --> c_pair["SearchEmbedders: query + passage, one model"]
-    c_pair -->|"free (default)"| c_qwen3(["Qwen3-Embedding-0.6B on Cloudflare Workers AI<br/>CloudflareEmbedder(QWEN3_ON_CLOUDFLARE), 8,192 bytes a text"])
-    c_pair -->|"paid, off by default"| c_voyage(["voyage-4 at Voyage AI<br/>VoyageEmbedder, PRDRIFT_VOYAGE_API_KEY, tier-1 pacer"])
-    c_select["PullRequestCodeSearch.select_code() (select_code_for_requirements() wraps it)<br/>no chunks or no requirements: no call; queries first, then the chunks,<br/>embedded once per run for every document; k = PRDRIFT_CHUNKS_PER_REQUIREMENT (20), 1 to 45"] --> c_queries["SearchQueryMaker.make_search_queries()<br/>each distinct requirement text once"]
-    c_queries -->|"make_search_query_key(): text, prompt version,<br/>provider, model; tenant_id on every call"| c_query_cache(["SearchQueryCache: data/search_queries/{key}.json<br/>or table search_queries (upsert); damaged = miss;<br/>a failed save is logged"])
-    c_queries -->|"miss: ask_for_query_rewrite()<br/>prompts/rewrite_query/v1, ask_with_accounting()"| c_llm(["LLM: English text + 3-8 code keywords"])
-    c_select -->|"passage embedder"| c_embed
-    c_select -->|"query embedder: distinct queries once;<br/>fit_query_to_embedder(): a query over max_text_bytes<br/>is cut between characters, WARNING with sizes"| c_pair
-    c_index -->|"find_nearest(query, k): stable, changed chunks win ties;<br/>no score threshold"| c_selection(["CodeSelection: FoundChunk list per req_id + model_name;<br/>make_selection_record(): chunk hash, path, lines, score, no code"])
-    c_select -.->|"rewrite or embedder failed"| c_error(["CodeSearchError: one line; the run fails, no fallback"])
+flowchart TD
+    k_files(["Changed files at<br/>the newest commit"]) --> k_mask["Mask secrets"]
+    k_mask --> k_cut["Cut into functions,<br/>or windows of lines"]
+    k_cut --> k_index["Turn each piece<br/>into a vector"]
+    k_req(["Requirement"]) --> k_query["Search text: English<br/>and code words"]
+    k_query --> k_find["Find the 20<br/>nearest pieces"]
+    k_index --> k_find
+    k_find --> k_out(["Code for the check<br/>of this requirement"])
 ```
 
-## Shared by every flow
+<details>
+<summary>When it goes another way (1 cases)</summary>
+
+| At | When | What happens |
+|---|---|---|
+| Find the nearest pieces | rewrite or embedder failed | `CodeSearchError`: one line; the run fails, no fallback |
+
+</details>
+
+<details>
+<summary>The code behind each step</summary>
+
+| Step | Code and details | Next, when |
+|---|---|---|
+| **Changed files** | `parse_unified_diff(diff)` `domain/diff.py`: `ChangedFile`, `changed_line_ranges` of the head version · `chunk_pull_request()` → `ChunkedPullRequest` only the files given (the caller has applied the noise filter); secret store (`is_secret_store_change()`): never read; deleted, binary, missing, unusable, NUL: skipped; `mask_secrets()` on the text before the cut, `masked_secret_counts` per kind (whole file) | `HeadFileReader`: text at the head commit → Cut the code |
+| **Cut the code** | `chunk_source_file`(path, text) `CodeChunker` port · `detect_language_from_path()` in `DEFINITION_KINDS`? · `load_cached_grammar()` cache only, no network · `Parser.parse()` syntax error? · `find_definitions()` classes searched, functions not · `group_lines_by_owner()` innermost definition per line · `split_into_line_windows()` 60 lines, 10 overlap · `split_long_chunks()` at most 4000 characters, name kept; with `max_search_text_bytes`: search text (path :: symbol line + code) within the bytes · list of `CodeChunk` | yes<br>found<br>no<br>no<br>missing: WARNING once<br>yes |
+| **Mark what the PR changed** | `mark_changed_chunks()` `PullRequestChunk.has_changed_lines` | — |
+| **Choose the embedding model** | `PRDRIFT_CODE_SEARCH_MODE`: free or paid `make_search_embedders()`, no fallback; `check_code_search_settings()` at server start · `SearchEmbedders`: query + passage, one model · Qwen3-Embedding-0.6B on Cloudflare Workers AI `CloudflareEmbedder(QWEN3_ON_CLOUDFLARE)`, 8,192 bytes a text · voyage-4 at Voyage AI `VoyageEmbedder`, `PRDRIFT_VOYAGE_API_KEY`, tier-1 pacer | each role wrapped → Account for embeddings<br>free (default)<br>paid, off by default |
+| **Account for embeddings** | `accounting.py` `AccountedEmbedder`: the embedder of one run · ledger: `data/ledger.jsonl` or `llm_calls` | the passage embedder → Vectors<br>`write_ledger_entry()`: one entry per run, `call_kind` embedding |
+| **Vectors** | `embed_pull_request_chunks()` search text: path :: symbol line + code; each distinct text once, 32 per `embed()` call, `check_vectors()` per batch · `PullRequestCodeIndex` in memory, never stored (OQ-11) keeps its `model_name`; `find_nearest()`: a question of another model refused, `rank_by_similarity()`, changed chunks win ties | `find_nearest`(query, k): stable, changed chunks win ties; no score threshold → Find the nearest pieces |
+| **Search text** | `SearchQueryMaker.make_search_queries()` each distinct requirement text once · `SearchQueryCache`: `data/search_queries/{key}.json` or table `search_queries` (upsert); damaged = miss; a failed save is logged · LLM: English text + 3-8 code keywords | `make_search_query_key()`: text, prompt version, provider, model; `tenant_id` on every call<br>miss: `ask_for_query_rewrite()` `prompts/rewrite_query/v1`, `ask_with_accounting()` |
+| **Find the nearest pieces** | `PullRequestCodeSearch.select_code()` (`select_code_for_requirements()` wraps it) no chunks or no requirements: no call; queries first, then the chunks, embedded once per run for every document; k = `PRDRIFT_CHUNKS_PER_REQUIREMENT` (20), 1 to 45 · `CodeSelection`: `FoundChunk` list per `req_id` + `model_name`; `make_selection_record()`: chunk hash, path, lines, score, no code | passage embedder → Vectors<br>query embedder: distinct queries once; `fit_query_to_embedder()`: a query over `max_text_bytes` is cut between characters, WARNING with sizes → Choose the embedding model |
+
+</details>
+
+## Rules that no diagram shows
+
+<details>
+<summary>20 rules, by topic</summary>
+
+| Topic | Rule |
+|---|---|
+| Decisions | `/drift approve` and `/drift reject` are answered in the PR also when a push arrives during the check or the run fails (`publish_decision_answer()`). A run that stops before the command says that nothing is decided (`COMMAND_NOT_REACHED_MESSAGE`). |
+| Decisions | A decision (`accepted` or `not_a_requirement`) is stored per document, `quote_key` and content hash in `requirement_decisions`, INSERT only; the latest one counts. |
+| Decisions | A card key in the branch replaces the documents linked by paths; the comment names them as not checked (`SKIPPED_DOCUMENTS_NOTE`, R-17). |
+| Checklist | `build_checks_comment()` calls `build_checklist_sections()` after the checks, only with a run history (Postgres) and a document that keeps decisions. The status shown follows the feature state (ADR-0016): a `DONE` or `CONTRADICTED` beats any other status, also a newer one (`ChecklistItem`). |
+| Checklist | The checklist stands between `CHECKLIST_START_MARKER` and `CHECKLIST_END_MARKER`. `make_result_fingerprint()` drops the text between them, so a change made only by another PR updates the comment in place. In a comment over the limit the checklist is replaced by a short note first. |
+| Comment | The fingerprint is the sha256 of the comment without run id and cost; `publish_pull_request_comment()` compares it with the stored one (ADR-0020). |
+| Comment | The footer shows the cost of the LLM calls only (`compute_run_cost()`), so a free provider is never shown as $0.0000; the cost of embeddings stands after it. The stored cost of the run counts every ledger entry. |
+| Ledger | `prdrift ledger` prints embeddings on lines of their own; `prdrift check` does it with `format_embedding_summary()` ("tokens not counted" for the local model, "(estimated)" for an estimate). |
+| Large PR | `RETRIEVED_CODE_PROMPT_VERSION` is the prompt for one requirement on retrieved code. Each answer is cached on its own, so a run sent again pays only for the failed calls. |
+| Unread files | `find_unread_files()` keeps only dropped files that may hold a feature (`EVIDENCE_DROP_REASONS`: `ignored_path`, `binary_file`, `serialized_asset`, `no_patch`, `unreadable_at_head`). A lock file or generated output does not count, so such a PR still reports `MISSING`. |
+| Quotes | `is_code_quote_in_diff()` accepts a quote of several lines when they stand in order inside one file; lines in the middle may be left out or written as `...`. |
+| Documents | Only the latest version of a document is reused: the bytes of an older version (a reverted PRD) become a new version (`find_latest_snapshot_row()`). |
+| Documents | `save_ingest_result()` tries once more only after a conflict on `PARALLEL_SAVE_CONSTRAINTS` (`find_constraint_name()`); any other `IntegrityError` is raised at once. |
+| Documents | `find_heading_levels()` reads no headings inside a code block. `cut_into_sections()` is kept for the planned re-extraction of changed sections. |
+| Jira card | Text that starts like a heading or a code fence gets a backslash (`escape_line_starts()`), and a code block gets a longer fence (`choose_code_fence()`), so neither ends the "Done when" section. |
+| Jira card | `PRDRIFT_JIRA_BASE_URL` (https only), `PRDRIFT_JIRA_EMAIL` and `PRDRIFT_JIRA_API_TOKEN` are needed together: with none the server runs without Jira (`get_tracker_task_reader()` gives `None`), a partial login stops it at start. `load_linked_task()` reads the card before any model call. |
+| Locks | A wait over the limit is a `TimeoutError` in both locks (Postgres raises `LockNotAvailable`). `PostgresPullRequestLock` uses a connection of its own, outside the pool of the stores. |
+| Files on disk | `write_text_atomically()` removes its temporary file when the replacement fails. |
+| Settings | Cloudflare needs `PRDRIFT_CLOUDFLARE_API_TOKEN` and `PRDRIFT_CLOUDFLARE_ACCOUNT_ID`; the account id goes only into the URL. `read_error_message()` shortens a server error to the server's own text. |
+| Prompts | `get_prompt_path()` finds the file of a prompt version. A grammar is read only from the local cache (`language_cache_only()`), and a missing one is one WARNING per language. |
+
+</details>
+
+## Files
+
+<details>
+<summary>What each file holds, tests included</summary>
 
 | File | Role |
 |---|---|
@@ -802,3 +1049,5 @@ flowchart LR
 | `tests/unit/test_pull_request_jira_card.py` | Flow D with a fake `TaskReader`: a branch key checks the card only (the `prd:` entry not read, only "Done when" in the extraction prompt), `jira:{KEY}` with its version, `/drift approve` of the branch's card stored and checked, another card refused, approve before the first read, no `jira:` → no Jira call, branches without a key of the project, a config with only `jira:`, card not found / no "Done when" / no Jira login → problem comment with no LLM call, an unchanged card not extracted again; `tests/integration/test_webhook_decisions_postgres.py` adds a card changed between two pushes (version 2, approvals kept by quote) |
 | `tests/unit/test_process_pull_request_event.py` | Flow D with fakes: full path, cache hit and miss, no link, draft, errors publish nothing, broken config, missing PRD, large diff (`406` assembled from the file list and checked, also for a comment command; `ignored_paths` read the file list; a lock file never in the prompt; an ignored file gives `NOT_VERIFIED`, also from the cache, a dropped lock file or an added image keeps a limit `MISSING`; only noise files: problem comment, no LLM call), two parallel deliveries of one head (one paid check, one comment), a push during the check or an old-head problem comment publishes nothing, a failed run frees the lock, a wait over the lock limit publishes nothing, the stored comment goes to the next run, a new head stores the new comment, a failed comment save is a warning; run records: published (commits, cost, trigger, delivery id, diff hash not the diff), failed with its error type, problem comment, skipped, comment command, none for an event that asks for no check, a lost record is a warning |
 | `tests/fakes.py` | `FakeLLMClient`: a fixed JSON answer or a given error, set tokens, counts calls, keeps prompts; `FakeGitHubClient`: DiffSource, Publisher and file reader in one object, files keyed by path and commit; refs from its `code_change`, the file list given or parsed from that diff (requests counted); `make_requirement()`: a `Requirement` with its `quote_key` made from the quote |
+
+</details>

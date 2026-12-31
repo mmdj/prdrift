@@ -99,7 +99,7 @@ Cloudflare is the default; for another provider add `--provider anthropic`, `gro
 | [Using PRDrift](docs/USAGE.md) | commands, settings, the GitHub webhook, Jira, the database, evals and prices |
 | [Product requirements](docs/PRD.md) | what the product does and why |
 | [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/adr/) | how it is built, and the reason for every choice |
-| [The flow as built](docs/FLOW.md) | diagrams, file by file |
+| [The flow as built](docs/FLOW.md) | small diagrams, with the code behind each step |
 | [Releases](docs/releases/) | what is new in each version |
 
 ## Licence

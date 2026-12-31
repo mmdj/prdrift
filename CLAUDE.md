@@ -6,7 +6,7 @@ Formerly "Drift Detector" (ADR-0009).
 
 - `docs/PRD.md` — what and why (canonical, English). `docs/PRD.ru.md` — synced Russian copy.
 - `docs/ARCHITECTURE.md` — target architecture and where each piece of code lives.
-- `docs/FLOW.md` — the flow as built today (Mermaid, file by file).
+- `docs/FLOW.md` — the flow as built today: small diagrams, and folded tables with the code behind them.
 - `docs/adr/` — accepted decisions.
 - `README.md` — the short page for customers and reviewers; `docs/USAGE.md` — commands, settings and numbers.
 
@@ -45,8 +45,9 @@ Formerly "Drift Detector" (ADR-0009).
    - Clean before every commit: `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy`,
      `uv run lint-imports`, `uv run pytest -q`.
 9. **Keep `docs/FLOW.md` current.** A file in `src/`, `prompts/`, `evals/`, `experiments/` or `scripts/` added,
-   removed, renamed or rewired (new caller, new entry point, new storage) → update its diagrams and
-   the "State" line in the same change.
+   removed, renamed or rewired (new caller, new entry point, new storage) → update its tables in the
+   same change, and a diagram only when the main path changes. A diagram stays small: at most 12 boxes, one
+   action in each in plain words, no function names and no errors; those go into the tables under it.
 
 ## Conventions
 
