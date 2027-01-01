@@ -27,6 +27,7 @@ taken, and the search surfaced new competitors (PRDone, ReqProof, MergeAudit, Sp
    "PRDrift (AI)". Target repository and folder name `prdrift`; **the rename of the GitHub
    repository (`mmdj/drift-detector`) and the local folder is deferred by the owner (2026-09-25)** —
    until then all paths stay `drift-detector/`. Do it before the repository goes public.
+   Done on 2027-01-01.
 3. Kept on purpose: comment commands `/drift check`, `/drift approve` (short, and "drift" is the
    concept), folder `tests/drift_generated/`, MCP tool `check_pr_drift`, and the glossary term
    "drift".

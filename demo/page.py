@@ -86,7 +86,7 @@ SAVED_ANSWER_HINT = (
     "Only the ready English texts have a saved answer. To get them back, switch the PRD to Hebrew "
     "and then to English, and choose a ready bug."
 )
-REPOSITORY_URL = "https://github.com/mmdj/drift-detector"
+REPOSITORY_URL = "https://github.com/mmdj/prdrift"
 WINNER_MARK = '<span class="prdrift-winner" title="the best result">\N{TROPHY}</span> '
 BUTTONS_PER_ROW = 3
 # About as high as the four ready requirements next to it.

@@ -9,7 +9,7 @@ PRDrift finds this before the merge. It reads the requirements from your documen
 Jira card), compares each one with the pull request, and tells you what is done, what is missing and what
 the code does differently. Every "done" comes with the line of code that proves it.
 
-[![CI](https://github.com/mmdj/drift-detector/actions/workflows/ci.yml/badge.svg)](https://github.com/mmdj/drift-detector/actions/workflows/ci.yml)
+[![CI](https://github.com/mmdj/prdrift/actions/workflows/ci.yml/badge.svg)](https://github.com/mmdj/prdrift/actions/workflows/ci.yml)
 [![Licence: FSL-1.1-ALv2](https://img.shields.io/badge/licence-FSL--1.1--ALv2-blue)](LICENSE)
 
 <img src="demo/demo.gif" width="100%" alt="The demo page: a document, the requirements found in it, a planted bug, the answer for each requirement, and the price and quality of six models">
@@ -61,8 +61,8 @@ PRDrift does not replace the others; it closes the gap between them.
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. No key, no database, no sign-up:
 
 ```bash
-git clone https://github.com/mmdj/drift-detector.git
-cd drift-detector
+git clone https://github.com/mmdj/prdrift.git
+cd prdrift
 uv run streamlit run demo/streamlit_app.py
 ```
 

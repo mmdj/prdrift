@@ -43,3 +43,4 @@ and two repositories double the CI, docs and release work. ADR-0009 also left th
   history (owner's decision, 2026-12-22): the owner confirmed that they hold nothing private.
 - The licence is FSL-1.1-ALv2: the permissive licence after two years is Apache 2.0, which also grants
   patent rights.
+- The repository and the local folder were renamed to `prdrift` on 2027-01-01.
