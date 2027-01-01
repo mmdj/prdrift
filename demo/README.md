@@ -1,7 +1,8 @@
 # Demo page
 
 A public page that shows PRDrift in two minutes. It is temporary: a real front end replaces it later,
-so nothing in `src/` knows about it.
+so nothing in `src/` knows about it. It runs on Streamlit Community Cloud at
+<https://prdrift.streamlit.app> and follows the branch `main`.
 
 ```bash
 uv run --env-file .env streamlit run demo/streamlit_app.py

@@ -14,6 +14,9 @@ the code does differently. Every "done" comes with the line of code that proves 
 
 <img src="demo/demo.gif" width="100%" alt="The demo page: a document, the requirements found in it, a planted bug, the answer for each requirement, and the price and quality of six models">
 
+**[Try the demo in your browser](https://prdrift.streamlit.app)**: no sign-up, nothing to install. If nobody opened
+it for 12 hours, the page is asleep: press the button on it and wait about a minute.
+
 ## What you get
 
 A comment in the pull request. This is a real answer about a small invented shop, shortened:
@@ -58,7 +61,9 @@ PRDrift does not replace the others; it closes the gap between them.
 
 ## Try it
 
-You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. No key, no database, no sign-up:
+**In your browser:** [prdrift.streamlit.app](https://prdrift.streamlit.app).
+
+**On your computer.** You need Python 3.14, [uv](https://docs.astral.sh/uv/) and git. No key, no database, no sign-up:
 
 ```bash
 git clone https://github.com/mmdj/prdrift.git
