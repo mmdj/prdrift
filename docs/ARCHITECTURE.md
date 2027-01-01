@@ -95,7 +95,7 @@ flowchart TB
 | `db` | System of record, cache, ledger, decisions; no vectors today (the vectors of the code search live in memory, ADR-0025) | PostgreSQL 17 + pgvector (extension kept, unused) | M2 |
 | `object store` | Original files and snapshots per tenant | local folder → S3 | M1 → M7 |
 | `mcp-server` | Expose `check_pr_drift` and `get_requirements_checklist` (ADR-0010) | MCP Python SDK | M5 → M7 |
-| `demo` | Demo, then the page where a person decides and answers; the user interface of the prototype; at a public URL from M6 | Streamlit | M4 → M6 |
+| `demo` | Demo, then the page where a person decides and answers; the user interface of the prototype; on Streamlit Community Cloud from M4, at our own public URL from M6 | Streamlit | M4 → M6 |
 | `web` | One screen: statuses and the decision queue, only if it is needed (M8). The full dashboard (coverage, approvals, manual ticks, reports; Next.js, Auth.js) is Later | React, TypeScript | M8 |
 
 **Deduplication with SQS (from M7).** SQS delivers a message at least once, and the ingress

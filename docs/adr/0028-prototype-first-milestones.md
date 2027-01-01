@@ -58,6 +58,14 @@ Rules that come with it:
    store; an access code for every run that costs money; a daily cap on such runs; a billing alarm;
    cloud roles with only the rights they need. The REST API has no login until M7, so only the demo
    page is reachable from outside.
+   **The demo page of M4 opened earlier and has its own rule (added 2027-01-01).** It runs on Streamlit
+   Community Cloud and anyone can start a live check there, without a sign-in or an access code: a sign-in
+   and its secrets would add risk and work, and give a visitor little. What protects the money instead: one
+   cheap model (Claude Haiku 5.5, about $0.0006 a call); short texts only; 10 calls per visit, and 60 calls
+   and $0.10 in 24 hours for all visitors; a key made only for this page, in a workspace of its own with a
+   low monthly spending limit. A restart of the hosting resets the counters, so the limit of the workspace
+   is the real protection. The key is the only secret there. The page saves no text of a visitor; the
+   model provider gets it, and the page says so.
 4. **Until the eval gate runs in CI (M7), evals are started by hand** before every change of a prompt,
    a model or the agent is accepted.
 5. **AWS account (changes ADR-0007 decision 4):** created in the middle of January 2027, at the start
