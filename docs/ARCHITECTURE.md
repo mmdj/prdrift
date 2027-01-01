@@ -557,7 +557,8 @@ crash can fall between the call and the second write.
 
 ## 10. Evolution path — where the work of each milestone lands
 
-**State (2026-12-28; plan rows follow PRD 2.23.0, ADR-0028):** M2 and M3 are released (`v0.2.0`, `v0.3.0`).
+**State (2027-01-01; plan rows follow PRD 2.23.0, ADR-0028):** M2, M3 and M4 are released (`v0.2.0`, `v0.3.0`,
+`v0.4.0`).
 Built for M3: webhook delivery states and the ingest lock, the Jira card as a source of
 requirements, the living checklist, mypy and import-linter in CI, the secret filter, the noise
 filter with `NOT_VERIFIED`, the check of a PR over the size cap on retrieved code, the eval harness
@@ -575,7 +576,7 @@ the order of work.
 | M2 | `adapters/storage/postgres.py` + Alembic: documents, snapshots, requirements, runs (statuses with evidence, `pull_request_merges`, ADR-0016), ledger; `document_id` and requirement IDs carried over between versions by `quote_key` (ADR-0014); port `SnapshotStore` (local files + Postgres) and snapshot readers passed in from `entrypoints/`, so `application/ingest_document.py` and `application/ingest_webhook.py` stop importing adapters; webhook deliveries and the exact cache move to tables; approval commands `/drift approve` / `/drift reject` and `prdrift approve` / `reject` (F-04): one decision per requirement, PR checks use the requirements in force only (ADR-0018); registered documents (F-48, ADR-0017): a name on `prdrift ingest`, `document:` entries in `.prdrift.yml`; one run per PR at a time (`adapters/storage/pull_request_locks.py`, ADR-0019); one visible PR comment, its id in `pull_request_comments` (ADR-0020); run history in `application/run_history.py`; cross-tenant test `tests/integration/test_postgres_tenant_isolation.py` (NFR-8). **Built** |
 | M3 | `adapters/retrieval/*` and the code search of `application/` (dense, a model per mode, ADR-0025, **built**), `domain/secret_filter.py` (**built**), `domain/diff.py` noise filter + `ignored_paths` applied to the changed-file list, diff assembled from per-file patches, `NOT_VERIFIED` for unread files (ADR-0015, **built**); `domain/checklist.py` + `domain/checklist_markdown.py` (Markdown checklist from the CLI and inside the PR comment, F-45, **built**) |
 | M3 | `evals/` (two levels, **built**), import-linter in CI (**built**) |
-| M3 → M5 | M3: cost per PR summed over eval runs, release `v0.3.0`. M4: `demo/streamlit_app.py` (docx upload, approve, statuses, checklist view); README v1; `LICENSE` (FSL), history scan, rename to `prdrift`, repo public (ADR-0027), release `v0.4.0`. M5 starts: `agent/graph.py` and `agent/tools.py` (`investigate`, read-only tools; its own ADR) |
+| M3 → M5 | M3: cost per PR summed over eval runs, release `v0.3.0`. M4 (**built**): `demo/` (the demo page, without docx upload, approve and checklist view); README v1; `LICENSE` (FSL), history scan, rename to `prdrift`, repo public (ADR-0027), release `v0.4.0`. M5 starts: `agent/graph.py` and `agent/tools.py` (`investigate`, read-only tools; its own ADR) |
 | M5 | human in the loop: LangGraph interrupts, `application/resolve_decision.py`, `domain/decisions.py`, `status.py`; the answers on the page in `demo/` |
 | M5 | `entrypoints/mcp_server.py` with `check_pr_drift` + `get_requirements_checklist`, run locally; release `v0.5.0` |
 | M6 | `infra/`: Dockerfile and `compose.yaml` (application + PostgreSQL); AWS account created now (ADR-0007, ADR-0028), budget alarm, no NAT Gateway; ECS Express Mode (Fargate), Secrets Manager; `.github/workflows/deploy.yml`; public URL with its minimum security (§8) |
