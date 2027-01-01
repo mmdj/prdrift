@@ -858,7 +858,7 @@ flowchart TD
 | **Numbers and cases of the evals** | `evals/reports/*.md` · `demo/eval_numbers.py`, `prices.py` newest report of each model, list price · `demo/eval_cases.py`, `case_table.py` `evals/reports/*.csv` + `*.md`, notes of `evals/cases/` mistakes in our words, no model text | the same runs |
 | **Decisions made by measuring** | `demo/measured_decisions.py` numbers of ADR-0025 and the search method, compared by a test | — |
 | **Code checks the model** | `demo/quote_check.py` ready answers DONE, each with another proof · `apply_status_gate()` the product's check, no model | — |
-| **Pictures and cards** | python -m `demo.draw_scheme` · `demo/how_it_works_wide.svg`, `_phone.svg`; `_readme.svg` for `README.md` · `demo/inside.html`, `style.css` | — |
+| **Pictures and cards** | python -m `demo.draw_scheme` · `demo/how_it_works_wide.svg`, `_phone.svg`; `_readme.svg` for `README.md` · `demo/inside.html`, `style.css`, `page_icon.svg` | — |
 | **The page** | `demo/streamlit_app.py` → `page.py` `show_page()` model and visitor text only as `st.text()`, `st.code()` and text fields · browser: a PRD, a ready breakage or the visitor's own text | button, at most 10 per visit → Live answers |
 | **Live answers** | `demo/live_check.py` `run_live_extraction()`, `run_live_check()` one accounted call each · `demo/limits.py` `DailyLimits` 60 calls, $0.10 in 24 hours, in memory · `extract_requirements()`, `check_pr()` · Claude Haiku 5.5 | — |
 

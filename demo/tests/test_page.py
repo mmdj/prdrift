@@ -510,6 +510,23 @@ def test_first_screen_links_to_the_repository():
     assert any(f'href="{page.REPOSITORY_URL}"' in body for body in bodies)
 
 
+def test_page_icon_is_our_own_file(monkeypatch: pytest.MonkeyPatch):
+    icons = []
+    set_page_config = st.set_page_config
+
+    def remember_icon(*, page_icon: Any, **settings: Any) -> None:
+        icons.append(page_icon)
+        set_page_config(page_icon=page_icon, **settings)
+
+    monkeypatch.setattr(st, "set_page_config", remember_icon)
+
+    run_page()
+
+    # An icon by name, such as ":material/rule:", would come from a server of Google.
+    assert icons == [DEMO_FOLDER / "page_icon.svg"]
+    assert icons[0].is_file()
+
+
 def test_measured_decisions_name_their_conditions_and_sources():
     cards = next(item.proto.body for item in run_page().get("html") if "Source:" in item.proto.body)
 

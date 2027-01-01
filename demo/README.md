@@ -16,7 +16,7 @@ get them back. No database is needed.
 
 | File | What it is |
 |---|---|
-| `streamlit_app.py`, `page.py`, `style.css` | the page |
+| `streamlit_app.py`, `page.py`, `style.css`, `page_icon.svg` | the page and its icon in the browser tab |
 | `inside.html` | the cards "What is inside" |
 | `prds/*.md`, `prds/*.json`, `saved_prds.py` | the ready PRDs in English and Hebrew and the requirements extracted from them |
 | `prices.py` | the list prices of the Cloudflare models |

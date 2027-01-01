@@ -152,7 +152,8 @@ class FinishedCalls:
 
 def show_page() -> None:
     """Draw the whole page."""
-    st.set_page_config(page_title="PRDrift", page_icon=":material/rule:", layout="wide")
+    # A file of our own: with a ":material/" icon here the visitor's browser asks Google for it.
+    st.set_page_config(page_title="PRDrift", page_icon=DEMO_FOLDER / "page_icon.svg", layout="wide")
     st.html(DEMO_FOLDER / "style.css")
     numbers_by_model = load_newest_numbers()
     show_first_screen()
