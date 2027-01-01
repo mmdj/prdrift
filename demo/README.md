@@ -11,7 +11,7 @@ uv run --env-file .env streamlit run demo/streamlit_app.py
 The buttons "Extract the requirements" and "Check with the AI model" make one real call of Claude
 Haiku 5.5 each, about $0.0006. They need
 `ANTHROPIC_API_KEY`; on a public server use a separate key with a low spending limit, because a restart
-resets the page's own daily limit ($0.10). Without the key, or over a limit, a ready bug shows a saved
+resets the page's own daily limit ($0.10). Without the key, over a limit, or when Anthropic refuses the key, a ready bug shows a saved
 answer from `examples/`, but only with the ready English requirements: after an edit the page says how to
 get them back. No database is needed.
 

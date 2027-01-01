@@ -18,6 +18,7 @@ from demo.limits import (
 from demo.live_check import (
     LIVE_MODEL,
     LiveCheckError,
+    LiveCheckRefusedError,
     clean_requirements,
     find_prd_problem,
     find_text_problem,
@@ -157,6 +158,35 @@ def test_failed_call_keeps_its_place_and_hides_the_text_of_the_provider(
 
     assert "123" not in str(caught.value)
     assert [call.usd for call in limits.calls] == [usd]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "is_refused"),
+    [(400, True), (401, True), (403, True), (429, False), (500, False), (None, False)],
+)
+def test_only_a_lasting_refusal_says_that_the_live_check_is_not_available(
+    status_code: int | None, is_refused: bool, ledger: JsonLinesLedger
+):
+    client = FakeLLMClient("", error=LLMProviderError("the spending limit is reached", status_code))
+
+    with pytest.raises(LiveCheckError) as caught:
+        run_live_check(["Rule"], DIFF, client, ledger, DailyLimits())
+
+    assert isinstance(caught.value, LiveCheckRefusedError) == is_refused
+    assert (str(caught.value) == "The live check is not available now.") == is_refused
+
+
+def test_log_says_why_the_provider_refused_the_call(
+    ledger: JsonLinesLedger, caplog: pytest.LogCaptureFixture
+):
+    client = FakeLLMClient("", error=LLMProviderError("account 123 is over its limit", 400))
+
+    with pytest.raises(LiveCheckRefusedError):
+        run_live_check(["Rule"], DIFF, client, ledger, DailyLimits())
+
+    # The visitor does not see the HTTP status, so the owner of the page must find it here.
+    assert "HTTP 400" in caplog.text
+    assert "123" not in caplog.text
 
 
 def test_broken_answer_is_a_failed_check_at_its_real_price(ledger: JsonLinesLedger):

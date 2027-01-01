@@ -34,7 +34,7 @@ from demo.saved_prds import load_extraction, read_prd
 from prdrift.adapters.llm.factory import ANTHROPIC_API_KEY_VARIABLE
 from prdrift.adapters.retrieval.tree_sitter_chunker import DEFINITION_KINDS
 from prdrift.application.accounting import JsonLinesLedger
-from prdrift.application.llm_client import LLMTimeoutError
+from prdrift.application.llm_client import LLMProviderError, LLMTimeoutError
 from tests.fakes import FakeLLMClient
 
 DEMO_FOLDER = Path(__file__).parents[1]
@@ -1094,6 +1094,27 @@ def test_counter_shows_the_limit_of_all_visitors_when_it_is_closer(
         limits.set_real_price(limits.reserve_call(), 0)
 
     assert "Live checks left: 3** today, for all visitors" in read_markdown(run_page())
+
+
+def test_counter_promises_no_checks_after_the_provider_refused_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    client = use_fake_model(monkeypatch, tmp_path, LLMProviderError("spending limit", 400))
+    app = run_page()
+
+    app.button(key="ask-model").click().run()
+
+    assert "The live check is not available now." in app.info[0].value
+    assert "HTTP" not in app.info[0].value
+    assert "The live check is not available now." in read_markdown(app)
+    assert "ive checks left" not in read_markdown(app)
+
+    # The limit is raised or a new month starts: the next click works and the number is back.
+    client.error = None
+    app.button(key="ask-model").click().run()
+
+    assert "Live answer" in read_markdown(app)
+    assert f"Live checks left: {MAX_CALLS_PER_VISIT - 2} of" in read_markdown(app)
 
 
 def test_counter_is_hidden_when_the_live_check_is_off():

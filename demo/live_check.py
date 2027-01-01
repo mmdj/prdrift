@@ -56,6 +56,10 @@ class LiveCheckError(Exception):
     """The live check gave no answer; the message is written for the visitor."""
 
 
+class LiveCheckRefusedError(LiveCheckError):
+    """The provider refuses the calls of this page; only the owner of the key can change that."""
+
+
 def is_live_check_ready() -> bool:
     """Say whether the server has the key of the live model."""
     return bool(os.environ.get(ANTHROPIC_API_KEY_VARIABLE))
@@ -136,23 +140,39 @@ def find_price_of_failed_call(error: Exception, entries: list[LedgerEntry]) -> f
     return entries[0].cost_usd if entries else None
 
 
+def is_refused_by_provider(error: Exception) -> bool:
+    """Say whether the provider refused the call for a reason that waiting a minute does not change.
+
+    For example the key is wrong or its monthly spending limit is reached.
+    """
+    return (
+        isinstance(error, LLMProviderError)
+        and error.status_code is not None
+        and not error.is_temporary
+    )
+
+
 def call_within_limits[AnswerT](
     ask: Callable[[list[LedgerEntry]], AnswerT], daily_limits: DailyLimits
 ) -> tuple[AnswerT, LedgerEntry]:
     """Run one model call within the limits of the day; return its answer and its ledger entry.
 
     ask gets the list its entry must be added to. Raise LimitReachedError when the day is used up
-    and LiveCheckError when no answer came.
+    and LiveCheckError when no answer came: LiveCheckRefusedError when the provider refused the call.
     """
     reserved_call = daily_limits.reserve_call()
     entries: list[LedgerEntry] = []
     try:
         answer = ask(entries)
     except (LLMProviderError, LLMResponseError, ValidationError) as error:
-        logger.warning("live call failed: %s", type(error).__name__)
+        logger.warning(
+            "live call failed: %s: %s", type(error).__name__, describe_llm_failure(error)
+        )
         real_price = find_price_of_failed_call(error, entries)
         if real_price is not None:
             daily_limits.set_real_price(reserved_call, real_price)
+        if is_refused_by_provider(error):
+            raise LiveCheckRefusedError("The live check is not available now.") from error
         raise LiveCheckError(f"No live answer: {describe_llm_failure(error)}.") from error
     [entry] = entries
     if entry.cost_usd is not None:

@@ -185,6 +185,15 @@ def test_check_with_only_invented_quotes_exits_1_and_pays_for_no_check(
     assert fake_client.call_count == 1
 
 
+def test_help_names_the_real_default_provider(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["check", "--help"])
+
+    # argparse breaks long lines, so the text is compared without its line ends.
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert f"PRDRIFT_LLM_PROVIDER or {config.DEFAULT_LLM_PROVIDER})" in help_text
+
+
 def test_repo_without_head_is_a_usage_error(tmp_path, capsys):
     prd_path, _ = write_inputs(tmp_path)
 

@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
 **Version:** 2.19.2 · **Date:** 2026-12-31 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.4 (what and why) ·
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.7 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at `v1.0.0` (May 2027)** and the path to it. Every
@@ -484,7 +484,9 @@ installation tokens in production, fine-grained PAT only on the sandbox repo bef
 the API (M7); secrets from env / Secrets Manager; repositories never cloned; client code never executed
 on our infrastructure (AP-13); OWASP API Top 10 review and threat model in M7. **Public URL (M6), before
 it opens** (ADR-0028): keys in Secrets Manager, an access code for every run that costs money, a daily cap
-on such runs, a billing alarm, cloud roles with only the rights they need. Built: before a diff or code goes
+on such runs, a billing alarm, cloud roles with only the rights they need. The demo page of M4
+on Streamlit Community Cloud has its own rule without an access code: one cheap model, limits per visit and
+per day, and a separate key with a low monthly spending limit (ADR-0028, rule 3). Built: before a diff or code goes
 to an LLM or an embedding provider, secret-store files are dropped and known secret formats masked
 (`domain/secret_filter.py`, PRD NFR-6); a `/drift` comment of an author without access is ignored
 before any background work, and a command line over 4,000 characters is not read.

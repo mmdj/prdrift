@@ -1,10 +1,10 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.23.6 -->
+<!-- doc-sync: canonical=EN version=2.23.7 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.23.6 |
+| **Version** | 2.23.7 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
 | **Last updated** | 2027-01-01 |
@@ -95,7 +95,7 @@ conversations with teams (OQ-4).
 | NG-5 | Silent edits to source documents or tracker items | Every write is marked as AI-made and needs human approval or is a draft |
 | NG-6 | Blocking merges | Advisory tool |
 | NG-7 | A generic LLM router / gateway; fine-tuning or hosting own models | Not the product; ADR-0003 §3.5 |
-| NG-8 | Open Chinese models as the default model that checks a pull request, or in public demos. The free code search is an exception: it uses Qwen3 on Cloudflare, which only finds code and decides nothing; the paid mode uses Voyage (ADR-0025) | Objections of buyers and auditors |
+| NG-8 | Open Chinese models as the default model that checks a pull request, or as the model that answers in a public demo. A public comparison of models may show their eval numbers. The free code search is an exception: it uses Qwen3 on Cloudflare, which only finds code and decides nothing; the paid mode uses Voyage (ADR-0025) | Objections of buyers and auditors |
 | NG-9 | In the prototype: Confluence/Notion sources, generated automated tests, mutation testing at scale | Owner decision 2026-09-24 — product vision, not prototype (§11 "Later") |
 
 ---
@@ -495,3 +495,4 @@ export → M7. The Google Docs source (F-30) stays.
 | 2.23.4 | 2027-01-01 | NG-8 names its exception: the free code search uses Qwen3 (ADR-0025). Nothing in the product changed |
 | 2.23.5 | 2027-01-01 | §11 M4: delivered with the tag `v0.4.0`, release notes in `docs/releases/v0.4.0.md`; the row also says what the demo page does not do. No requirement changed |
 | 2.23.6 | 2027-01-01 | R-9, F-27 and §11 M4 say how the live run of the public demo page is protected: limits and a separate key instead of an access code (ADR-0028, rule 3). The rule for the public URL of M6 stays |
+| 2.23.7 | 2027-01-01 | NG-8 says what it means for a public demo: an open Chinese model gives no answers there, but the comparison of models may show its eval numbers. Nothing in the product changed |

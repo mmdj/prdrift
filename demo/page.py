@@ -40,6 +40,7 @@ from demo.limits import (
 from demo.live_check import (
     LIVE_MODEL,
     LiveCheckError,
+    LiveCheckRefusedError,
     clean_requirements,
     find_prd_problem,
     find_text_problem,
@@ -575,9 +576,12 @@ def is_right_answer_known(example: SavedExample, requirements: tuple[str, ...], 
 
 
 def describe_calls_left() -> str:
-    """Return how many live checks this visitor can still run; empty when the check is off."""
+    """Return how many live checks this visitor can still run, or why none; empty when it is off."""
     if not is_live_check_ready():
         return ""
+    if st.session_state.get("is_live_check_refused"):
+        # The page has calls left, but the provider takes none: a number would promise an answer.
+        return f"**The live check is not available now.** {SAVED_ANSWER_HINT}"
     visit_calls_left = max(0, MAX_CALLS_PER_VISIT - st.session_state.get("call_count", 0))
     day_calls_left = DAILY_LIMITS.count_calls_left()
     if min(visit_calls_left, day_calls_left) == 0:
@@ -629,11 +633,15 @@ def make_live_call[AnswerT](ask: Callable[[], AnswerT]) -> AnswerT:
     if call_count >= MAX_CALLS_PER_VISIT:
         raise LimitReachedError(f"You have used the {MAX_CALLS_PER_VISIT} live checks of a visit.")
     st.session_state["call_count"] = call_count + 1
+    st.session_state["is_live_check_refused"] = False
     try:
         return ask()
     except LimitReachedError:
         # The limit of the day refused it before a call, so the visitor keeps this check.
         st.session_state["call_count"] = call_count
+        raise
+    except LiveCheckRefusedError:
+        st.session_state["is_live_check_refused"] = True
         raise
 
 

@@ -1,0 +1,2 @@
+# Every file gets LF line ends, on Windows too: a test compares generated files byte by byte.
+* text=auto eol=lf
