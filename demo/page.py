@@ -86,6 +86,7 @@ SAVED_ANSWER_HINT = (
     "Only the ready English texts have a saved answer. To get them back, switch the PRD to Hebrew "
     "and then to English, and choose a ready bug."
 )
+REPOSITORY_URL = "https://github.com/mmdj/drift-detector"
 WINNER_MARK = '<span class="prdrift-winner" title="the best result">\N{TROPHY}</span> '
 BUTTONS_PER_ROW = 3
 # About as high as the four ready requirements next to it.
@@ -104,6 +105,8 @@ STATUS_LOOKS: dict[ShownStatus, tuple[str, str, str]] = {
     "NEEDS_DECISION": ("blue", "person", "unclear, a person must decide"),
     "NOT_VERIFIED": ("gray", "visibility_off", "it may be in a file the check did not read"),
 }
+# Not a status: a status belongs to a requirement, and this code has none.
+EXTRA_BEHAVIOUR_LABEL = ":yellow[:material/add_circle: **EXTRA BEHAVIOUR**]"
 
 
 @dataclass(frozen=True)
@@ -131,7 +134,6 @@ class ShownExtraction:
 
     prd: str
     extraction: Extraction
-    is_live: bool
 
 
 @dataclass
@@ -153,7 +155,7 @@ def show_page() -> None:
     st.set_page_config(page_title="PRDrift", page_icon=":material/rule:", layout="wide")
     st.html(DEMO_FOLDER / "style.css")
     numbers_by_model = load_newest_numbers()
-    show_first_screen(numbers_by_model)
+    show_first_screen()
     show_scheme()
     show_inside()
     show_sandbox(numbers_by_model)
@@ -172,12 +174,14 @@ def load_example_or_warn(name: str) -> SavedExample | None:
         return None
 
 
-def show_first_screen(numbers_by_model: dict[str, EvalNumbers]) -> None:
+def show_first_screen() -> None:
     """Show what the product does with one requirement and the line of code that breaks it."""
     st.title("PRDrift", anchor=False)
     st.html(
         '<p class="prdrift-lead">Tests check that code works.<br>'
         "PRDrift checks that it is what you asked for.</p>"
+        '<p class="prdrift-problem">AI writes code faster than people can check it against the PRD. '
+        "PRDrift does that check on every pull request and shows the reviewer where to look first.</p>"
         f'<div class="prdrift-key prdrift-languages"><div><b>Code:</b> {", ".join(CODE_LANGUAGES)}, '
         "any other language as plain text</div>"
         "<div><b>Requirements:</b> English, Hebrew and other languages</div></div>"
@@ -187,14 +191,9 @@ def show_first_screen(numbers_by_model: dict[str, EvalNumbers]) -> None:
         show_mismatch(example)
     st.html(
         '<nav class="prdrift-links"><a href="#try-to-break-it">Try to break it</a>'
-        '<a href="#evals">See the evals</a></nav>'
+        '<a href="#evals">See the evals</a>'
+        f'<a href="{REPOSITORY_URL}" target="_blank" rel="noopener">Code on GitHub</a></nav>'
     )
-    numbers = numbers_by_model.get(LIVE_MODEL)
-    if numbers is not None:
-        st.caption(
-            f"{get_model_label(LIVE_MODEL)} finds {numbers.found_gaps.right} of "
-            rf"{numbers.found_gaps.total} planted gaps at \${numbers.cost_usd:.4f} per pull request."
-        )
 
 
 def show_mismatch(example: SavedExample) -> None:
@@ -233,8 +232,8 @@ def show_scheme() -> None:
         "Requirements are extracted by an AI model and approved by a person. Secrets of a pull "
         "request are hidden and its code is searched. An AI model checks both, plain code verifies "
         "the answer, and the result is a comment in the pull request. Evals measure every model. "
-        "Planned: an AI agent, an MCP server, AWS and tracing, changes found in Jira and Google "
-        "Docs, an evals gate in CI, a cheap model first, a dashboard in React."
+        "Planned: an AI agent, an MCP server, AWS and tracing, an evals gate in CI, PRD changes and "
+        "comments found in Jira and Google Docs, a cheap model first, a dashboard in React."
     )
     st.html(
         "".join(
@@ -409,19 +408,15 @@ def show_requirement_fields(prd: str, is_running: bool) -> tuple[str, ...]:
         disabled=is_running or len(texts) >= MAX_REQUIREMENT_COUNT,
         on_click=add_requirement,
     )
-    st.caption(describe_extraction(shown_extraction))
+    hidden_requirements = describe_hidden_requirements(shown_extraction.extraction)
+    if hidden_requirements:
+        st.caption(hidden_requirements)
     return clean_requirements(texts)
 
 
-def describe_extraction(shown_extraction: ShownExtraction) -> str:
-    """Return who extracted the requirements, and how many of them are not shown."""
-    extraction = shown_extraction.extraction
-    source = (
-        "Live answer"
-        if shown_extraction.is_live
-        else f"Saved answer of {format_day(extraction.answered_at)}"
-    )
-    facts = [source, *describe_call(extraction), "in grey: the words of the PRD"]
+def describe_hidden_requirements(extraction: Extraction) -> str:
+    """Return how many requirements are not shown and why; an empty text when all are shown."""
+    facts = []
     if extraction.ungrounded_count:
         facts.append(f"{extraction.ungrounded_count} left out: no such words in the PRD")
     hidden_count = len(extraction.requirements) - len(get_fitting_requirements(extraction))
@@ -430,7 +425,7 @@ def describe_extraction(shown_extraction: ShownExtraction) -> str:
     return " · ".join(facts)
 
 
-def describe_call(answer: ModelAnswer | Extraction) -> list[str]:
+def describe_call(answer: ModelAnswer) -> list[str]:
     """Return the model of a call, its time and its price."""
     facts = [get_model_label(answer.model), f"{answer.duration_ms / 1000:.1f} s"]
     if answer.cost_usd is not None:
@@ -479,9 +474,7 @@ def load_ready_prds() -> dict[str, ShownExtraction]:
     ready_prds = {}
     for language, name in PRD_NAMES.items():
         try:
-            ready_prds[language] = ShownExtraction(
-                read_prd(name), load_extraction(name), is_live=False
-            )
+            ready_prds[language] = ShownExtraction(read_prd(name), load_extraction(name))
         except ValueError, OSError:
             logger.exception("the ready PRD %s cannot be shown", name)
     return ready_prds
@@ -518,7 +511,7 @@ def extract_from_prd(prd: str, finished_calls: FinishedCalls) -> None:
     def ask() -> Extraction:
         extraction = run_live_extraction(prd, make_live_client(), make_live_ledger(), DAILY_LIMITS)
         if extraction.requirements:
-            finished_calls.new_extraction = ShownExtraction(prd, extraction, is_live=True)
+            finished_calls.new_extraction = ShownExtraction(prd, extraction)
         return extraction
 
     try:
@@ -646,7 +639,7 @@ def make_live_call[AnswerT](ask: Callable[[], AnswerT]) -> AnswerT:
 def show_result(
     example: SavedExample, result: ShownResult, numbers_by_model: dict[str, EvalNumbers]
 ) -> None:
-    """Show the answer: the problems first, then what is done, then the extra behaviour."""
+    """Show the answer: the broken requirements, the extra behaviour, then what is done."""
     answer = result.answer
     st.subheader("What the model found", anchor=False)
     if result.saved_answer_reason is None:
@@ -663,13 +656,35 @@ def show_result(
     if is_ready_bug:
         expected_statuses = [requirement.expected_status for requirement in example.requirements]
     rows = list(zip(texts, answer.statuses, expected_statuses, strict=True))
-    # sorted() keeps the order inside each group: False comes before True.
-    for text, status, expected_status in sorted(rows, key=lambda row: row[1].status == "DONE"):
-        show_status(text, status, expected_status)
-    show_extra_behaviour(example if is_ready_bug else None, answer, numbers_by_model)
+    known_example = example if is_ready_bug else None
+    st.markdown(f"**{summarize_answer(answer)}**")
+    for text, status, expected_status in rows:
+        if status.status != "DONE":
+            show_status(text, status, expected_status)
+    if answer.undocumented_behaviour:
+        show_extra_behaviour(known_example, answer, numbers_by_model)
+    for text, status, expected_status in rows:
+        if status.status == "DONE":
+            show_status(text, status, expected_status)
+    if not answer.undocumented_behaviour:
+        show_no_extra_behaviour(known_example)
     with st.expander("What the statuses mean"):
         for shown_status, (_, _, meaning) in STATUS_LOOKS.items():
             st.markdown(f"{format_status(shown_status)}: {meaning}")
+        st.markdown(
+            f"{EXTRA_BEHAVIOUR_LABEL}: the code does something that no requirement asks for"
+        )
+
+
+def summarize_answer(answer: ModelAnswer) -> str:
+    """Return how many requirements are done and how much the code does beyond them."""
+    done_count = sum(status.status == "DONE" for status in answer.statuses)
+    summary = f"{done_count} of {len(answer.statuses)} requirements done."
+    extra_count = len(answer.undocumented_behaviour)
+    if extra_count == 0:
+        return summary
+    noun = "extra behaviour" if extra_count == 1 else "extra behaviours"
+    return f"{summary} {extra_count} {noun} nobody asked for."
 
 
 def format_day(answered_at: str) -> str:
@@ -701,34 +716,47 @@ def show_status(text: str, status: AnswerStatus, expected_status: ShownStatus | 
 def show_extra_behaviour(
     example: SavedExample | None, answer: ModelAnswer, numbers_by_model: dict[str, EvalNumbers]
 ) -> None:
-    """Show what the code does that nobody asked for; example is None after the visitor's edit."""
+    """Show as a card what the code does beyond the PRD; example is None after the visitor's edit."""
     reported = answer.undocumented_behaviour
     with st.container(border=True):
-        st.markdown("**Does the code do something nobody asked for?**")
+        label_column, text_column = st.columns([2, 8])
+        label_column.markdown(EXTRA_BEHAVIOUR_LABEL)
         for behaviour in reported:
-            st.text(f"• {behaviour}", width="stretch")
-        if not reported:
-            st.markdown("The model found nothing like that.")
+            text_column.text(behaviour, width="stretch")
         if example is not None:
             expected = example.undocumented_behaviour
             if not is_undocumented_behaviour_right(expected, reported):
                 verdict = (
-                    "Wrong: the model missed it." if expected else "False alarm: nothing extra."
+                    "Wrong: the model missed the planted one."
+                    if expected
+                    else "False alarm: nothing extra."
                 )
-                st.markdown(f":red[:material/cancel: {verdict}]")
+                text_column.markdown(f":red[:material/cancel: {verdict}]")
             elif len(reported) > len(expected):
-                st.markdown(
+                text_column.markdown(
                     ":green[:material/check_circle: The planted one is found.] The rest is noise."
                 )
             else:
-                st.markdown(":green[:material/check_circle: Right.]")
+                text_column.markdown(
+                    ":green[:material/check_circle: The model is right: we planted this.]"
+                )
         numbers = numbers_by_model.get(answer.model)
-        if reported and numbers is not None:
+        if numbers is not None:
             share = numbers.extra_behaviour
-            st.caption(
-                f"In our evals this model is right on this question in {share.right} of "
+            text_column.caption(
+                f"In our evals this model is right about extra behaviour in {share.right} of "
                 f"{share.total} cases."
             )
+
+
+def show_no_extra_behaviour(example: SavedExample | None) -> None:
+    """Say that the model found nothing beyond the PRD; example is None after the visitor's edit."""
+    with st.container(border=True):
+        st.markdown("**Does the code do something nobody asked for?** The model found nothing.")
+        if example is not None and example.undocumented_behaviour:
+            st.markdown(":red[:material/cancel: Wrong: the model missed it.]")
+        elif example is not None:
+            st.markdown(":green[:material/check_circle: The model is right: nothing extra here.]")
 
 
 def show_quote_check() -> None:
@@ -813,7 +841,7 @@ def show_evals(numbers_by_model: dict[str, EvalNumbers]) -> None:
     st.caption("The cases are invented, their code is in Python, with one run per model.")
     with st.expander("Case by case: which model failed where"):
         show_cases(models)
-    with st.expander("Decisions made by measuring: search, code size, prompt"):
+    with st.expander("Decisions made by measuring: search, code size, reranker"):
         st.markdown(
             "Each one had its own cases, so do not compare them with the numbers above or with "
             "each other."
@@ -858,7 +886,7 @@ def make_decision_card(decision: MeasuredDecision) -> str:
     ]
     sources = escape(", ".join(decision.sources))
     return make_card(
-        decision.card_kind,
+        "rag",
         escape(decision.title),
         escape(decision.conditions),
         rows,

@@ -136,6 +136,19 @@ dense method; "keywords" queries cost one LLM call per requirement, not in the c
   the free mode (costs more, MRR lower than voyage-4); BM25 (0.90). Cloudflare bge-reranker-base
   and local bge-reranker-v2-m3 lowered every setup they reranked. Voyage rerank-3 never lowered
   recall@5: if bge-m3 falls below 0.95 on held-out sets, it is the add-on to try.
+- The rerankers on Qwen3-Embedding-0.6B (keywords, header format, dense), the 20 requirements with one
+  right chunk; the seconds are those of the Hebrew run, 30 chunks per requirement:
+
+| Model | Hebrew, top 5 | English, top 5 | Both, top 20 | Seconds per requirement |
+|---|---|---|---|---|
+| none | 20 of 20 | 20 of 20 | 20 of 20 | 0 |
+| bge-reranker-base (Cloudflare) | 19 of 20 | 19 of 20 | 20 of 20 | 0.6 |
+| bge-reranker-v2-m3 (this CPU) | 18 of 20 | 20 of 20 | 20 of 20 | 25.7 |
+| Voyage rerank-3 | 20 of 20 | 20 of 20 | 20 of 20 | 2.3 |
+
+  With bge-m3 hybrid, Voyage rerank-3 lifted Hebrew from 18 of 20 to 20 of 20. On the 8 Hebrew
+  requirements with several right chunks, Voyage rerank-3 on Qwen3 put every chunk in the top 5 for
+  5 of 8 instead of 4 of 8.
 - Seconds per PR exclude Voyage's free-tier waits but were measured with free-tier batch sizes;
   the dev set is too small to tell MRR 0.97 from 0.95 (one or two requirements), so only the
   held-out sets can rank the paid-mode finalists.

@@ -1,16 +1,13 @@
 """Decisions of the project that a measurement made, each with its own cases and conditions.
 
-The numbers are copied by hand from committed documents, because a decision record and the guide
-are texts and not data. A test finds every number in its source, so they cannot drift apart.
+The numbers are copied by hand from committed documents, because a decision record and a
+method are texts and not data. A test finds every number in its source, so they cannot drift apart.
 """
-
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
 CODE_SEARCH_SOURCE = "docs/adr/0025-code-search-for-requirements.md"
 SEARCH_METHOD_SOURCE = "experiments/retrieval_gate_method.md"
-BASELINE_SOURCE = "docs/USAGE.md"
 
 
 class MeasuredOption(BaseModel):
@@ -29,8 +26,6 @@ class MeasuredDecision(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     title: str
-    # The colour of the card, a class in style.css.
-    card_kind: Literal["rag", "llm"]
     conditions: str
     total: int
     options: tuple[MeasuredOption, ...]
@@ -42,7 +37,6 @@ class MeasuredDecision(BaseModel):
 MEASURED_DECISIONS = (
     MeasuredDecision(
         title="Keyword search: tried, not added",
-        card_kind="rag",
         conditions=(
             "20 requirements in Hebrew, our own code in English, the model bge-m3. How often is the "
             "right code among the first 5 pieces?"
@@ -63,7 +57,6 @@ MEASURED_DECISIONS = (
     ),
     MeasuredDecision(
         title="The model gets 20 pieces of code, not 5",
-        card_kind="rag",
         conditions=(
             "12 requirements whose code stands in several places, in another project; its cases "
             "were fixed before the first run. How often does the model get every part?"
@@ -82,20 +75,26 @@ MEASURED_DECISIONS = (
         sources=(CODE_SEARCH_SOURCE,),
     ),
     MeasuredDecision(
-        title="Prompt v4, not v2",
-        card_kind="llm",
+        title="Reranker: tried, not needed",
         conditions=(
-            "gpt-oss-120b, 8 pull requests with 4 questions each. How many answers are right?"
+            "A reranker is a second model that sorts the found pieces again. The same 20 requirements "
+            "in Hebrew, each with its code in one place; Qwen3 with the better query. How often is the "
+            "right code among the first 5?"
         ),
-        total=32,
+        total=20,
         options=(
-            MeasuredOption(name="Prompt v2", detail="75% stable answers", right=22),
-            MeasuredOption(name="Prompt v4", detail="84% stable answers", right=26),
+            MeasuredOption(name="No reranker", detail="Qwen3 only", right=20),
+            MeasuredOption(name="bge-reranker-base", detail="+0.6 s per requirement", right=19),
+            MeasuredOption(name="bge-reranker-v2-m3", detail="+25.7 s, on our CPU", right=18),
+            MeasuredOption(name="Voyage rerank-3", detail="+2.3 s per requirement", right=20),
         ),
         conclusion=(
-            "Stable: the same answer in all 3 repeats. The prompt was improved on the same cases, "
-            "so the real gain may be smaller."
+            "The search alone found all 20, so there was nothing to gain here. With code in several "
+            "places rerank-3 helped a little: every part was among the first 5 for 5 of 8 requirements, "
+            "not 4. The model gets 20 pieces, so we left it out. A weaker search gained more: bge-m3 "
+            "with keywords went from 18 to 20 with rerank-3. One or two requirements can be luck, and "
+            "we chose the search on these same requirements, so 20 of 20 may be too good."
         ),
-        sources=(BASELINE_SOURCE,),
+        sources=(SEARCH_METHOD_SOURCE,),
     ),
 )

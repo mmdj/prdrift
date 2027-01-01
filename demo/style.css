@@ -1,7 +1,8 @@
 /* Only our own texts go through CSS and HTML; a text of a model or a visitor never does. */
 .stMainBlockContainer { max-width: 1240px; padding-top: 2.5rem; }
 .prdrift-lead { font-size: 1.35rem; line-height: 1.45; margin: 0; }
-.prdrift-lead + .prdrift-key { margin: 14px 0 0; }
+.prdrift-problem { line-height: 1.55; margin: 12px 0 0; max-width: 48rem; }
+.prdrift-problem + .prdrift-key { margin: 14px 0 0; }
 .prdrift-links { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 .prdrift-links a {
   background: #365880; color: #fff; text-decoration: none; font-weight: 600;

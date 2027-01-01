@@ -8,12 +8,15 @@ import pytest
 from demo.measured_decisions import MEASURED_DECISIONS, MeasuredDecision
 
 REPOSITORY_FOLDER = Path(__file__).parents[2]
-KEYWORD_SEARCH, PIECE_COUNT, PROMPT = MEASURED_DECISIONS
+KEYWORD_SEARCH, PIECE_COUNT, RERANKER = MEASURED_DECISIONS
 
 ONE_PIECE_TABLE = (
     "| Model | Dev, top 5 | Dev, top 20 | Set (b), top 5 | Set (b), top 10 | Set (b), top 20 |"
 )
 SEVERAL_PIECES_TABLE = "| Model | Dev, top 5 | Dev, top 20 | Set (b), top 5 | Set (b), top 20 |"
+RERANKER_TABLE = (
+    "| Model | Hebrew, top 5 | English, top 5 | Both, top 20 | Seconds per requirement |"
+)
 
 
 def read_sources(decision: MeasuredDecision) -> str:
@@ -80,19 +83,28 @@ def test_twenty_pieces_gave_no_false_alarm():
     assert "32 of the 40 calls were `DONE` and 8 were `NEEDS_DECISION`" in sources
 
 
-def test_prompt_scores_are_those_of_the_readme():
-    sources = read_sources(PROMPT)
-    old, new = PROMPT.options
+def test_reranker_numbers_are_those_of_the_method():
+    sources = read_sources(RERANKER)
+    rows = [
+        read_row(RERANKER, RERANKER_TABLE, model)
+        for model in (
+            "none",
+            "bge-reranker-base (Cloudflare)",
+            "bge-reranker-v2-m3 (this CPU)",
+            "Voyage rerank-3",
+        )
+    ]
 
-    assert (old.name, new.name) == ("Prompt v2", "Prompt v4")
-    assert (
-        f"v4 scores {new.right}/{PROMPT.total} on repeat 1 with "
-        f"{new.detail.removesuffix(' stable answers')} of checks answered the same"
-    ) in sources
-    assert (
-        f"v2 on the same eight cases scores {old.right}/{PROMPT.total} and "
-        f"{old.detail.removesuffix(' stable answers')}"
-    ) in sources
+    assert [f"{option.right} of {RERANKER.total}" for option in RERANKER.options] == [
+        row["Hebrew, top 5"] for row in rows
+    ]
+    assert all(row["Both, top 20"] == "20 of 20" for row in rows)
+    for option, row in zip(RERANKER.options[1:], rows[1:], strict=True):
+        assert option.detail.startswith(f"+{row['Seconds per requirement']} s")
+    assert "from 18 to 20 with rerank-3" in RERANKER.conclusion
+    assert "rerank-3 lifted Hebrew from 18 of 20 to 20 of 20" in sources
+    assert "for 5 of 8 requirements, not 4" in RERANKER.conclusion
+    assert "for 5 of 8 instead of 4 of 8" in " ".join(sources.split())
 
 
 @pytest.mark.parametrize("decision", MEASURED_DECISIONS, ids=lambda decision: decision.title)

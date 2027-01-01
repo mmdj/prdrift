@@ -70,7 +70,10 @@ def start_without_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def use_fake_model(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    error: Exception | None = None,
+    extra_behaviour: tuple[str, ...] = (HOSTILE_TEXT,),
 ) -> FakeLLMClient:
     """Turn the live check on with a model that calls every requirement missing."""
     answer = {
@@ -78,7 +81,7 @@ def use_fake_model(
             {"req_id": f"REQ-{number:03d}", "status": "MISSING", "reason": HOSTILE_TEXT}
             for number in range(1, 5)
         ],
-        "undocumented_behaviour": [HOSTILE_TEXT],
+        "undocumented_behaviour": extra_behaviour,
     }
     client = FakeLLMClient(json.dumps(answer), error=error)
     monkeypatch.setattr(page, "is_live_check_ready", lambda: True)
@@ -120,7 +123,6 @@ def test_first_screen_shows_a_gap_and_not_a_list_of_done():
     assert app.markdown[1].value == "**The discount is never more than 50.**"
     assert app.code[0].value == "return min(discount, 100)"
     assert "CONTRADICTED" in app.markdown[2].value
-    assert "finds 19 of 21 planted gaps" in read_markdown(app)
 
 
 @pytest.mark.parametrize("name", page.EXAMPLE_ICONS)
@@ -171,6 +173,53 @@ def test_wrong_answers_about_a_ready_bug_are_marked(
     markdown = read_markdown(app)
     assert markdown.count("Wrong answer.") == 4
     assert "False alarm: nothing extra." in markdown
+
+
+def check_ready_bug(name: str) -> list[str]:
+    """Press the button of a ready bug, then the check; return the Markdown texts in order."""
+    app = run_page()
+    app.button(key=f"break-{name}").click().run()
+    app.button(key="ask-model").click().run()
+    assert not app.exception
+    return [item.value for item in app.markdown]
+
+
+def find_first(texts: list[str], part: str) -> int:
+    """Return the place of the first text after the summary that holds the part."""
+    start = next(number for number, text in enumerate(texts) if "requirements done." in text)
+    return next(number for number, text in enumerate(texts) if number > start and part in text)
+
+
+def test_extra_behaviour_stands_above_the_done_requirements():
+    texts = check_ready_bug("free-coffee")
+
+    assert "**4 of 4 requirements done. 1 extra behaviour nobody asked for.**" in texts
+    assert find_first(texts, "EXTRA BEHAVIOUR") < find_first(texts, "**DONE**")
+    assert any("The model is right: we planted this." in text for text in texts)
+
+
+def test_broken_requirement_stands_above_the_extra_behaviour():
+    texts = check_ready_bug("all-at-once")
+
+    assert "**2 of 4 requirements done. 1 extra behaviour nobody asked for.**" in texts
+    assert find_first(texts, "**MISSING**") < find_first(texts, "EXTRA BEHAVIOUR")
+    assert find_first(texts, "EXTRA BEHAVIOUR") < find_first(texts, "**DONE**")
+
+
+def test_correct_code_has_no_extra_behaviour():
+    texts = check_ready_bug("nothing-broken")
+
+    assert "**4 of 4 requirements done.**" in texts
+    assert any("The model is right: nothing extra here." in text for text in texts)
+    assert not any("we planted this" in text for text in texts)
+
+
+def test_missed_extra_behaviour_is_marked_wrong(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    use_fake_model(monkeypatch, tmp_path, extra_behaviour=())
+
+    texts = check_ready_bug("free-coffee")
+
+    assert any("Wrong: the model missed it." in text for text in texts)
 
 
 def test_answer_is_hidden_after_the_text_changes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -409,7 +458,7 @@ def test_details_of_the_evals_are_folded():
 
     for label in (
         "Case by case: which model failed where",
-        "Decisions made by measuring: search, code size, prompt",
+        "Decisions made by measuring: search, code size, reranker",
     ):
         assert not expanders[label].proto.expanded
 
@@ -453,6 +502,12 @@ def test_page_without_any_case_file_still_shows_the_cards(
 
     assert [warning.value for warning in app.warning] == ["The table of cases cannot be shown now."]
     assert any("Best value for money" in str(item.proto) for item in app.get("html"))
+
+
+def test_first_screen_links_to_the_repository():
+    bodies = [item.proto.body for item in run_page().get("html")]
+
+    assert any(f'href="{page.REPOSITORY_URL}"' in body for body in bodies)
 
 
 def test_measured_decisions_name_their_conditions_and_sources():
@@ -599,7 +654,6 @@ def test_extraction_reads_the_edited_prd_and_fills_the_fields(
     assert "so tea costs nothing" in prompt
     assert read_requirement_fields(app) == ("Tea is free.",)
     assert '"tea costs nothing"' in [text.value for text in app.text]
-    assert "Live answer" in read_markdown(app)
     assert f"Live checks left: {MAX_CALLS_PER_VISIT - 1} of" in read_markdown(app)
 
 
@@ -735,14 +789,17 @@ def test_page_without_ready_prds_still_shows_the_evals(
     assert any(header.value.startswith("Evals") for header in app.header)
 
 
-def test_saved_requirements_show_their_day_and_the_notice_stands_before_the_prd():
+def test_visitor_is_told_not_to_paste_confidential_text():
     app = run_page()
 
-    assert "Saved answer of 30 December 2026" in read_markdown(app)
-    captions = [caption.value for caption in app.caption]
-    notice = next(number for number, text in enumerate(captions) if "confidential" in text)
-    source = next(number for number, text in enumerate(captions) if "Saved answer of" in text)
-    assert notice < source
+    assert any("confidential" in caption.value for caption in app.caption)
+
+
+def test_nothing_is_said_about_hidden_requirements_when_all_are_shown():
+    app = run_page()
+
+    assert "left out" not in read_markdown(app)
+    assert "do not fit on this page" not in read_markdown(app)
 
 
 def test_requirements_over_the_limit_are_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -24,7 +24,7 @@ get them back. No database is needed.
 | `saved_examples.py`, `examples/*.json` | the saved answers and how they are read |
 | `eval_numbers.py` | the numbers from `evals/reports/` |
 | `eval_cases.py`, `case_table.py` | the table "Case by case": who failed where, from the CSV and the report of the same runs |
-| `measured_decisions.py` | three decisions a measurement made, copied from ADR-0025, the method of the code search and `docs/USAGE.md`; a test compares them |
+| `measured_decisions.py` | three decisions a measurement made, copied from ADR-0025 and the method of the code search; a test compares them |
 | `quote_check.py` | the ready answers of "Code checks the model"; the check is the product's `apply_status_gate()` |
 | `breakages.py`, `build_examples.py` | the breakages of the shop and the script that asks the models |
 | `draw_scheme.py`, `how_it_works_*.svg` | the picture "How it works"; `how_it_works_readme.svg` is the one in the main `README.md` |

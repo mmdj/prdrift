@@ -39,6 +39,7 @@ taken, and the search surfaced new competitors (PRDone, ReqProof, MergeAudit, Sp
 - Rename is cheap now: one private commit exists; GitHub redirects the old repository URL after a
   rename. After publication a rename would cost links and search history.
 - Trademark (USPTO, EUIPO) and domain checks are still open — do them before the
-  public launch.
+  first sale (owner, 2026-12-31; before that: before the public launch), when a rename starts to cost
+  money.
 - "PR" also means public relations, so web search for the name is noisy; the descriptor and the
   GitHub topic tags carry discoverability.

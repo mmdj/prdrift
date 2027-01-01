@@ -54,8 +54,8 @@ PLANS = (
     Plan("AI agent (LangGraph)", "digs into unclear cases, asks a person"),
     Plan("MCP server", "other AI tools can ask PRDrift"),
     Plan("AWS + tracing", "every step and its cost in Langfuse"),
-    Plan("Reads the discussion", "finds PRD changes in Jira and Docs"),
     Plan("Evals gate in CI", "a worse prompt cannot be merged"),
+    Plan("Reads the discussion", "finds PRD changes and comments in Jira and Docs"),
     Plan("Cheap model first", "a strong one only for unclear cases"),
     Plan("Dashboard in React", "statuses and open questions, one screen"),
 )
