@@ -1,13 +1,13 @@
 # PRD — PRDrift (PRD ↔ PR drift checker)
 
-<!-- doc-sync: canonical=EN version=2.23.3 -->
+<!-- doc-sync: canonical=EN version=2.23.4 -->
 
 | Field | Value |
 |---|---|
-| **Version** | 2.23.3 |
+| **Version** | 2.23.4 |
 | **Status** | Draft — pending owner review |
 | **Owner (PM)** | Michael Dolzhansky |
-| **Last updated** | 2026-12-31 |
+| **Last updated** | 2027-01-01 |
 | **Canonical language** | English. Russian copy: [`PRD.ru.md`](PRD.ru.md) — must carry the same version |
 | **Related** | [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`adr/`](adr/) |
 
@@ -95,7 +95,7 @@ conversations with teams (OQ-4).
 | NG-5 | Silent edits to source documents or tracker items | Every write is marked as AI-made and needs human approval or is a draft |
 | NG-6 | Blocking merges | Advisory tool |
 | NG-7 | A generic LLM router / gateway; fine-tuning or hosting own models | Not the product; ADR-0003 §3.5 |
-| NG-8 | Open Chinese models by default or in public demos | Objections of buyers and auditors |
+| NG-8 | Open Chinese models as the default model that checks a pull request, or in public demos. The free code search is an exception: it uses Qwen3 on Cloudflare, which only finds code and decides nothing; the paid mode uses Voyage (ADR-0025) | Objections of buyers and auditors |
 | NG-9 | In the prototype: Confluence/Notion sources, generated automated tests, mutation testing at scale | Owner decision 2026-09-24 — product vision, not prototype (§11 "Later") |
 
 ---
@@ -492,3 +492,4 @@ export → M7. The Google Docs source (F-30) stays.
 | 2.23.1 | 2026-12-25 | Wording after a review of the docs. F-04 and F-09: `POST /v1/checks` gets no PRD text, so it does not verify the PRD quote. F-23: the reminder of a waiting item comes at M7 with the scheduler. No requirement or milestone changed |
 | 2.23.2 | 2026-12-28 | §11 M3: delivered with the tag `v0.3.0`, release notes in `docs/releases/v0.3.0.md`, the numbers of the release eval runs. No requirement changed |
 | 2.23.3 | 2026-12-31 | Wording for public readers: dates and milestones instead of internal week numbers, no links to files outside this repository, §2 and OQ-4 shortened. No feature or milestone changed |
+| 2.23.4 | 2027-01-01 | NG-8 names its exception: the free code search uses Qwen3 (ADR-0025). Nothing in the product changed |

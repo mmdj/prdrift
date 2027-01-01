@@ -1,7 +1,7 @@
 # Architecture — PRDrift (PRD ↔ PR drift checker)
 
 **Version:** 2.19.2 · **Date:** 2026-12-31 · **Status:** accepted (target architecture)
-**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.3 (what and why) ·
+**Owner:** Michael Dolzhansky · **Companion docs:** [`PRD.md`](PRD.md) v2.23.4 (what and why) ·
 [`adr/`](adr/) (individual decisions)
 
 This document describes the **target architecture at `v1.0.0` (May 2027)** and the path to it. Every
